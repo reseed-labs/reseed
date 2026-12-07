@@ -1,14 +1,35 @@
 import {
+  buildCreateAccountTransaction,
+  buildDeploySacTransaction,
   deriveAccountPublicKey,
+  signTransactionInMemory,
+  type RpcAccountSummary,
   type RpcSourceAccountProvider,
+  type SupportedNetwork,
 } from "@reseed/stellar";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@reseed/stellar", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@reseed/stellar")>();
+  return {
+    ...actual,
+    buildDeploySacTransaction: vi.fn(actual.buildDeploySacTransaction),
+    signTransactionInMemory: vi.fn(actual.signTransactionInMemory),
+  };
+});
+
+const mockBuildDeploySac = vi.mocked(buildDeploySacTransaction);
+const mockSignTransaction = vi.mocked(signTransactionInMemory);
+
+beforeEach(() => {
+  mockBuildDeploySac.mockClear();
+  mockSignTransaction.mockClear();
+});
 import {
   derivePaymentIdentitiesForManifest,
   validateAndBuildExecutionPlan,
   type ExecutionPlan,
   type ExecutionPlanStep,
-  type ExecutorPreparedTransaction,
   type ManifestAccountOptions,
   type ManifestPayment,
   type ManifestSacDeclaration,
@@ -19,6 +40,7 @@ import {
   type ReconciledPlanStep,
 } from "@reseed/core";
 import {
+  collectRequiredSignerPublicKeys,
   createExecutorTransactionPortAdapter,
   ExecutorTransactionAdapterError,
   type ExecutorTransactionAdapterDeps,
@@ -68,6 +90,34 @@ function buildPlan(overrides: PlanOverrides = {}): ExecutionPlan {
         alias: "carol",
         source: "external",
         publicKey: PK_C,
+        options: overrides.options ?? { homeDomain: "reseed.local" },
+      },
+    ],
+    assets: [{ alias: "usdc", code: "USDC", issuer: "alice" }],
+    trustlines: overrides.trustlines ?? [{ account: "bob", asset: "usdc", limit: "1000" }],
+    sacs: overrides.sacs ?? [{ asset: "native", source: "alice" }],
+    payments: overrides.payments ?? [
+      { from: "bob", to: "carol", asset: "native", amount: "5" },
+    ],
+  });
+}
+
+/** Same shape as buildPlan, but accounts are derived from the test seed so they can sign. */
+function buildDerivedPlan(overrides: PlanOverrides = {}): ExecutionPlan {
+  return validateAndBuildExecutionPlan({
+    version: 1,
+    network: "testnet",
+    seed: { mode: "inlineTestSeed", value: TEST_ONLY_ROOT_SEED, testOnly: true },
+    accounts: [
+      { alias: "alice", source: "derived" },
+      {
+        alias: "bob",
+        source: "derived",
+        funding: { method: "createAccount", from: "alice", startingBalance: "10" },
+      },
+      {
+        alias: "carol",
+        source: "derived",
         options: overrides.options ?? { homeDomain: "reseed.local" },
       },
     ],
@@ -193,6 +243,7 @@ function makeAdapter(
       : {}),
     paymentIdentities: overrides.paymentIdentities ?? paymentIdentitiesForPlan(plan),
     fallbackSacSourceAlias: overrides.fallbackSacSourceAlias ?? "alice",
+    rootSeed: overrides.rootSeed ?? TEST_ONLY_ROOT_SEED,
     ...(overrides.feeStroops !== undefined ? { feeStroops: overrides.feeStroops } : {}),
     ...(overrides.timeoutSeconds !== undefined
       ? { timeoutSeconds: overrides.timeoutSeconds }
@@ -510,24 +561,28 @@ describe("executor transaction port adapter", () => {
     expect(getAccountSummary).not.toHaveBeenCalled();
   });
 
-  it("fails closed on signing, submission, and observation with no side effects", async () => {
-    const plan = buildPlan();
+  it("prepares and signs in memory while submit and observe remain fail-closed", async () => {
+    const plan = buildDerivedPlan();
     const getAccountSummary = vi.fn(() => Promise.resolve(null));
     const adapter = makeAdapter(plan, {
-      sourceAccountSequences: new Map(),
       rpcSourceAccountProvider: {
         config: { name: "testnet" },
         getAccountSummary,
       },
     });
 
-    // prepare() maps and validates first, then refuses the signing stage.
-    const prepareError = await captureAdapterError(
-      adapter.prepare({ step: getStep(plan, "account:bob"), allowPayments: false }),
-    );
-    expect(prepareError.code).toBe("UNSUPPORTED_OPERATION");
+    // prepare() now builds and signs in memory and returns real metadata.
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+    expect(prepared.txHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(prepared.sourceAccount).toBe(PK_A);
+    expect(prepared.transactionSequence).toBe("11");
+    expect(prepared.operationTypes).toEqual(["createAccount"]);
+    expect(mockSignTransaction).toHaveBeenCalledTimes(1);
 
-    // Authorization failures surface as mapping errors, not unsupported.
+    // Authorization failures surface before building/signing as mapping errors.
     const optInError = await captureAdapterError(
       adapter.prepare({ step: getStep(plan, "payment:0"), allowPayments: false }),
     );
@@ -535,16 +590,8 @@ describe("executor transaction port adapter", () => {
     expect(optInError.mappingErrors?.map((entry) => entry.code)).toEqual([
       "PAYMENT_OPT_IN_REQUIRED",
     ]);
+    expect(mockSignTransaction).toHaveBeenCalledTimes(1);
 
-    const prepared = {
-      preparedTransactionId: "test-prepared",
-      stepId: "account:bob",
-      actionKind: "create",
-      txHash: "a".repeat(64),
-      sourceAccount: PK_A,
-      transactionSequence: "11",
-      operationTypes: ["createAccount"],
-    } as ExecutorPreparedTransaction;
     const submitError = await captureAdapterError(
       adapter.submit({ prepared, allowPayments: true }),
     );
@@ -552,7 +599,9 @@ describe("executor transaction port adapter", () => {
 
     const observeError = await captureAdapterError(adapter.observe("a".repeat(64)));
     expect(observeError.code).toBe("UNSUPPORTED_OPERATION");
+    // Snapshot sources were used throughout: the RPC provider stayed untouched.
     expect(getAccountSummary).not.toHaveBeenCalled();
+    expect(mockSignTransaction).toHaveBeenCalledTimes(1);
   });
 
   it("rejects multi-request steps at prepare() while prepareRequests preserves them", async () => {
@@ -687,7 +736,7 @@ describe("executor transaction port adapter", () => {
   });
 
   it("cannot map altered data from a forged step passed to prepare or prepareRequests", async () => {
-    const plan = buildPlan();
+    const plan = buildDerivedPlan();
     const adapter = makeAdapter(plan);
     const canonicalPayment = getStep(plan, "payment:0");
     if (canonicalPayment.kind !== "payment") {
@@ -715,11 +764,318 @@ describe("executor transaction port adapter", () => {
       paymentIdentitiesForPlan(plan).get("payment:0"),
     );
 
-    // prepare() likewise maps the canonical step (then fails closed at the
-    // signing stage) rather than the forged payload.
+    // prepare() likewise signs the canonical payload, producing exactly the
+    // transaction of the canonical step — never the forged amount/destination.
+    const forgedPrepared = await adapter.prepare({
+      step: forgedPayment,
+      allowPayments: true,
+    });
+    const canonicalPrepared = await adapter.prepare({
+      step: canonicalPayment,
+      allowPayments: true,
+    });
+    expect(forgedPrepared).not.toBe(canonicalPrepared);
+    expect(forgedPrepared.txHash).toBe(canonicalPrepared.txHash);
+    expect(forgedPrepared.sourceAccount).toBe(PK_B);
+    expect(forgedPrepared.paymentIdentity).toEqual(
+      paymentIdentitiesForPlan(plan).get("payment:0"),
+    );
+  });
+
+  it("prepares and signs every approved operation kind with correct metadata", async () => {
+    const plan = buildDerivedPlan();
+    const adapter = makeAdapter(plan, { timeoutSeconds: 600 });
+    const cases = [
+      {
+        stepId: "account:bob",
+        actionKind: "create",
+        sourceAccount: PK_A,
+        transactionSequence: "11",
+        operationTypes: ["createAccount"],
+        allowPayments: false,
+      },
+      {
+        stepId: "account-options:carol",
+        actionKind: "update",
+        sourceAccount: PK_C,
+        transactionSequence: "31",
+        operationTypes: ["setOptions"],
+        allowPayments: false,
+      },
+      {
+        stepId: "trustline:0",
+        actionKind: "establishTrustline",
+        sourceAccount: PK_B,
+        transactionSequence: "21",
+        operationTypes: ["changeTrust"],
+        allowPayments: false,
+      },
+      {
+        stepId: "payment:0",
+        actionKind: "payment",
+        sourceAccount: PK_B,
+        transactionSequence: "21",
+        operationTypes: ["payment"],
+        allowPayments: true,
+      },
+    ] as const;
+    for (const expected of cases) {
+      const prepared = await adapter.prepare({
+        step: getStep(plan, expected.stepId),
+        allowPayments: expected.allowPayments,
+      });
+      expect(prepared.stepId).toBe(expected.stepId);
+      expect(prepared.actionKind).toBe(expected.actionKind);
+      expect(prepared.txHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(prepared.preparedTransactionId).toBe(`prepared:${prepared.txHash}`);
+      expect(prepared.sourceAccount).toBe(expected.sourceAccount);
+      expect(prepared.transactionSequence).toBe(expected.transactionSequence);
+      expect(prepared.operationTypes).toEqual(expected.operationTypes);
+      expect(prepared.timeoutSeconds).toBe(600);
+      expect(JSON.stringify(prepared)).not.toContain("transactionXdr");
+      expect(JSON.stringify(prepared)).not.toContain(TEST_ONLY_ROOT_SEED);
+      if (expected.stepId === "payment:0") {
+        expect(prepared.paymentIdentity).toEqual(
+          paymentIdentitiesForPlan(plan).get("payment:0"),
+        );
+      } else {
+        expect(prepared.paymentIdentity).toBeUndefined();
+      }
+    }
+    expect(mockSignTransaction).toHaveBeenCalledTimes(4);
+  });
+
+  it("returns metadata matching an independently rebuilt and signed transaction", async () => {
+    const plan = buildDerivedPlan();
+    const adapter = makeAdapter(plan);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+
+    const mapped = await adapter.prepareRequests({
+      steps: [getStep(plan, "account:bob")],
+      allowPayments: false,
+    });
+    const request = mapped[0];
+    if (request?.kind !== "createAccount") {
+      throw new Error("Expected createAccount request.");
+    }
+    const built = await buildCreateAccountTransaction(request.request);
+    const signed = signTransactionInMemory({
+      network: "testnet",
+      transactionXdr: built.transactionXdr,
+      signers: [
+        {
+          kind: "derived",
+          alias: "alice",
+          rootSeed: TEST_ONLY_ROOT_SEED,
+          network: "testnet",
+        },
+      ],
+      allowPayments: false,
+    });
+    expect(prepared.txHash).toBe(signed.txHash);
+    expect(prepared.sourceAccount).toBe(signed.sourceAccount);
+    expect(prepared.transactionSequence).toBe(signed.transactionSequence);
+    expect(prepared.operationTypes).toEqual([...signed.operationTypes]);
+    expect(prepared.timeoutSeconds).toBe(built.timeoutSeconds);
+  });
+
+  it("keeps signed XDR private to the exact prepared object", async () => {
+    const plan = buildDerivedPlan();
+    const adapter = makeAdapter(plan);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+    expect(Object.isFrozen(prepared)).toBe(true);
+    expect(Object.keys(prepared).sort()).toEqual(
+      [
+        "actionKind",
+        "operationTypes",
+        "preparedTransactionId",
+        "sourceAccount",
+        "stepId",
+        "timeoutSeconds",
+        "transactionSequence",
+        "txHash",
+      ].sort(),
+    );
+    const copy = { ...prepared };
+    expect(copy).not.toBe(prepared);
+    expect(JSON.stringify(prepared)).not.toContain("transactionXdr");
+    expect(JSON.stringify(prepared)).not.toContain("AAAA");
+    expect(JSON.stringify(copy)).not.toContain("transactionXdr");
+  });
+
+  it("rejects deploySac without invoking its builder or signing", async () => {
+    const plan = buildDerivedPlan();
+    const adapter = makeAdapter(plan);
     const error = await captureAdapterError(
-      adapter.prepare({ step: forgedPayment, allowPayments: true }),
+      adapter.prepare({ step: getStep(plan, "sac:0"), allowPayments: false }),
     );
     expect(error.code).toBe("UNSUPPORTED_OPERATION");
+    expect(mockBuildDeploySac).not.toHaveBeenCalled();
+    expect(mockSignTransaction).not.toHaveBeenCalled();
+  });
+
+  it("fails closed for external signers with the typed stellar cause", async () => {
+    const plan = buildPlan();
+    const adapter = makeAdapter(plan);
+    const error = await captureAdapterError(
+      adapter.prepare({ step: getStep(plan, "account:bob"), allowPayments: false }),
+    );
+    expect(error.code).toBe("SIGNING_FAILED");
+    expect(error.causeCode).toBe("EXTERNAL_SIGNER_UNSUPPORTED");
+    expect(error.message).not.toContain(PK_A);
+    expect(error.message).not.toContain(TEST_ONLY_ROOT_SEED);
+    expect(mockSignTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails closed when signing material is missing, wrong, or secret-shaped", async () => {
+    const plan = buildDerivedPlan();
+    const step = getStep(plan, "account:bob");
+
+    const withoutSeed = createExecutorTransactionPortAdapter({
+      network: "testnet",
+      plan,
+      reconciledSteps: reconciledView(plan),
+      addresses: TEST_ADDRESSES,
+      sourceAccountSequences: TEST_SEQUENCES,
+      paymentIdentities: paymentIdentitiesForPlan(plan),
+      fallbackSacSourceAlias: "alice",
+    });
+    const missingError = await captureAdapterError(
+      withoutSeed.prepare({ step, allowPayments: false }),
+    );
+    expect(missingError.code).toBe("SIGNING_FAILED");
+    expect(mockSignTransaction).not.toHaveBeenCalled();
+
+    const wrongSeed = "reseed-test-only-wrong-seed-do-not-use-in-prod";
+    const wrongAdapter = makeAdapter(plan, { rootSeed: wrongSeed });
+    const wrongError = await captureAdapterError(
+      wrongAdapter.prepare({ step, allowPayments: false }),
+    );
+    expect(wrongError.code).toBe("SIGNING_FAILED");
+    expect(wrongError.message).not.toContain(wrongSeed);
+    expect(mockSignTransaction).not.toHaveBeenCalled();
+
+    const canaryAdapter = makeAdapter(plan, { rootSeed: TEST_ONLY_FAKE_SECRET });
+    const canaryError = await captureAdapterError(
+      canaryAdapter.prepare({ step, allowPayments: false }),
+    );
+    expect(canaryError.code).toBe("SIGNING_FAILED");
+    expect(canaryError.message).not.toContain(TEST_ONLY_FAKE_SECRET);
+    expect(JSON.stringify(canaryError)).not.toContain(TEST_ONLY_FAKE_SECRET);
+    expect(mockSignTransaction).not.toHaveBeenCalled();
+  });
+
+  it("refuses mainnet at construction", () => {
+    const plan = buildDerivedPlan();
+    let caught: unknown;
+    try {
+      makeAdapter(plan, { network: "mainnet" as unknown as SupportedNetwork });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ExecutorTransactionAdapterError);
+    if (caught instanceof ExecutorTransactionAdapterError) {
+      expect(caught.code).toBe("INVALID_INPUT");
+    }
+
+    // A forged matched mainnet pair (plan network forged to mainnet too) is
+    // refused at construction, not merely by the equality check.
+    const forgedMainnetPlan = {
+      ...plan,
+      network: "mainnet",
+    } as unknown as ExecutionPlan;
+    let caughtMatched: unknown;
+    try {
+      createExecutorTransactionPortAdapter({
+        network: "mainnet" as unknown as SupportedNetwork,
+        plan: forgedMainnetPlan,
+        reconciledSteps: reconciledView(plan),
+        addresses: TEST_ADDRESSES,
+        sourceAccountSequences: TEST_SEQUENCES,
+        rootSeed: TEST_ONLY_ROOT_SEED,
+      });
+    } catch (error) {
+      caughtMatched = error;
+    }
+    expect(caughtMatched).toBeInstanceOf(ExecutorTransactionAdapterError);
+    if (caughtMatched instanceof ExecutorTransactionAdapterError) {
+      expect(caughtMatched.code).toBe("INVALID_INPUT");
+      expect(caughtMatched.message).not.toContain("mainnet");
+    }
+  });
+
+  it("collects required signer keys from source and operation source", () => {
+    expect(collectRequiredSignerPublicKeys({ sourceAccount: PK_A })).toEqual([PK_A]);
+    expect(
+      collectRequiredSignerPublicKeys({
+        sourceAccount: PK_A,
+        operationSourceAccount: PK_B,
+      }),
+    ).toEqual([PK_A, PK_B]);
+    expect(
+      collectRequiredSignerPublicKeys(
+        { sourceAccount: PK_A, operationSourceAccount: PK_B },
+        PK_B,
+      ),
+    ).toEqual([PK_A, PK_B]);
+    expect(collectRequiredSignerPublicKeys({ sourceAccount: PK_A }, PK_C)).toEqual([
+      PK_A,
+      PK_C,
+    ]);
+  });
+
+  it("builds via an RPC source fetch at prepare time without submitting", async () => {
+    const plan = buildDerivedPlan();
+    const getAccountSummary = vi.fn(
+      (accountId: string): Promise<RpcAccountSummary | null> =>
+        Promise.resolve({
+          accountId,
+          sequence: "10",
+          balanceStroops: "1000000",
+          numSubEntries: 0,
+        }),
+    );
+    const adapter = makeAdapter(plan, {
+      sourceAccountSequences: new Map(),
+      rpcSourceAccountProvider: { config: { name: "testnet" }, getAccountSummary },
+    });
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+    expect(prepared.transactionSequence).toBe("11");
+    expect(getAccountSummary).toHaveBeenCalledTimes(1);
+    expect(getAccountSummary).toHaveBeenCalledWith(PK_A);
+
+    const submitError = await captureAdapterError(
+      adapter.submit({ prepared, allowPayments: false }),
+    );
+    expect(submitError.code).toBe("UNSUPPORTED_OPERATION");
+    const observeError = await captureAdapterError(adapter.observe(prepared.txHash));
+    expect(observeError.code).toBe("UNSUPPORTED_OPERATION");
+    // Still exactly one build-time fetch; submit/observe added none.
+    expect(getAccountSummary).toHaveBeenCalledTimes(1);
+  });
+
+  it("wraps builder failures with their sanitized cause code", async () => {
+    const plan = buildDerivedPlan();
+    const getAccountSummary = vi.fn(() => Promise.resolve(null));
+    const adapter = makeAdapter(plan, {
+      sourceAccountSequences: new Map(),
+      rpcSourceAccountProvider: { config: { name: "testnet" }, getAccountSummary },
+    });
+    const error = await captureAdapterError(
+      adapter.prepare({ step: getStep(plan, "account:bob"), allowPayments: false }),
+    );
+    expect(error.code).toBe("BUILD_FAILED");
+    expect(error.causeCode).toBe("SOURCE_ACCOUNT_NOT_FOUND");
+    expect(error.message).toBe("Transaction build failed.");
+    expect(mockSignTransaction).not.toHaveBeenCalled();
   });
 });
