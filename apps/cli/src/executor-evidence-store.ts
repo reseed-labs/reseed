@@ -265,6 +265,28 @@ export function createFilesystemExecutorEvidenceStore(
   }
 
   function readHistoryUnlocked(): ExecutorAttemptHistory {
+    // Reject symlink destinations before opening (lstat never follows).
+    // Where the platform supports O_NOFOLLOW the open below additionally
+    // refuses to follow a link swapped in after this check, and the opened
+    // handle is fstat-verified as a regular file.
+    let destStat: Stats;
+    try {
+      destStat = lstatSync(storePath);
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") {
+        return emptyHistory();
+      }
+      throw new ExecutorEvidenceStoreError(
+        "STORE_UNREADABLE",
+        "Evidence store is unreadable.",
+      );
+    }
+    if (destStat.isSymbolicLink() || !destStat.isFile()) {
+      throw new ExecutorEvidenceStoreError(
+        "STORE_UNREADABLE",
+        "Evidence store is not a regular file.",
+      );
+    }
     let handle: number;
     try {
       handle = openSync(storePath, fsConstants.O_RDONLY | NOFOLLOW);
