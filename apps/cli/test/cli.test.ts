@@ -385,8 +385,12 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     expect(okOut.ok).toBe(true);
     expect(okOut.rpcUrl).toBe("https://soroban-testnet.stellar.org/rpc");
     expect(JSON.stringify(okOut)).not.toContain(TEST_ONLY_ROOT_SEED);
+    expect(JSON.stringify(okOut)).not.toContain("token=secret");
     const writtenCp = JSON.parse(await readFile(outCpPath, "utf8")) as { ledgerSequence: number };
     expect(writtenCp.ledgerSequence).toBe(1200);
+    const writtenCpText = await readFile(outCpPath, "utf8");
+    expect(writtenCpText).not.toContain(TEST_ONLY_ROOT_SEED);
+    expect(writtenCpText).not.toContain(TEST_ONLY_FAKE_SECRET);
 
     // 2. Missing ledger resources -> RECONCILIATION_MISMATCH (5)
     const missingCap = captureIo();
@@ -704,6 +708,84 @@ describe("@reseed/cli commands, exit codes, and security", () => {
         ledgerId: "hash-300",
       }),
     ).rejects.toThrow();
+  });
+
+  it("drops secret-shaped extras from checkpoint output instead of persisting canaries", async () => {
+    const dir = await makeTempDir();
+    const cpPath = join(dir, "checkpoint-canary.json");
+    const checkpointWithExtras = {
+      network: "testnet",
+      networkPassphrase: TESTNET_PASSPHRASE,
+      ledgerSequence: 321,
+      ledgerId: "hash-321",
+      rootSeed: TEST_ONLY_ROOT_SEED,
+      secret: TEST_ONLY_FAKE_SECRET,
+      rpcUrl: "https://user:password@rpc.example.org/v1?apiKey=checkpoint-canary#fragment-canary",
+    } as Parameters<typeof writeCheckpointJsonFile>[1];
+
+    await writeCheckpointJsonFile(cpPath, checkpointWithExtras);
+
+    const persistedText = await readFile(cpPath, "utf8");
+    expect(persistedText).not.toContain(TEST_ONLY_ROOT_SEED);
+    expect(persistedText).not.toContain(TEST_ONLY_FAKE_SECRET);
+    expect(persistedText).not.toContain("checkpoint-canary");
+    expect(persistedText).not.toContain("fragment-canary");
+    expect(persistedText).not.toContain("password");
+
+    const persisted = JSON.parse(persistedText) as Record<string, unknown>;
+    expect(Object.keys(persisted)).toEqual([
+      "network",
+      "networkPassphrase",
+      "ledgerSequence",
+      "ledgerId",
+    ]);
+    expect(persisted["ledgerSequence"]).toBe(321);
+  });
+
+  it("redacts canary secrets from human stderr on RPC failures", async () => {
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "stderr-canary.json");
+    const queryCanary = "stderr-query-canary";
+    const fragmentCanary = "stderr-fragment-canary";
+    const bearerCanary = "stderr-bearer-canary";
+
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+        accounts: [{ alias: "deployer", source: "derived", funding: { method: "friendbot" } }],
+      }),
+    );
+
+    const cap = captureIo();
+    expect(
+      await runCli(["verify", manifestPath], cap.io, {
+        env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+        createRpcClient: () =>
+          createFakeRpc({
+            getNetwork: () =>
+              Promise.reject(
+                new Error(
+                  `RPC failure Bearer ${bearerCanary} at https://user:password@node.example/rpc?api_key=${queryCanary}#${fragmentCanary} ${TEST_ONLY_FAKE_SECRET} ${TEST_ONLY_ROOT_SEED}`,
+                ),
+              ),
+          }),
+      }),
+    ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+
+    const stderr = cap.stderrLines.join("\n");
+    const stdout = cap.stdoutLines.join("\n");
+    expect(stderr.length).toBeGreaterThan(0);
+    for (const surface of [stderr, stdout]) {
+      expect(surface).not.toContain(TEST_ONLY_ROOT_SEED);
+      expect(surface).not.toContain(TEST_ONLY_FAKE_SECRET);
+      expect(surface).not.toContain(bearerCanary);
+      expect(surface).not.toContain(queryCanary);
+      expect(surface).not.toContain(fragmentCanary);
+      expect(surface).not.toContain("password");
+    }
   });
 
   it("verifies Friendbot response accountId and post-funding RPC accountId strictly", async () => {

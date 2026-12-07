@@ -116,6 +116,57 @@ describe("packages/stellar network registry and mainnet guardrail", () => {
     expect(redactUrl("https://user:pass@rpc.example.org/v1?apiKey=secret123#frag")).toBe(
       "https://rpc.example.org/v1",
     );
+    expect(redactUrl("https://rpc.example.org/v1?apiKey=query-only-secret")).toBe(
+      "https://rpc.example.org/v1",
+    );
+    expect(redactUrl("https://rpc.example.org/v1#fragment-only-secret")).toBe(
+      "https://rpc.example.org/v1",
+    );
     expect(redactUrl("not a url")).toBe("[INVALID_URL]");
+  });
+
+  it("strips query and fragment credentials from RPC URL validation errors", () => {
+    const queryCanary = "rpc-query-canary";
+    const fragmentCanary = "rpc-fragment-canary";
+
+    const mainnetMessage = (() => {
+      try {
+        resolveNetworkConfig(
+          "testnet",
+          `https://mainnet.example.org/rpc?apiKey=${queryCanary}#${fragmentCanary}`,
+        );
+        return "";
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    })();
+    expect(mainnetMessage).toContain("https://mainnet.example.org/rpc");
+    expect(mainnetMessage).not.toContain(queryCanary);
+    expect(mainnetMessage).not.toContain(fragmentCanary);
+
+    const schemeMessage = (() => {
+      try {
+        resolveNetworkConfig(
+          "testnet",
+          `ftp://rpc.example.org/v1?token=${queryCanary}#${fragmentCanary}`,
+        );
+        return "";
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    })();
+    expect(schemeMessage).toContain("ftp://rpc.example.org/v1");
+    expect(schemeMessage).not.toContain(queryCanary);
+    expect(schemeMessage).not.toContain(fragmentCanary);
+
+    // Query and fragment credentials remain accepted for provider compatibility;
+    // surfacing happens only through `redactUrl` at output/error boundaries.
+    const accepted = resolveNetworkConfig(
+      "testnet",
+      `https://rpc.example.org/v1?apiKey=${queryCanary}#${fragmentCanary}`,
+    );
+    expect(accepted.rpcUrl).toBe(
+      `https://rpc.example.org/v1?apiKey=${queryCanary}#${fragmentCanary}`,
+    );
   });
 });
