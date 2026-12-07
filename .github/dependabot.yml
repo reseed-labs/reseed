@@ -5,6 +5,16 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # TypeScript 7 is blocked on typescript-eslint peer support
+      # (typescript-eslint requires typescript <6.1.0); revisit as a
+      # deliberate toolchain migration, not an automatic major bump.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # @types/node must stay aligned with the supported Node baseline
+      # (engines: node >=22.12.0) until that baseline is deliberately raised.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
