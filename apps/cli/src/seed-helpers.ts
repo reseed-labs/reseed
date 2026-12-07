@@ -88,15 +88,22 @@ export function deriveKnownAddressMap(
   return map;
 }
 
-function mapFlagListToMask(flags: readonly (keyof typeof STELLAR_ACCOUNT_FLAGS)[]): number {
+export function mapFlagListToMask(
+  flags: readonly (keyof typeof STELLAR_ACCOUNT_FLAGS)[],
+): number {
   let mask = 0;
   for (const flag of flags) {
+    // Runtime validation: unknown flag names must fail closed instead of
+    // silently contributing a zero mask via `undefined` coercion.
+    if (!Object.hasOwn(STELLAR_ACCOUNT_FLAGS, flag)) {
+      throw new InvalidInputError("Unknown Stellar account authorization flag name.");
+    }
     mask |= STELLAR_ACCOUNT_FLAGS[flag];
   }
   return mask;
 }
 
-function toSetOptionsSignerInput(
+export function toSetOptionsSignerInput(
   signer: NonNullable<
     Extract<ExecutionPlan["steps"][number], { kind: "accountOptions" }>["options"]["signers"]
   >[number],

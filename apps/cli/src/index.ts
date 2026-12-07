@@ -37,3 +37,13 @@ export {
   type FriendbotStepExecution,
 } from "./cli.js";
 export type { BuiltUnsignedStepOutput, UnsignedBuildErrorCode } from "./seed-helpers.js";
+export {
+  ExecutionRequestMappingError,
+  mapExecutionStepToRequests,
+  mapExecutionStepsToRequests,
+  type ExecutionRequest,
+  type ExecutionRequestBatchResult,
+  type ExecutionRequestMappingContext,
+  type ExecutionRequestMappingErrorCode,
+  type ExecutionRequestMappingResult,
+} from "./execution-requests.js";
