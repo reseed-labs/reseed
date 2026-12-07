@@ -1807,4 +1807,188 @@ describe("executor transaction port adapter", () => {
     expect(fake.sendSignedTransaction).not.toHaveBeenCalled();
     expect(memory.getHistory().attempts).toHaveLength(0);
   });
+
+  it("reserves the source synchronously so concurrent preparations cannot both build", async () => {
+    const plan = buildDerivedPlan();
+    let resolveSummary: ((summary: RpcAccountSummary | null) => void) | undefined;
+    const getAccountSummary = vi.fn(
+      (): Promise<RpcAccountSummary | null> =>
+        new Promise<RpcAccountSummary | null>((resolve) => {
+          resolveSummary = resolve;
+        }),
+    );
+    const adapter = makeAdapter(plan, {
+      sourceAccountSequences: new Map(),
+      rpcSourceAccountProvider: { config: { name: "testnet" }, getAccountSummary },
+    });
+    const step = getStep(plan, "account:bob");
+
+    const first = adapter.prepare({ step, allowPayments: false });
+    const secondError = await captureAdapterError(
+      adapter.prepare({ step, allowPayments: false }),
+    );
+    expect(secondError.code).toBe("SEQUENCE_CONFLICT");
+    // The rejected preparation never built or signed.
+    expect(mockSignTransaction).not.toHaveBeenCalled();
+    expect(getAccountSummary).toHaveBeenCalledTimes(1);
+
+    resolveSummary?.({
+      accountId: PK_A,
+      sequence: "10",
+      balanceStroops: "1000000",
+      numSubEntries: 0,
+    });
+    const prepared = await first;
+    expect(prepared.transactionSequence).toBe("11");
+    expect(mockSignTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases the reservation on build failure so a retry can succeed and then blocks others", async () => {
+    const plan = buildDerivedPlan();
+    const getAccountSummary = vi.fn(
+      (accountId: string): Promise<RpcAccountSummary | null> =>
+        Promise.resolve({
+          accountId,
+          sequence: "10",
+          balanceStroops: "1000000",
+          numSubEntries: 0,
+        }),
+    );
+    getAccountSummary.mockResolvedValueOnce(null);
+    const adapter = makeAdapter(plan, {
+      sourceAccountSequences: new Map(),
+      rpcSourceAccountProvider: { config: { name: "testnet" }, getAccountSummary },
+    });
+    const step = getStep(plan, "account:bob");
+
+    const buildError = await captureAdapterError(
+      adapter.prepare({ step, allowPayments: false }),
+    );
+    expect(buildError.code).toBe("BUILD_FAILED");
+
+    const prepared = await adapter.prepare({ step, allowPayments: false });
+    expect(prepared.transactionSequence).toBe("11");
+
+    // The successful retry now owns the source reservation.
+    const conflict = await captureAdapterError(adapter.prepare({ step, allowPayments: false }));
+    expect(conflict.code).toBe("SEQUENCE_CONFLICT");
+  });
+
+  it("releases the reservation on signing failure", async () => {
+    const plan = buildPlan();
+    const adapter = makeAdapter(plan);
+    const step = getStep(plan, "account:bob");
+    const first = await captureAdapterError(adapter.prepare({ step, allowPayments: false }));
+    expect(first.code).toBe("SIGNING_FAILED");
+    expect(first.causeCode).toBe("EXTERNAL_SIGNER_UNSUPPORTED");
+    // Reservation released: the retry reaches signing again (not a conflict).
+    const second = await captureAdapterError(adapter.prepare({ step, allowPayments: false }));
+    expect(second.code).toBe("SIGNING_FAILED");
+    expect(second.causeCode).toBe("EXTERNAL_SIGNER_UNSUPPORTED");
+  });
+
+  it("prepares different sources concurrently without conflicts", async () => {
+    const plan = buildDerivedPlan();
+    const adapter = makeAdapter(plan);
+    const [created, payment] = await Promise.all([
+      adapter.prepare({ step: getStep(plan, "account:bob"), allowPayments: false }),
+      adapter.prepare({ step: getStep(plan, "payment:0"), allowPayments: true }),
+    ]);
+    expect(created.sourceAccount).toBe(PK_A);
+    expect(payment.sourceAccount).toBe(PK_B);
+    expect(mockSignTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("blocks a second adapter instance from submitting for a source with a non-terminal attempt", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fakeA = makeFakeRpcClient();
+    const adapterA = makeLifecycleAdapter(plan, fakeA, memory);
+    const paymentPrepared = await adapterA.prepare({
+      step: getStep(plan, "payment:0"),
+      allowPayments: true,
+    });
+    fakeA.sendSignedTransaction.mockResolvedValue(sendResultFor(paymentPrepared));
+    await adapterA.submit({ prepared: paymentPrepared, allowPayments: true });
+    expect(memory.getHistory().attempts).toHaveLength(1);
+
+    const fakeB = makeFakeRpcClient();
+    const adapterB = makeLifecycleAdapter(plan, fakeB, memory);
+    const trustlinePrepared = await adapterB.prepare({
+      step: getStep(plan, "trustline:0"),
+      allowPayments: false,
+    });
+    const blocked = await captureAdapterError(
+      adapterB.submit({ prepared: trustlinePrepared, allowPayments: false }),
+    );
+    expect(blocked.code).toBe("SUBMISSION_BLOCKED");
+    expect(blocked.blockedBasis).toBe("source_attempt_blocking");
+    expect(fakeB.sendSignedTransaction).not.toHaveBeenCalled();
+    const history = memory.getHistory();
+    expect(history.attempts).toHaveLength(1);
+    expect(history.attempts[0]?.txHash).toBe(paymentPrepared.txHash);
+    expect(history.attempts[0]?.stage).toBe("pending");
+  });
+
+  it("does not block a different source account across adapter instances", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fakeA = makeFakeRpcClient();
+    const adapterA = makeLifecycleAdapter(plan, fakeA, memory);
+    const paymentPrepared = await adapterA.prepare({
+      step: getStep(plan, "payment:0"),
+      allowPayments: true,
+    });
+    fakeA.sendSignedTransaction.mockResolvedValue(sendResultFor(paymentPrepared));
+    await adapterA.submit({ prepared: paymentPrepared, allowPayments: true });
+
+    const fakeB = makeFakeRpcClient();
+    const adapterB = makeLifecycleAdapter(plan, fakeB, memory);
+    const createPrepared = await adapterB.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+    fakeB.sendSignedTransaction.mockResolvedValue(sendResultFor(createPrepared));
+    const outcome = await adapterB.submit({ prepared: createPrepared, allowPayments: false });
+    expect(outcome.outcome).toBe("pending");
+    expect(fakeB.sendSignedTransaction).toHaveBeenCalledTimes(1);
+    expect(memory.getHistory().attempts).toHaveLength(2);
+  });
+
+  it("does not block a new same-source transaction after terminal observation and refresh", async () => {
+    const plan = buildDerivedPlan();
+    const refreshedBob = ledgerEntry(PK_B, { sequence: "21" });
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient(new Map([[PK_B, refreshedBob]]));
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+
+    const paymentPrepared = await adapter.prepare({
+      step: getStep(plan, "payment:0"),
+      allowPayments: true,
+    });
+    fake.sendSignedTransaction.mockResolvedValue(sendResultFor(paymentPrepared));
+    await adapter.submit({ prepared: paymentPrepared, allowPayments: true });
+
+    fake.getTransactionStatus.mockResolvedValueOnce({
+      outcome: "success",
+      ambiguous: false,
+      network: "testnet",
+      txHash: paymentPrepared.txHash,
+      getStatus: "SUCCESS",
+      resultCode: "txSuccess",
+      diagnostic: "",
+    });
+    const observed = await adapter.observe(paymentPrepared.txHash);
+    expect(observed.outcome).toBe("success");
+
+    const trustlinePrepared = await adapter.prepare({
+      step: getStep(plan, "trustline:0"),
+      allowPayments: false,
+    });
+    expect(trustlinePrepared.transactionSequence).toBe("22");
+    fake.sendSignedTransaction.mockResolvedValue(sendResultFor(trustlinePrepared));
+    const second = await adapter.submit({ prepared: trustlinePrepared, allowPayments: false });
+    expect(second.outcome).toBe("pending");
+    expect(memory.getHistory().attempts).toHaveLength(2);
+  });
 });

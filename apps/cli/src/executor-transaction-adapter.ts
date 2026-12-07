@@ -35,6 +35,7 @@ import { createHash } from "node:crypto";
 import {
   deriveAttemptId,
   evaluateNewPaymentAttempt,
+  isUnresolvedAttemptStage,
   normalizePaymentAmountToStroops,
   transitionAttempt,
   type ExecutionPlan,
@@ -597,7 +598,14 @@ export function createExecutorTransactionPortAdapter(
   >();
   const inFlightReservations = new Set<ExecutorPreparedTransaction>();
   const attemptedPrepared = new Set<ExecutorPreparedTransaction>();
-  const pendingPreparedBySource = new Map<string, ExecutorPreparedTransaction>();
+  // Per-source preparation reservations, token-owned so a stale owner's
+  // cleanup can never release a newer reservation. An entry without
+  // `prepared` is an in-flight reservation; with `prepared` it is the
+  // pending (non-terminal) prepared transaction for that source.
+  const sourceReservations = new Map<
+    string,
+    { readonly token: object; readonly prepared?: ExecutorPreparedTransaction }
+  >();
   const sequenceOverrides = new Map<string, string>();
 
   function nowIso(): string {
@@ -801,9 +809,12 @@ export function createExecutorTransactionPortAdapter(
       );
     }
     sequenceOverrides.set(attempt.sourceAccount, entry.sequence);
-    const pending = pendingPreparedBySource.get(attempt.sourceAccount);
-    if (pending !== undefined && pending.txHash.toLowerCase() === attempt.txHash.toLowerCase()) {
-      pendingPreparedBySource.delete(attempt.sourceAccount);
+    const reservation = sourceReservations.get(attempt.sourceAccount);
+    if (
+      reservation?.prepared !== undefined &&
+      reservation.prepared.txHash.toLowerCase() === attempt.txHash.toLowerCase()
+    ) {
+      sourceReservations.delete(attempt.sourceAccount);
     }
   }
 
@@ -834,13 +845,19 @@ export function createExecutorTransactionPortAdapter(
         );
       }
       const sourceAccountId = request.request.sourceAccount.accountId;
-      if (pendingPreparedBySource.has(sourceAccountId)) {
+      if (sourceReservations.has(sourceAccountId)) {
         adapterFail(
           "SEQUENCE_CONFLICT",
           "A previous transaction for this source account has not reached a terminal state.",
         );
       }
-
+      // Atomic in-process reservation: mapping above is synchronous and no
+      // await has occurred yet on this path, so a concurrent preparation
+      // for the same source observes this entry and fails before building
+      // or signing. The token ownership guards every later release/conversion.
+      const reservationToken: object = {};
+      sourceReservations.set(sourceAccountId, { token: reservationToken });
+      try {
       let built: UnsignedTransactionResult;
       try {
         built = await buildMappedRequest(request);
@@ -929,8 +946,19 @@ export function createExecutorTransactionPortAdapter(
         identity,
         ...(paymentDetails !== undefined ? { paymentDetails } : {}),
       });
-      pendingPreparedBySource.set(sourceAccountId, prepared);
+      // Convert the preparation reservation into the pending prepared
+      // reservation, only if this attempt still owns the token.
+      if (sourceReservations.get(sourceAccountId)?.token === reservationToken) {
+        sourceReservations.set(sourceAccountId, { token: reservationToken, prepared });
+      }
       return prepared;
+      } catch (error) {
+        const current = sourceReservations.get(sourceAccountId);
+        if (current?.token === reservationToken && current.prepared === undefined) {
+          sourceReservations.delete(sourceAccountId);
+        }
+        throw error;
+      }
     },
     async submit(input: {
       readonly prepared: ExecutorPreparedTransaction;
@@ -982,6 +1010,24 @@ export function createExecutorTransactionPortAdapter(
                   ok: false as const,
                   blockedBasis: "payload_fingerprint_conflict",
                   message: "Submission is blocked by an identity fingerprint conflict.",
+                },
+              };
+            }
+            // Durable cross-instance source exclusion: any unresolved attempt
+            // for this transaction source (any identity) blocks submission,
+            // because its sequence is not yet known to be consumed/refreshed.
+            if (
+              history.attempts.some(
+                (attempt) =>
+                  attempt.sourceAccount === record.sourceAccount &&
+                  isUnresolvedAttemptStage(attempt.stage),
+              )
+            ) {
+              return {
+                result: {
+                  ok: false as const,
+                  blockedBasis: "source_attempt_blocking",
+                  message: "Submission is blocked by a non-terminal attempt for this source account.",
                 },
               };
             }
