@@ -143,6 +143,10 @@ describe("AGENTS.md governance boundaries", () => {
     }
   });
 
+  // Targeted timeout: each lintText call initializes type-aware ESLint
+  // (typescript-eslint project service), which exceeds Vitest's default 5s
+  // test timeout on slower Windows CI runners (observed ~6s). All other
+  // tests keep the default timeout.
   it("enforces SDK encapsulation, Horizon ban, and RPC JSON-view ban via ESLint", async () => {
     const eslint = new ESLint({ cwd: ROOT });
 
@@ -187,5 +191,5 @@ describe("AGENTS.md governance boundaries", () => {
       { filePath: join(ROOT, "packages/stellar/src/index.ts") },
     );
     expect(validStellarImport?.messages ?? []).toEqual([]);
-  });
+  }, 30_000);
 });
