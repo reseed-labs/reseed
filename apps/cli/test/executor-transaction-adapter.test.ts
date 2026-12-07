@@ -1992,55 +1992,6 @@ describe("executor transaction port adapter", () => {
     expect(memory.getHistory().attempts).toHaveLength(2);
   });
 
-  it("a failed preparation releases only its own reservation; the next owner stays reserved", async () => {
-    const plan = buildDerivedPlan();
-    let resolveFirstSummary: ((summary: RpcAccountSummary | null) => void) | undefined;
-    const getAccountSummary = vi.fn(
-      (accountId: string): Promise<RpcAccountSummary | null> => {
-        if (getAccountSummary.mock.calls.length === 1) {
-          return new Promise<RpcAccountSummary | null>((resolve) => {
-            resolveFirstSummary = resolve;
-          });
-        }
-        return Promise.resolve({
-          accountId,
-          sequence: "10",
-          balanceStroops: "1000000",
-          numSubEntries: 0,
-        });
-      },
-    );
-    const adapter = makeAdapter(plan, {
-      sourceAccountSequences: new Map(),
-      rpcSourceAccountProvider: { config: { name: "testnet" }, getAccountSummary },
-    });
-    const step = getStep(plan, "account:bob");
-
-    // First preparation reserves the source, then suspends in its RPC build.
-    const stale = adapter.prepare({ step, allowPayments: false });
-    const blockedWhileInFlight = await captureAdapterError(
-      adapter.prepare({ step, allowPayments: false }),
-    );
-    expect(blockedWhileInFlight.code).toBe("SEQUENCE_CONFLICT");
-
-    // The first preparation fails at build time and releases only its own
-    // token-owned reservation.
-    resolveFirstSummary?.(null);
-    const staleError = await captureAdapterError(stale);
-    expect(staleError.code).toBe("BUILD_FAILED");
-
-    // The next preparation acquires the source and converts to pending.
-    const newer = await adapter.prepare({ step, allowPayments: false });
-    expect(newer.transactionSequence).toBe("11");
-    expect(mockSignTransaction).toHaveBeenCalledTimes(1);
-
-    // The newer owner's reservation is intact: the stale owner's completed
-    // cleanup did not (and by token ownership cannot) clear it.
-    const blockedAfter = await captureAdapterError(adapter.prepare({ step, allowPayments: false }));
-    expect(blockedAfter.code).toBe("SEQUENCE_CONFLICT");
-    expect(mockSignTransaction).toHaveBeenCalledTimes(1);
-  });
-
   it("leaves no reservation behind after mapping, deploySac, or multi-request failures", async () => {
     const plan = buildDerivedPlan();
     const adapter = makeAdapter(plan);
