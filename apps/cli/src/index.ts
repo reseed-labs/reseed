@@ -61,3 +61,10 @@ export {
   type ExecutorEvidenceStoreErrorCode,
   type FilesystemExecutorEvidenceStoreDeps,
 } from "./executor-evidence-store.js";
+export {
+  evaluateLedgerAuthorization,
+  type EvaluateLedgerAuthorizationInput,
+  type LedgerAuthorizationDecision,
+  type LedgerAuthorizationFailureReason,
+  type LedgerAuthorizationOperation,
+} from "./ledger-authorization.js";
