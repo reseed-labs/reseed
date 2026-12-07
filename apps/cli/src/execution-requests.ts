@@ -198,9 +198,10 @@ interface BaseExecutionRequest {
    */
   readonly applicationOrder?: number;
   /**
-   * True when this request shares its source account with another request in
-   * the mapped set: the caller MUST fetch the source sequence afresh after the
-   * previous transaction is confirmed before building this one.
+   * True when this request uses an RPC source account shared with another
+   * request in the mapped set: the caller MUST fetch the source sequence afresh
+   * after the previous transaction is confirmed before building this one.
+   * Snapshot sources are never marked; their sequences are pre-progressed.
    */
   readonly requiresSequentialSourceFetch?: boolean;
 }
@@ -482,8 +483,12 @@ export function validateMappedSigner(step: ExecutionPlanStep, signer: SetOptions
       // Cheap shape only: full signed-payload StrKey checksum validation has
       // no exported SDK-free validator and is deliberately deferred to the
       // builder boundary (`buildSetOptionsTransaction`).
-      if (typeof signer.payloadStrKey !== "string" || signer.payloadStrKey.length === 0) {
-        fail("INVALID_INPUT", "Signed-payload signer requires a non-empty payload strkey.", step);
+      if (
+        typeof signer.payloadStrKey !== "string" ||
+        !signer.payloadStrKey.startsWith("P") ||
+        signer.payloadStrKey.length === 0
+      ) {
+        fail("INVALID_INPUT", "Signed-payload signer requires a P... payload strkey.", step);
       }
       break;
     default:
@@ -615,6 +620,23 @@ function validateIdentityShape(step: ExecutionPlanStep, identity: PaymentIdentit
     );
   }
   const record = identityRecord(identity);
+  const allowedIdentityKeys = new Set([
+    "version",
+    "logicalIntentId",
+    "occurrenceId",
+    "payloadFingerprint",
+  ]);
+  const ownKeys = Object.keys(record);
+  if (
+    ownKeys.some((key) => !allowedIdentityKeys.has(key)) ||
+    [...allowedIdentityKeys].some((key) => !Object.hasOwn(record, key))
+  ) {
+    fail(
+      "PAYMENT_IDENTITY_MISMATCH",
+      "Payment identity must be a plain object with exactly version, logicalIntentId, occurrenceId, and payloadFingerprint.",
+      step,
+    );
+  }
   if (
     record["version"] !== 1 ||
     typeof record["logicalIntentId"] !== "string" ||
@@ -838,7 +860,13 @@ function bindPaymentIdentity(
   }
   // Frozen copy of the verified identity: caller mutation of the supplied
   // object after validation cannot alter the emitted request.
-  return Object.freeze({ ...bound });
+  // Canonical projection: never spread caller data into returned evidence.
+  return Object.freeze({
+    version: 1 as const,
+    logicalIntentId: bound.logicalIntentId,
+    occurrenceId: bound.occurrenceId,
+    payloadFingerprint: bound.payloadFingerprint,
+  });
 }
 
 function withStepMetadata<T extends { readonly stepId: string; readonly path: string }>(
@@ -1315,6 +1343,10 @@ function unexpectedMappingError(reconciled: ReconciledPlanStep): ExecutionReques
  * Maps one approved reconciler action to zero or more unsigned builder requests.
  * Never builds, signs, or submits a transaction. Expected mapping failures are
  * returned as `{ ok: false, error }` with a typed, sanitized diagnostic.
+ *
+ * Sequence allocation restarts for each call. When mapping multiple steps that
+ * may share a source account, use {@link mapExecutionStepsToRequests} (or
+ * refresh source sequence snapshots between calls) so sequences cannot repeat.
  */
 export function mapExecutionStepToRequests(
   reconciled: ReconciledPlanStep,
