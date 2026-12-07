@@ -47,3 +47,10 @@ export {
   type ExecutionRequestMappingErrorCode,
   type ExecutionRequestMappingResult,
 } from "./execution-requests.js";
+export {
+  createExecutorTransactionPortAdapter,
+  ExecutorTransactionAdapterError,
+  type ExecutorTransactionAdapterDeps,
+  type ExecutorTransactionAdapterErrorCode,
+  type ExecutorTransactionPortAdapter,
+} from "./executor-transaction-adapter.js";
