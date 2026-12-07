@@ -19,6 +19,13 @@
  *   nothing. See:
  *   https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-multisig
  *
+ * The transaction source account is checked independently at its **low**
+ * threshold, in addition to each operation source at its operation
+ * threshold; when both are the same account, both requirements are enforced
+ * (the reported requirement is their maximum). A zero-weight master key is
+ * never a valid signer — an account with no positive-weight signature from
+ * its ledger signers fails even when every threshold is `0`.
+ *
  * The master key is accounted at `thresholds.masterWeight` exactly once.
  * Decoded ledger entries list only additional signers (the master key is
  * not among `signers[]` — see the decoder fixtures in
@@ -66,6 +73,11 @@ export type LedgerAuthorizationDecision =
     };
 
 export interface EvaluateLedgerAuthorizationInput {
+  /**
+   * Transaction source account ID, checked independently at its low
+   * threshold. Explicit input — never inferred from the operations list.
+   */
+  readonly transactionSourceAccountId: string;
   readonly operations: readonly LedgerAuthorizationOperation[];
   readonly entriesByAccountId: ReadonlyMap<string, DecodedAccountEntry | null>;
   /** Public keys that actually signed the transaction envelope. */
@@ -109,9 +121,13 @@ function availableWeight(entry: DecodedAccountEntry, signedKeys: ReadonlySet<str
 
 /**
  * Evaluates ledger authorization for a signed transaction. Deterministic
- * and pure: operations are grouped by source account in first-seen order,
- * each account's requirement is the maximum threshold among its operations,
- * and the first failing account (in that order) is reported.
+ * and pure: the transaction source account is checked first at its low
+ * threshold, then each operation source account in first-seen order at the
+ * maximum threshold among its operations; when the transaction source is
+ * also an operation source, both requirements apply (reported as their
+ * maximum). An account with zero available signature weight always fails,
+ * so a zero-weight master key can never authorize — even at threshold 0.
+ * The first failing account (in that order) is reported.
  */
 export function evaluateLedgerAuthorization(
   input: EvaluateLedgerAuthorizationInput,
@@ -124,13 +140,15 @@ export function evaluateLedgerAuthorization(
     });
   }
   const signedKeys = new Set(input.signerPublicKeys);
-  const accountIds: string[] = [];
   const operationsByAccount = new Map<string, LedgerAuthorizationOperation[]>();
+  const accountIds: string[] = [input.transactionSourceAccountId];
   for (const operation of input.operations) {
     const existing = operationsByAccount.get(operation.sourceAccountId);
     if (existing === undefined) {
       operationsByAccount.set(operation.sourceAccountId, [operation]);
-      accountIds.push(operation.sourceAccountId);
+      if (operation.sourceAccountId !== input.transactionSourceAccountId) {
+        accountIds.push(operation.sourceAccountId);
+      }
     } else {
       existing.push(operation);
     }
@@ -154,6 +172,9 @@ export function evaluateLedgerAuthorization(
       });
     }
     let requiredWeight = 0;
+    if (accountId === input.transactionSourceAccountId) {
+      requiredWeight = Math.max(requiredWeight, entry.thresholds.low);
+    }
     for (const operation of operationsByAccount.get(accountId) ?? []) {
       const required = requiredWeightFor(entry, operation);
       if (required === undefined) {
@@ -166,7 +187,9 @@ export function evaluateLedgerAuthorization(
       requiredWeight = Math.max(requiredWeight, required);
     }
     const available = availableWeight(entry, signedKeys);
-    if (available < requiredWeight) {
+    // Zero available weight never authorizes: a zero-weight master key (or
+    // no valid signer at all) is invalid even when the threshold is 0.
+    if (available <= 0 || available < requiredWeight) {
       return Object.freeze({
         authorized: false as const,
         reason: "INSUFFICIENT_WEIGHT" as const,

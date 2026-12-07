@@ -2,8 +2,24 @@ import { deriveAccountPublicKey, type DecodedAccountEntry } from "@reseed/stella
 import { describe, expect, it } from "vitest";
 import {
   evaluateLedgerAuthorization,
+  type EvaluateLedgerAuthorizationInput,
+  type LedgerAuthorizationDecision,
   type LedgerAuthorizationOperation,
 } from "../src/ledger-authorization.js";
+
+/** Test helper: defaults the transaction source to PK_A unless overridden. */
+function evaluate(
+  input: Omit<EvaluateLedgerAuthorizationInput, "transactionSourceAccountId"> & {
+    readonly transactionSourceAccountId?: string;
+  },
+): LedgerAuthorizationDecision {
+  return evaluateLedgerAuthorization({
+    transactionSourceAccountId: input.transactionSourceAccountId ?? PK_A,
+    operations: input.operations,
+    entriesByAccountId: input.entriesByAccountId,
+    signerPublicKeys: input.signerPublicKeys,
+  });
+}
 
 // Test-only root seed (never use in production).
 const TEST_ONLY_ROOT_SEED = "reseed-test-only-ledger-authz-seed-do-not-use";
@@ -48,7 +64,7 @@ function payment(sourceAccountId: string = PK_A): LedgerAuthorizationOperation {
 
 describe("ledger authorization evaluator", () => {
   it("authorizes when the master signer alone meets the medium threshold", () => {
-    const decision = evaluateLedgerAuthorization({
+    const decision = evaluate({
       operations: [payment()],
       entriesByAccountId: new Map([[PK_A, makeEntry()]]),
       signerPublicKeys: [PK_A],
@@ -60,7 +76,7 @@ describe("ledger authorization evaluator", () => {
   });
 
   it("rejects when the master weight is below the medium threshold", () => {
-    const decision = evaluateLedgerAuthorization({
+    const decision = evaluate({
       operations: [payment()],
       entriesByAccountId: new Map([
         [PK_A, makeEntry({ thresholds: { masterWeight: 1, low: 0, medium: 5, high: 5 } })],
@@ -82,7 +98,7 @@ describe("ledger authorization evaluator", () => {
         { type: "ed25519", key: PK_C, weight: 1 },
       ],
     });
-    const decision = evaluateLedgerAuthorization({
+    const decision = evaluate({
       operations: [payment()],
       entriesByAccountId: new Map([[PK_A, entry]]),
       signerPublicKeys: [PK_A, PK_B, PK_C],
@@ -99,7 +115,7 @@ describe("ledger authorization evaluator", () => {
       thresholds: { masterWeight: 2, low: 0, medium: 3, high: 3 },
       signers: [{ type: "ed25519", key: PK_A, weight: 99 }],
     });
-    const decision = evaluateLedgerAuthorization({
+    const decision = evaluate({
       operations: [payment()],
       entriesByAccountId: new Map([[PK_A, entry]]),
       signerPublicKeys: [PK_A],
@@ -119,7 +135,7 @@ describe("ledger authorization evaluator", () => {
         { type: "sha256Hash", key: PK_C, weight: 5 },
       ],
     });
-    const decision = evaluateLedgerAuthorization({
+    const decision = evaluate({
       operations: [payment()],
       entriesByAccountId: new Map([[PK_A, entry]]),
       signerPublicKeys: [PK_A, PK_B, PK_C],
@@ -136,7 +152,7 @@ describe("ledger authorization evaluator", () => {
       thresholds: { masterWeight: 0, low: 0, medium: 3, high: 3 },
       signers: [{ type: "ed25519", key: PK_B, weight: 2 }],
     });
-    const decision = evaluateLedgerAuthorization({
+    const decision = evaluate({
       operations: [payment()],
       entriesByAccountId: new Map([[PK_A, entry]]),
       signerPublicKeys: [PK_B, PK_B],
@@ -153,7 +169,7 @@ describe("ledger authorization evaluator", () => {
       thresholds: { masterWeight: 1, low: 0, medium: 4, high: 9 },
     });
     for (const operationType of ["createAccount", "changeTrust"]) {
-      const decision = evaluateLedgerAuthorization({
+      const decision = evaluate({
         operations: [{ operationType, sourceAccountId: PK_A }],
         entriesByAccountId: new Map([[PK_A, entry]]),
         signerPublicKeys: [PK_A],
@@ -170,7 +186,7 @@ describe("ledger authorization evaluator", () => {
     const entry = makeEntry({
       thresholds: { masterWeight: 1, low: 0, medium: 1, high: 5 },
     });
-    const standard = evaluateLedgerAuthorization({
+    const standard = evaluate({
       operations: [
         { operationType: "setOptions", sourceAccountId: PK_A, requiresHighThreshold: false },
       ],
@@ -179,7 +195,7 @@ describe("ledger authorization evaluator", () => {
     });
     expect(standard.authorized).toBe(true);
 
-    const sensitive = evaluateLedgerAuthorization({
+    const sensitive = evaluate({
       operations: [
         { operationType: "setOptions", sourceAccountId: PK_A, requiresHighThreshold: true },
       ],
@@ -195,7 +211,7 @@ describe("ledger authorization evaluator", () => {
 
   it("fails closed for setOptions without requiresHighThreshold and unknown operations", () => {
     const entry = makeEntry();
-    const missingFlag = evaluateLedgerAuthorization({
+    const missingFlag = evaluate({
       operations: [{ operationType: "setOptions", sourceAccountId: PK_A }],
       entriesByAccountId: new Map([[PK_A, entry]]),
       signerPublicKeys: [PK_A],
@@ -206,7 +222,7 @@ describe("ledger authorization evaluator", () => {
       accountId: PK_A,
     });
 
-    const unknown = evaluateLedgerAuthorization({
+    const unknown = evaluate({
       operations: [{ operationType: "invokeHostFunction", sourceAccountId: PK_A }],
       entriesByAccountId: new Map([[PK_A, entry]]),
       signerPublicKeys: [PK_A],
@@ -219,7 +235,7 @@ describe("ledger authorization evaluator", () => {
   });
 
   it("fails closed for missing and mismatched account entries", () => {
-    const absent = evaluateLedgerAuthorization({
+    const absent = evaluate({
       operations: [payment()],
       entriesByAccountId: new Map(),
       signerPublicKeys: [PK_A],
@@ -230,7 +246,7 @@ describe("ledger authorization evaluator", () => {
       accountId: PK_A,
     });
 
-    const nullEntry = evaluateLedgerAuthorization({
+    const nullEntry = evaluate({
       operations: [payment()],
       entriesByAccountId: new Map([[PK_A, null]]),
       signerPublicKeys: [PK_A],
@@ -241,7 +257,7 @@ describe("ledger authorization evaluator", () => {
       accountId: PK_A,
     });
 
-    const mismatched = evaluateLedgerAuthorization({
+    const mismatched = evaluate({
       operations: [payment()],
       entriesByAccountId: new Map([[PK_A, makeEntry({ accountId: PK_B })]]),
       signerPublicKeys: [PK_A],
@@ -257,7 +273,7 @@ describe("ledger authorization evaluator", () => {
     const entry = makeEntry({
       thresholds: { masterWeight: 3, low: 0, medium: 2, high: 5 },
     });
-    const decision = evaluateLedgerAuthorization({
+    const decision = evaluate({
       operations: [
         payment(),
         { operationType: "setOptions", sourceAccountId: PK_A, requiresHighThreshold: true },
@@ -271,7 +287,7 @@ describe("ledger authorization evaluator", () => {
       accountId: PK_A,
     });
 
-    const sufficient = evaluateLedgerAuthorization({
+    const sufficient = evaluate({
       operations: [
         payment(),
         { operationType: "setOptions", sourceAccountId: PK_A, requiresHighThreshold: true },
@@ -293,7 +309,7 @@ describe("ledger authorization evaluator", () => {
   it("evaluates each operation-source account independently", () => {
     const entryA = makeEntry();
     const entryB = makeEntry({ accountId: PK_B });
-    const decision = evaluateLedgerAuthorization({
+    const decision = evaluate({
       operations: [
         payment(PK_A),
         { operationType: "changeTrust", sourceAccountId: PK_B },
@@ -311,23 +327,39 @@ describe("ledger authorization evaluator", () => {
     });
   });
 
-  it("authorizes a zero threshold with zero available weight by weight math", () => {
-    const entry = makeEntry({
+  it("rejects a zero-weight master signature even at zero threshold", () => {
+    const zeroMaster = makeEntry({
       thresholds: { masterWeight: 0, low: 0, medium: 0, high: 0 },
     });
-    const decision = evaluateLedgerAuthorization({
+    const decision = evaluate({
       operations: [payment()],
-      entriesByAccountId: new Map([[PK_A, entry]]),
+      entriesByAccountId: new Map([[PK_A, zeroMaster]]),
       signerPublicKeys: [PK_A],
     });
     expect(decision).toEqual({
+      authorized: false,
+      reason: "INSUFFICIENT_WEIGHT",
+      accountId: PK_A,
+    });
+
+    // A valid positive-weight transaction-source signer at zero threshold
+    // still authorizes (required weight 0, available weight positive).
+    const positiveMaster = makeEntry({
+      thresholds: { masterWeight: 1, low: 0, medium: 0, high: 0 },
+    });
+    const authorized = evaluate({
+      operations: [payment()],
+      entriesByAccountId: new Map([[PK_A, positiveMaster]]),
+      signerPublicKeys: [PK_A],
+    });
+    expect(authorized).toEqual({
       authorized: true,
-      accounts: { [PK_A]: { availableWeight: 0, requiredWeight: 0 } },
+      accounts: { [PK_A]: { availableWeight: 1, requiredWeight: 0 } },
     });
   });
 
   it("fails closed for an empty operation list", () => {
-    const decision = evaluateLedgerAuthorization({
+    const decision = evaluate({
       operations: [],
       entriesByAccountId: new Map([[PK_A, makeEntry()]]),
       signerPublicKeys: [PK_A],
@@ -336,6 +368,181 @@ describe("ledger authorization evaluator", () => {
       authorized: false,
       reason: "UNSUPPORTED_OPERATION_TYPE",
       accountId: "",
+    });
+  });
+
+  it("checks the transaction source at its low threshold independently of operations", () => {
+    const entryA = makeEntry({
+      thresholds: { masterWeight: 1, low: 1, medium: 1, high: 1 },
+    });
+    const entryB = makeEntry({
+      accountId: PK_B,
+      thresholds: { masterWeight: 1, low: 0, medium: 1, high: 1 },
+    });
+    const both = evaluate({
+      transactionSourceAccountId: PK_A,
+      operations: [{ operationType: "payment", sourceAccountId: PK_B }],
+      entriesByAccountId: new Map([
+        [PK_A, entryA],
+        [PK_B, entryB],
+      ]),
+      signerPublicKeys: [PK_A, PK_B],
+    });
+    expect(both).toEqual({
+      authorized: true,
+      accounts: {
+        [PK_A]: { availableWeight: 1, requiredWeight: 1 },
+        [PK_B]: { availableWeight: 1, requiredWeight: 1 },
+      },
+    });
+
+    // Transaction source signed with insufficient low-threshold weight fails
+    // even though the operation source is fully satisfied.
+    const txInsufficient = evaluate({
+      transactionSourceAccountId: PK_A,
+      operations: [{ operationType: "payment", sourceAccountId: PK_B }],
+      entriesByAccountId: new Map([
+        [
+          PK_A,
+          makeEntry({ thresholds: { masterWeight: 1, low: 5, medium: 1, high: 1 } }),
+        ],
+        [PK_B, entryB],
+      ]),
+      signerPublicKeys: [PK_A, PK_B],
+    });
+    expect(txInsufficient).toEqual({
+      authorized: false,
+      reason: "INSUFFICIENT_WEIGHT",
+      accountId: PK_A,
+    });
+
+    // Transaction source sufficient, operation source insufficient.
+    const opInsufficient = evaluate({
+      transactionSourceAccountId: PK_A,
+      operations: [{ operationType: "payment", sourceAccountId: PK_B }],
+      entriesByAccountId: new Map([
+        [PK_A, entryA],
+        [
+          PK_B,
+          makeEntry({
+            accountId: PK_B,
+            thresholds: { masterWeight: 1, low: 0, medium: 5, high: 5 },
+          }),
+        ],
+      ]),
+      signerPublicKeys: [PK_A],
+    });
+    expect(opInsufficient).toEqual({
+      authorized: false,
+      reason: "INSUFFICIENT_WEIGHT",
+      accountId: PK_B,
+    });
+  });
+
+  it("enforces both low and operation thresholds when source accounts coincide", () => {
+    const entry = makeEntry({
+      thresholds: { masterWeight: 2, low: 3, medium: 2, high: 2 },
+    });
+    // Medium (2) is met but low (3) is not: transaction-source check fails.
+    const lowFails = evaluate({
+      operations: [payment()],
+      entriesByAccountId: new Map([[PK_A, entry]]),
+      signerPublicKeys: [PK_A],
+    });
+    expect(lowFails).toEqual({
+      authorized: false,
+      reason: "INSUFFICIENT_WEIGHT",
+      accountId: PK_A,
+    });
+
+    const sufficient = evaluate({
+      operations: [payment()],
+      entriesByAccountId: new Map([
+        [
+          PK_A,
+          makeEntry({ thresholds: { masterWeight: 3, low: 3, medium: 2, high: 2 } }),
+        ],
+      ]),
+      signerPublicKeys: [PK_A],
+    });
+    expect(sufficient).toEqual({
+      authorized: true,
+      accounts: { [PK_A]: { availableWeight: 3, requiredWeight: 3 } },
+    });
+  });
+
+  it("rejects zero-weight master signatures while preserving signed secondary signers", () => {
+    const zeroMasterEntry = makeEntry({
+      thresholds: { masterWeight: 0, low: 0, medium: 0, high: 0 },
+      signers: [{ type: "ed25519", key: PK_B, weight: 2 }],
+    });
+
+    // Zero-weight master signed, positive secondary unsigned: no valid weight.
+    const unsignedSecondary = evaluate({
+      operations: [payment()],
+      entriesByAccountId: new Map([[PK_A, zeroMasterEntry]]),
+      signerPublicKeys: [PK_A],
+    });
+    expect(unsignedSecondary).toEqual({
+      authorized: false,
+      reason: "INSUFFICIENT_WEIGHT",
+      accountId: PK_A,
+    });
+
+    // Zero-weight master signed plus the secondary actually signing: the
+    // secondary's positive weight authorizes at zero threshold.
+    const signedSecondary = evaluate({
+      operations: [payment()],
+      entriesByAccountId: new Map([[PK_A, zeroMasterEntry]]),
+      signerPublicKeys: [PK_A, PK_B],
+    });
+    expect(signedSecondary).toEqual({
+      authorized: true,
+      accounts: { [PK_A]: { availableWeight: 2, requiredWeight: 0 } },
+    });
+
+    // No valid transaction-source signer at all at zero threshold.
+    const noSigner = evaluate({
+      operations: [payment()],
+      entriesByAccountId: new Map([
+        [PK_A, makeEntry({ thresholds: { masterWeight: 1, low: 0, medium: 0, high: 0 } })],
+      ]),
+      signerPublicKeys: [],
+    });
+    expect(noSigner).toEqual({
+      authorized: false,
+      reason: "INSUFFICIENT_WEIGHT",
+      accountId: PK_A,
+    });
+  });
+
+  it("fails closed when the transaction source entry is missing or mismatched", () => {
+    const entryB = makeEntry({ accountId: PK_B });
+    const missing = evaluate({
+      transactionSourceAccountId: PK_A,
+      operations: [{ operationType: "payment", sourceAccountId: PK_B }],
+      entriesByAccountId: new Map([[PK_B, entryB]]),
+      signerPublicKeys: [PK_A, PK_B],
+    });
+    expect(missing).toEqual({
+      authorized: false,
+      reason: "ACCOUNT_NOT_FOUND",
+      accountId: PK_A,
+    });
+
+    const mismatched = evaluate({
+      transactionSourceAccountId: PK_A,
+      operations: [{ operationType: "payment", sourceAccountId: PK_B }],
+      entriesByAccountId: new Map([
+        [PK_A, makeEntry({ accountId: PK_C })],
+        [PK_B, entryB],
+      ]),
+      signerPublicKeys: [PK_A, PK_B],
+    });
+    expect(mismatched).toEqual({
+      authorized: false,
+      reason: "ACCOUNT_MISMATCH",
+      accountId: PK_A,
     });
   });
 });
