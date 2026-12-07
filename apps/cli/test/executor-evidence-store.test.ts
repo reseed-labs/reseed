@@ -1,4 +1,16 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed/stellar";
@@ -12,6 +24,7 @@ import {
 import {
   createFilesystemExecutorEvidenceStore,
   ExecutorEvidenceStoreError,
+  writeAllSync,
   type ExecutorEvidenceStore,
 } from "../src/executor-evidence-store.js";
 
@@ -339,5 +352,107 @@ describe("filesystem executor evidence store", () => {
     const error = await captureStoreError(orphan.load());
     expect(error.code).toBe("STORE_UNREADABLE");
     expect(existsSync(join(tempDir, "missing-dir"))).toBe(false);
+  });
+
+  it("round-trips evidence larger than the 64 KiB read buffer exactly", async () => {
+    const attempts = Array.from({ length: 200 }, (_, index) =>
+      makeAttempt({
+        logical: (index + 1).toString(16).padStart(64, "0"),
+        occurrence: (index + 1000).toString(16).padStart(64, "0"),
+        fingerprint: (index + 2000).toString(16).padStart(64, "0"),
+        txHash: (index + 3000).toString(16).padStart(64, "0"),
+      }),
+    );
+    const history: ExecutorAttemptHistory = {
+      version: 1,
+      network: "testnet",
+      networkPassphrase: getExpectedPassphrase("testnet"),
+      attempts,
+    };
+    const serialized = `${JSON.stringify(history, null, 2)}\n`;
+    expect(Buffer.byteLength(serialized, "utf8")).toBeGreaterThan(64 * 1024);
+    writeFileSync(storePath, serialized, "utf8");
+
+    const loaded = await store.load();
+    expect(loaded.attempts).toHaveLength(200);
+    const byAttemptId = new Map(attempts.map((attempt) => [attempt.attemptId, attempt]));
+    for (const loadedAttempt of loaded.attempts) {
+      expect(loadedAttempt).toEqual(byAttemptId.get(loadedAttempt.attemptId));
+    }
+  });
+
+  it("writeAllSync completes partial writes and fails closed on zero or throwing writers", () => {
+    const partialPath = join(tempDir, "partial.bin");
+    const fd = openSync(partialPath, "w");
+    try {
+      writeAllSync(fd, Buffer.from("hello world, partial writes"), (f, b, o, l, p) =>
+        writeSync(f, b, o, Math.min(5, l), p),
+      );
+    } finally {
+      closeSync(fd);
+    }
+    expect(readFileSync(partialPath, "utf8")).toBe("hello world, partial writes");
+
+    const failingFd = openSync(partialPath, "w");
+    try {
+      let zeroCaught: unknown;
+      try {
+        writeAllSync(failingFd, Buffer.from("data"), () => 0);
+      } catch (error) {
+        zeroCaught = error;
+      }
+      expect(zeroCaught).toBeInstanceOf(ExecutorEvidenceStoreError);
+      if (zeroCaught instanceof ExecutorEvidenceStoreError) {
+        expect(zeroCaught.code).toBe("STORE_WRITE_FAILED");
+      }
+
+      let throwCaught: unknown;
+      try {
+        writeAllSync(failingFd, Buffer.from("data"), () => {
+          throw new Error("boom-secret-marker");
+        });
+      } catch (error) {
+        throwCaught = error;
+      }
+      expect(throwCaught).toBeInstanceOf(ExecutorEvidenceStoreError);
+      if (throwCaught instanceof ExecutorEvidenceStoreError) {
+        expect(throwCaught.code).toBe("STORE_WRITE_FAILED");
+        expect(throwCaught.message).not.toContain("boom-secret-marker");
+      }
+    } finally {
+      closeSync(failingFd);
+    }
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "leaves previous evidence unchanged and cleans temp files on write failure",
+    async () => {
+      await store.persist(ATTEMPT_A);
+      const before = readFileSync(storePath, "utf8");
+      chmodSync(tempDir, 0o500);
+      try {
+        const error = await captureStoreError(store.persist(ATTEMPT_B));
+        expect(["STORE_WRITE_FAILED", "STORE_UNREADABLE"]).toContain(error.code);
+      } finally {
+        chmodSync(tempDir, 0o700);
+      }
+      expect(readFileSync(storePath, "utf8")).toBe(before);
+      expect(readdirSync(tempDir).sort()).toEqual(["evidence.json"]);
+    },
+  );
+
+  it("does not unlink a replacement lock file when releasing its own lock", async () => {
+    await store.persist(ATTEMPT_A);
+    const lockPath = `${storePath}.lock`;
+    await store.withHistory((history) => {
+      // Simulate another holder replacing the lock file mid-transaction.
+      rmSync(lockPath, { force: true });
+      writeFileSync(lockPath, "replacement-holder\n", "utf8");
+      return { result: history.attempts.length };
+    });
+    expect(readFileSync(lockPath, "utf8")).toBe("replacement-holder\n");
+    rmSync(lockPath, { force: true });
+    expect((await store.load()).attempts).toHaveLength(1);
+    expect(existsSync(lockPath)).toBe(false);
   });
 });

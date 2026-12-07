@@ -20,7 +20,11 @@
  * opened handle. Evidence is never read through a symlink. Residual risk:
  * path-component races above the verified parent (needing `openat2`-style
  * guarantees unavailable in Node) are mitigated by holding the lock file in
- * that parent and verifying the lock inode before unlinking it on release.
+ * that parent and unlinking it only when inode/device ownership verifies
+ * against the opened handle — on both the normal release path and
+ * acquire-failure cleanup. When ownership cannot be established (e.g. the
+ * verification `fstat` itself failed), the lock file is left in place for
+ * manual recovery rather than risking deletion of another holder's lock.
  *
  * Durability: temp file is `fsync`ed before rename; directory sync after
  * rename is best-effort (ADR-0007 D6.5 — atomic rename alone is not a
@@ -141,6 +145,44 @@ function corruptError(reason: ExecutorEvidenceIntegrityReason | undefined): Exec
   );
 }
 
+/**
+ * Writes the complete buffer, looping over partial writes. Zero progress or
+ * a writer error fails as `STORE_WRITE_FAILED` with a generic message.
+ * Exported for direct testing of the partial-write loop.
+ */
+export function writeAllSync(
+  fd: number,
+  data: Buffer,
+  writeFn?: (
+    fd: number,
+    buffer: Buffer,
+    offset: number,
+    length: number,
+    position: number | null,
+  ) => number,
+): void {
+  const write = writeFn ?? ((f, b, o, l, p) => writeSync(f, b, o, l, p));
+  let offset = 0;
+  while (offset < data.length) {
+    let written: number;
+    try {
+      written = write(fd, data, offset, data.length - offset, null);
+    } catch {
+      throw new ExecutorEvidenceStoreError(
+        "STORE_WRITE_FAILED",
+        "Evidence store could not be written.",
+      );
+    }
+    if (!Number.isInteger(written) || written <= 0) {
+      throw new ExecutorEvidenceStoreError(
+        "STORE_WRITE_FAILED",
+        "Evidence store could not be written.",
+      );
+    }
+    offset += written;
+  }
+}
+
 function errorCode(error: unknown): string | undefined {
   return error instanceof Error && "code" in error
     ? String((error as { readonly code?: unknown }).code)
@@ -198,6 +240,25 @@ export function createFilesystemExecutorEvidenceStore(
     return dir;
   }
 
+  /**
+   * Unlinks the lock path only when it still names the exact file (inode +
+   * device) this holder created. When ownership cannot be established the
+   * file is left for manual recovery rather than risking deletion of
+   * another holder's lock. Residual race: a same-inode replacement swapped
+   * in between the check and unlink cannot be excluded with pathname-based
+   * unlink APIs; the lock directory is trusted composition-root state.
+   */
+  function unlinkLockIfOwned(ino: number, dev: number): void {
+    try {
+      const stat = lstatSync(lockPath);
+      if (!stat.isSymbolicLink() && stat.ino === ino && stat.dev === dev) {
+        unlinkSync(lockPath);
+      }
+    } catch {
+      // Ownership cannot be established: leave the lock for manual recovery.
+    }
+  }
+
   function acquireLock(): { readonly handle: number; readonly ino: number; readonly dev: number } {
     let handle: number;
     try {
@@ -218,8 +279,10 @@ export function createFilesystemExecutorEvidenceStore(
         "Evidence store lock could not be acquired.",
       );
     }
+    let verifiedStat: Stats | undefined;
     try {
       const stat = fstatSync(handle);
+      verifiedStat = stat;
       if (!stat.isFile()) {
         throw new ExecutorEvidenceStoreError(
           "STORE_INVALID",
@@ -231,12 +294,12 @@ export function createFilesystemExecutorEvidenceStore(
       try {
         closeSync(handle);
       } catch {
-        // Best-effort cleanup below still attempts unlink.
+        // Best-effort cleanup below still attempts verified unlink.
       }
-      try {
-        unlinkSync(lockPath);
-      } catch {
-        // Lock file may already be gone; releasing is best-effort here.
+      // Only unlink when ownership was established via fstat on our handle;
+      // otherwise leave the lock file for manual recovery.
+      if (verifiedStat !== undefined) {
+        unlinkLockIfOwned(verifiedStat.ino, verifiedStat.dev);
       }
       if (error instanceof ExecutorEvidenceStoreError) {
         throw error;
@@ -254,14 +317,7 @@ export function createFilesystemExecutorEvidenceStore(
     } catch {
       // Continue to inode-verified unlink below.
     }
-    try {
-      const stat = lstatSync(lockPath);
-      if (!stat.isSymbolicLink() && stat.ino === lock.ino && stat.dev === lock.dev) {
-        unlinkSync(lockPath);
-      }
-    } catch {
-      // Lock already gone (or replaced): never unlink another holder's lock.
-    }
+    unlinkLockIfOwned(lock.ino, lock.dev);
   }
 
   function readHistoryUnlocked(): ExecutorAttemptHistory {
@@ -314,7 +370,9 @@ export function createFilesystemExecutorEvidenceStore(
         if (bytesRead === 0) {
           break;
         }
-        chunks.push(buffer.subarray(0, bytesRead));
+        // Copy every chunk: subarray views would alias the reused buffer and
+        // corrupt all but the last chunk of multi-chunk files.
+        chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
       }
       const text = Buffer.concat(chunks).toString("utf8");
       let raw: unknown;
@@ -362,7 +420,7 @@ export function createFilesystemExecutorEvidenceStore(
           "Evidence store temporary file is not a regular file.",
         );
       }
-      writeSync(handle, Buffer.from(`${JSON.stringify(history, null, 2)}\n`, "utf8"));
+      writeAllSync(handle, Buffer.from(`${JSON.stringify(history, null, 2)}\n`, "utf8"));
       fsyncSync(handle);
       closeSync(handle);
       handle = undefined;
