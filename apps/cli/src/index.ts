@@ -54,3 +54,10 @@ export {
   type ExecutorTransactionAdapterErrorCode,
   type ExecutorTransactionPortAdapter,
 } from "./executor-transaction-adapter.js";
+export {
+  createFilesystemExecutorEvidenceStore,
+  ExecutorEvidenceStoreError,
+  type ExecutorEvidenceStore,
+  type ExecutorEvidenceStoreErrorCode,
+  type FilesystemExecutorEvidenceStoreDeps,
+} from "./executor-evidence-store.js";

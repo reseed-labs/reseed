@@ -1,0 +1,343 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed/stellar";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  deriveAttemptId,
+  transitionAttempt,
+  type ExecutorAttemptHistory,
+  type TransactionAttemptEvidence,
+} from "@reseed/core";
+import {
+  createFilesystemExecutorEvidenceStore,
+  ExecutorEvidenceStoreError,
+  type ExecutorEvidenceStore,
+} from "../src/executor-evidence-store.js";
+
+// Test-only root seed (never use in production).
+const TEST_ONLY_ROOT_SEED = "reseed-test-only-evidence-store-seed-do-not-use";
+const TEST_ONLY_FAKE_SECRET = `S${"A".repeat(55)}`;
+const TS1 = "2026-12-07T00:00:00.000Z";
+const TS2 = "2026-12-07T00:01:00.000Z";
+
+const PK_A = deriveAccountPublicKey({
+  rootSeed: TEST_ONLY_ROOT_SEED,
+  network: "testnet",
+  alias: "alice",
+}).publicKey;
+
+interface AttemptSeeds {
+  readonly logical: string;
+  readonly occurrence: string;
+  readonly fingerprint: string;
+  readonly txHash: string;
+}
+
+function makeAttempt(
+  seeds: AttemptSeeds,
+  overrides: Partial<TransactionAttemptEvidence> = {},
+): TransactionAttemptEvidence {
+  const attemptNumber = overrides.attemptNumber ?? 1;
+  return {
+    version: 1,
+    attemptId: deriveAttemptId(seeds.logical, seeds.occurrence, attemptNumber),
+    logicalIntentId: seeds.logical,
+    occurrenceId: seeds.occurrence,
+    payloadFingerprint: seeds.fingerprint,
+    stepId: "account:bob",
+    stepKind: "account",
+    actionKind: "create",
+    attemptNumber,
+    stage: "intent_recorded",
+    txHash: seeds.txHash,
+    sourceAccount: PK_A,
+    transactionSequence: "11",
+    operationTypes: ["createAccount"],
+    pollAttempts: 0,
+    recordedAt: TS1,
+    updatedAt: TS1,
+    resubmissionProhibited: true,
+    ...overrides,
+  };
+}
+
+const ATTEMPT_A = makeAttempt({
+  logical: "a".repeat(64),
+  occurrence: "b".repeat(64),
+  fingerprint: "c".repeat(64),
+  txHash: "d".repeat(64),
+});
+const ATTEMPT_B = makeAttempt(
+  {
+    logical: "e".repeat(64),
+    occurrence: "f".repeat(64),
+    fingerprint: "1".repeat(64),
+    txHash: "2".repeat(64),
+  },
+  { stepId: "trustline:0", stepKind: "trustline", actionKind: "establishTrustline" },
+);
+
+let tempDir: string;
+let storePath: string;
+let store: ExecutorEvidenceStore;
+
+beforeEach(() => {
+  tempDir = mkdtempSync(join(tmpdir(), "reseed-evidence-store-"));
+  storePath = join(tempDir, "evidence.json");
+  store = createFilesystemExecutorEvidenceStore({ path: storePath, network: "testnet" });
+});
+
+afterEach(() => {
+  rmSync(tempDir, { recursive: true, force: true });
+  expect(existsSync(tempDir)).toBe(false);
+});
+
+async function captureStoreError(promise: Promise<unknown>): Promise<ExecutorEvidenceStoreError> {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(ExecutorEvidenceStoreError);
+    return error as ExecutorEvidenceStoreError;
+  }
+  throw new Error("Expected evidence store call to reject, but it resolved.");
+}
+
+describe("filesystem executor evidence store", () => {
+  it("initializes empty history for a genuinely absent file without creating it on load", async () => {
+    const loaded = await store.load();
+    expect(loaded).toEqual({
+      version: 1,
+      network: "testnet",
+      networkPassphrase: getExpectedPassphrase("testnet"),
+      attempts: [],
+    });
+    expect(existsSync(storePath)).toBe(false);
+
+    await store.persist(ATTEMPT_A);
+    expect(existsSync(storePath)).toBe(true);
+    const reloaded = await store.load();
+    expect(reloaded.attempts).toEqual([ATTEMPT_A]);
+  });
+
+  it("upserts attempts by attemptId without duplicating or losing records", async () => {
+    await store.persist(ATTEMPT_A);
+    await store.persist(ATTEMPT_B);
+
+    const transitioned = transitionAttempt(ATTEMPT_A, {
+      stage: "pending",
+      outcome: "pending",
+      sendStatus: "PENDING",
+      pollAttempts: 0,
+      updatedAt: TS2,
+    });
+    expect(transitioned.ok).toBe(true);
+    if (!transitioned.ok) return;
+    await store.persist(transitioned.attempt);
+
+    const loaded = await store.load();
+    expect(loaded.attempts).toHaveLength(2);
+    const a = loaded.attempts.find((entry) => entry.attemptId === ATTEMPT_A.attemptId);
+    expect(a?.stage).toBe("pending");
+    expect(loaded.attempts.some((entry) => entry.attemptId === ATTEMPT_B.attemptId)).toBe(true);
+  });
+
+  it("serializes sequential withHistory appends without lost updates", async () => {
+    await store.withHistory((history) => ({
+      history: { ...history, attempts: [...history.attempts, ATTEMPT_A] },
+      result: history.attempts.length,
+    }));
+    const secondCount = await store.withHistory((history) => ({
+      history: { ...history, attempts: [...history.attempts, ATTEMPT_B] },
+      result: history.attempts.length,
+    }));
+    expect(secondCount).toBe(1);
+    const loaded = await store.load();
+    expect(loaded.attempts.map((entry) => entry.attemptId).sort()).toEqual(
+      [ATTEMPT_A.attemptId, ATTEMPT_B.attemptId].sort(),
+    );
+  });
+
+  it("fails fast under lock contention, then the retry preserves both updates", async () => {
+    await store.persist(ATTEMPT_A);
+    const lockPath = `${storePath}.lock`;
+    writeFileSync(lockPath, "held-by-test\n", "utf8");
+
+    const contended = await captureStoreError(
+      store.withHistory((history) => ({
+        history: { ...history, attempts: [...history.attempts, ATTEMPT_B] },
+        result: undefined,
+      })),
+    );
+    expect(contended.code).toBe("LOCK_CONTENDED");
+    // The contended transaction wrote nothing.
+    rmSync(lockPath, { force: true });
+    const afterContention = await store.load();
+    expect(afterContention.attempts.map((entry) => entry.attemptId)).toEqual([
+      ATTEMPT_A.attemptId,
+    ]);
+
+    // Retry after release: both updates survive.
+    await store.withHistory((history) => ({
+      history: { ...history, attempts: [...history.attempts, ATTEMPT_B] },
+      result: undefined,
+    }));
+    const loaded = await store.load();
+    expect(loaded.attempts).toHaveLength(2);
+  });
+
+  it("releases the lock and writes nothing when the callback throws", async () => {
+    await store.persist(ATTEMPT_A);
+    const before = readFileSync(storePath, "utf8");
+    const error = await captureStoreError(
+      store.withHistory(() => {
+        throw new Error(`callback failed with ${TEST_ONLY_FAKE_SECRET}`);
+      }),
+    );
+    expect(error.code).toBe("STORE_INVALID");
+    expect(error.message).not.toContain(TEST_ONLY_FAKE_SECRET);
+    expect(readFileSync(storePath, "utf8")).toBe(before);
+    expect(existsSync(`${storePath}.lock`)).toBe(false);
+
+    const recovered = await store.withHistory((history) => ({
+      history: { ...history, attempts: [...history.attempts, ATTEMPT_B] },
+      result: "recovered",
+    }));
+    expect(recovered).toBe("recovered");
+    expect((await store.load()).attempts).toHaveLength(2);
+  });
+
+  it("runtime-rejects thenable callbacks without writing and releases the lock", async () => {
+    await store.persist(ATTEMPT_A);
+    const before = readFileSync(storePath, "utf8");
+    const asyncCallback = (history: ExecutorAttemptHistory) =>
+      Promise.resolve({
+        history: { ...history, attempts: [...history.attempts, ATTEMPT_B] },
+        result: undefined,
+      });
+    const error = await captureStoreError(
+      store.withHistory(
+        asyncCallback as unknown as Parameters<ExecutorEvidenceStore["withHistory"]>[0],
+      ),
+    );
+    expect(error.code).toBe("STORE_INVALID");
+    expect(readFileSync(storePath, "utf8")).toBe(before);
+    expect(existsSync(`${storePath}.lock`)).toBe(false);
+
+    await store.withHistory((history) => ({
+      history: { ...history, attempts: [...history.attempts, ATTEMPT_B] },
+      result: undefined,
+    }));
+    expect((await store.load()).attempts).toHaveLength(2);
+  });
+
+  it("prevents in-place mutation of the loaded history from bypassing validation", async () => {
+    await store.persist(ATTEMPT_A);
+    const before = readFileSync(storePath, "utf8");
+    const error = await captureStoreError(
+      store.withHistory((history) => {
+        (history.attempts as TransactionAttemptEvidence[]).push(ATTEMPT_B);
+        return { result: undefined };
+      }),
+    );
+    expect(error.code).toBe("STORE_INVALID");
+    expect(readFileSync(storePath, "utf8")).toBe(before);
+    expect(existsSync(`${storePath}.lock`)).toBe(false);
+    expect((await store.load()).attempts).toHaveLength(1);
+  });
+
+  it("rejects an invalid returned history without writing", async () => {
+    await store.persist(ATTEMPT_A);
+    const before = readFileSync(storePath, "utf8");
+    const error = await captureStoreError(
+      store.withHistory((history) => ({
+        history: { ...history, attempts: [...history.attempts, ATTEMPT_A] },
+        result: undefined,
+      })),
+    );
+    expect(error.code).toBe("STORE_INVALID");
+    expect(readFileSync(storePath, "utf8")).toBe(before);
+  });
+
+  it("fails closed on corrupt JSON without modifying the file", async () => {
+    writeFileSync(storePath, "{not json\n", "utf8");
+    const error = await captureStoreError(store.load());
+    expect(error.code).toBe("STORE_CORRUPT");
+    expect(error.reason).toBe("invalid_format");
+    expect(readFileSync(storePath, "utf8")).toBe("{not json\n");
+    // No silent reset: a second load fails identically.
+    const again = await captureStoreError(store.load());
+    expect(again.code).toBe("STORE_CORRUPT");
+    expect(readFileSync(storePath, "utf8")).toBe("{not json\n");
+  });
+
+  it("fails closed on network mismatch and forbidden material", async () => {
+    const wrongNetwork: ExecutorAttemptHistory = {
+      version: 1,
+      network: "futurenet",
+      networkPassphrase: getExpectedPassphrase("futurenet"),
+      attempts: [],
+    };
+    writeFileSync(storePath, `${JSON.stringify(wrongNetwork)}\n`, "utf8");
+    const mismatch = await captureStoreError(store.load());
+    expect(mismatch.code).toBe("STORE_CORRUPT");
+    expect(mismatch.reason).toBe("network_mismatch");
+
+    const forbidden = {
+      version: 1,
+      network: "testnet",
+      networkPassphrase: getExpectedPassphrase("testnet"),
+      attempts: [{ ...ATTEMPT_A, transactionXdr: "AAAA" }],
+    };
+    writeFileSync(storePath, `${JSON.stringify(forbidden)}\n`, "utf8");
+    const forbiddenError = await captureStoreError(store.load());
+    expect(forbiddenError.code).toBe("STORE_CORRUPT");
+    expect(forbiddenError.reason).toBe("forbidden_material");
+  });
+
+  it("rejects secret-bearing records on persist without writing", async () => {
+    const secretAttempt = {
+      ...ATTEMPT_A,
+      transactionXdr: TEST_ONLY_FAKE_SECRET,
+    } as unknown as TransactionAttemptEvidence;
+    const error = await captureStoreError(store.persist(secretAttempt));
+    expect(error.code).toBe("STORE_INVALID");
+    expect(error.message).not.toContain(TEST_ONLY_FAKE_SECRET);
+    expect(existsSync(storePath)).toBe(false);
+  });
+
+  it("never follows a symlink destination or symlink parent directory", async () => {
+    const victimPath = join(tempDir, "victim.txt");
+    writeFileSync(victimPath, "victim-sentinel\n", "utf8");
+    symlinkSync(victimPath, storePath);
+
+    const loadError = await captureStoreError(store.load());
+    expect(loadError.code).toBe("STORE_UNREADABLE");
+    const persistError = await captureStoreError(store.persist(ATTEMPT_A));
+    expect(persistError.code).toBe("STORE_UNREADABLE");
+    expect(readFileSync(victimPath, "utf8")).toBe("victim-sentinel\n");
+
+    const realDir = join(tempDir, "real");
+    const linkDir = join(tempDir, "link");
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(realDir);
+    symlinkSync(realDir, linkDir, "dir");
+    const viaLink = createFilesystemExecutorEvidenceStore({
+      path: join(linkDir, "evidence.json"),
+      network: "testnet",
+    });
+    const parentError = await captureStoreError(viaLink.load());
+    expect(parentError.code).toBe("STORE_INVALID");
+    expect(existsSync(join(realDir, "evidence.json"))).toBe(false);
+  });
+
+  it("fails closed when the parent directory does not exist", async () => {
+    const orphan = createFilesystemExecutorEvidenceStore({
+      path: join(tempDir, "missing-dir", "evidence.json"),
+      network: "testnet",
+    });
+    const error = await captureStoreError(orphan.load());
+    expect(error.code).toBe("STORE_UNREADABLE");
+    expect(existsSync(join(tempDir, "missing-dir"))).toBe(false);
+  });
+});
