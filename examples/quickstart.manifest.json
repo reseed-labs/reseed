@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "network": "quickstart",
+  "seed": {
+    "mode": "inlineTestSeed",
+    "value": "reseed-example-test-only-seed-v1",
+    "testOnly": true
+  },
+  "accounts": [
+    {
+      "alias": "deployer",
+      "source": "derived",
+      "funding": { "method": "friendbot" }
+    }
+  ],
+  "sacs": [
+    { "alias": "native-sac", "asset": "native", "source": "deployer" }
+  ]
+}

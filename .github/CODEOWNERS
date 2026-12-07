@@ -1,0 +1,9 @@
+# Default owner for all files.
+* @codedbytejas
+
+# Security-sensitive areas.
+/packages/stellar/ @codedbytejas
+/docs/adr/ @codedbytejas
+/.github/ @codedbytejas
+/packages/stellar/src/signing.ts @codedbytejas
+/packages/stellar/src/derivation.ts @codedbytejas
