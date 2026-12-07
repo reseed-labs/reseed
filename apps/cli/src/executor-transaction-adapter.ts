@@ -10,9 +10,17 @@
  * `signTransactionInMemory()`. Only the SDK-free `ExecutorPreparedTransaction`
  * metadata leaves the adapter; signed XDR is kept in a private, unexported
  * `WeakMap` keyed by the exact prepared object returned to the caller.
- * Nothing here submits, polls, retries, or persists anything, and a prepared
- * transaction is never treated as proof of submission or confirmation
- * (ADR-0007 D3/D6). `submit()` and `observe()` remain fail-closed.
+ *
+ * `submit()` sends the WeakMap-held signed XDR exactly once: ledger
+ * authorization reads happen before the evidence lock, intent is persisted
+ * atomically under the lock before sending, and the lock is released before
+ * the RPC send. `observe()` performs one read-only `getTransactionStatus`
+ * call and applies monotonic evidence transitions. Nothing here polls,
+ * retries, or treats a prepared/sent transaction as confirmed without
+ * ledger evidence (ADR-0007 D3/D6). Ledger authorization is evaluated on
+ * entries read before the evidence lock; ledger state can change before
+ * submission, so authorization is never claimed to be atomic — Stellar
+ * remains the final arbiter.
  *
  * Excluded by scope: `deploySac` preparation fails closed before any builder
  * or signing call. Steps mapping to multiple transactions (e.g. multi-signer
@@ -23,14 +31,22 @@
  * `deps` are retained by reference and bound at construction. Callers must
  * not mutate them afterwards; the trusted composition root owns them.
  */
-import type {
-  ExecutionPlan,
-  ExecutionPlanStep,
-  ExecutorPreparedTransaction,
-  ExecutorSubmissionOutcome,
-  ExecutorTransactionPort,
-  PaymentIdentity,
-  ReconciledPlanStep,
+import { createHash } from "node:crypto";
+import {
+  deriveAttemptId,
+  evaluateNewPaymentAttempt,
+  normalizePaymentAmountToStroops,
+  transitionAttempt,
+  type ExecutionPlan,
+  type ExecutionPlanStep,
+  type ExecutorPreparedTransaction,
+  type ExecutorSubmissionOutcome,
+  type ExecutorTransactionPort,
+  type PaymentEvidenceDetails,
+  type PaymentIdentity,
+  type ReconciledPlanStep,
+  type TransactionAttemptEvidence,
+  type UnmatchedPaymentHistoryAuthorization,
 } from "@reseed/core";
 import {
   assertNotMainnetPassphrase,
@@ -41,13 +57,19 @@ import {
   buildSetOptionsTransaction,
   deriveAccountPublicKey,
   getExpectedPassphrase,
+  parseStellarAmountString,
   sanitizeErrorMessage,
   signTransactionInMemory,
   type RpcSourceAccountProvider,
+  type StellarRpcClient,
   type SupportedNetwork,
+  type TransactionExecutionResult,
+  type TransactionObservationResult,
   type TransactionSignerInput,
   type UnsignedTransactionResult,
 } from "@reseed/stellar";
+import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
+import { evaluateLedgerAuthorization } from "./ledger-authorization.js";
 import {
   mapExecutionStepsToRequests,
   type ExecutionRequest,
@@ -62,7 +84,27 @@ export type ExecutorTransactionAdapterErrorCode =
   | "INVALID_INPUT"
   | "MAPPING_FAILED"
   | "BUILD_FAILED"
-  | "SIGNING_FAILED";
+  | "SIGNING_FAILED"
+  | "SUBMISSION_BLOCKED"
+  | "DUPLICATE_SUBMISSION"
+  | "UNKNOWN_PREPARED_TRANSACTION"
+  | "ATTEMPT_NOT_FOUND"
+  | "SEQUENCE_CONFLICT"
+  | "EVIDENCE_PERSISTENCE_FAILED"
+  | "TRANSITION_FAILED";
+
+export interface ExecutorTransactionAdapterErrorOptions {
+  readonly mappingErrors?: readonly ExecutionRequestMappingError[];
+  readonly causeCode?: string | undefined;
+  /** Payment policy basis (core `NewAttemptBlockedBasis`) when blocked. */
+  readonly blockedBasis?: string | undefined;
+  /** Ledger authorization failure reason when blocked. */
+  readonly authorizationReason?: string | undefined;
+  /** Public account the block concerns (never secret material). */
+  readonly accountId?: string | undefined;
+  /** Submission outcome for post-send persistence/transition failures. */
+  readonly outcome?: ExecutorSubmissionOutcome | undefined;
+}
 
 export class ExecutorTransactionAdapterError extends Error {
   readonly code: ExecutorTransactionAdapterErrorCode;
@@ -70,14 +112,15 @@ export class ExecutorTransactionAdapterError extends Error {
   readonly mappingErrors?: readonly ExecutionRequestMappingError[];
   /** Sanitized `@reseed/stellar` error code for build/signing failures. */
   readonly causeCode?: string;
+  readonly blockedBasis?: string;
+  readonly authorizationReason?: string;
+  readonly accountId?: string;
+  readonly outcome?: ExecutorSubmissionOutcome;
 
   constructor(
     code: ExecutorTransactionAdapterErrorCode,
     message: string,
-    options: {
-      readonly mappingErrors?: readonly ExecutionRequestMappingError[];
-      readonly causeCode?: string | undefined;
-    } = {},
+    options: ExecutorTransactionAdapterErrorOptions = {},
   ) {
     super(sanitizeErrorMessage(message));
     this.name = new.target.name;
@@ -88,8 +131,43 @@ export class ExecutorTransactionAdapterError extends Error {
     if (options.causeCode !== undefined && options.causeCode.length > 0) {
       this.causeCode = sanitizeErrorMessage(options.causeCode);
     }
+    if (options.blockedBasis !== undefined && options.blockedBasis.length > 0) {
+      this.blockedBasis = sanitizeErrorMessage(options.blockedBasis);
+    }
+    if (
+      options.authorizationReason !== undefined &&
+      options.authorizationReason.length > 0
+    ) {
+      this.authorizationReason = sanitizeErrorMessage(options.authorizationReason);
+    }
+    if (options.accountId !== undefined && options.accountId.length > 0) {
+      this.accountId = sanitizeErrorMessage(options.accountId);
+    }
+    if (options.outcome !== undefined) {
+      this.outcome = options.outcome;
+    }
   }
 }
+
+type IntentDecision =
+  | { readonly ok: true; readonly attemptId: string }
+  | { readonly ok: false; readonly blockedBasis: string; readonly message: string };
+
+type TransitionDecision = { readonly ok: true } | { readonly ok: false };
+
+type ObserveDecision =
+  | { readonly kind: "missing" }
+  | { readonly kind: "invalid" }
+  | { readonly kind: "stored"; readonly attempt: TransactionAttemptEvidence }
+  | { readonly kind: "transitioned"; readonly attempt: TransactionAttemptEvidence };
+
+type LocatedDecision =
+  | { readonly found: false }
+  | {
+      readonly found: true;
+      readonly attemptId: string;
+      readonly stage: TransactionAttemptEvidence["stage"];
+    };
 
 export interface ExecutorTransactionAdapterDeps {
   /** MUST match `plan.network`; cross-checked at construction. */
@@ -113,6 +191,28 @@ export interface ExecutorTransactionAdapterDeps {
    * Required to sign; absent material fails closed at `prepare()`.
    */
   readonly rootSeed?: string;
+  /**
+   * Durable evidence store for intent-before-send and observation
+   * transitions. Required for `submit()`/`observe()`; absent store fails
+   * closed before any RPC submission path is reached.
+   */
+  readonly evidenceStore?: ExecutorEvidenceStore;
+  /**
+   * Stellar RPC client used for live network verification, ledger
+   * authorization reads (`getAccountEntry`), exactly-once submission
+   * (`sendSignedTransaction`), and read-only observation
+   * (`getTransactionStatus`). Required for `submit()`/`observe()`.
+   */
+  readonly rpcClient?: Pick<
+    StellarRpcClient,
+    "config" | "getNetwork" | "getAccountEntry" | "sendSignedTransaction" | "getTransactionStatus"
+  >;
+  /** ISO-8601 UTC timestamp source for evidence records (injectable for tests). */
+  readonly now?: () => string;
+  /** ADR-0007 D6.3: explicit later re-authorization after proven terminal payment failure. */
+  readonly deliberatePaymentReauthorization?: boolean;
+  /** Explicit per-identity authorizations for unmatched prior payment history. */
+  readonly authorizedUnmatchedPaymentHistories?: readonly UnmatchedPaymentHistoryAuthorization[];
 }
 
 export interface ExecutorTransactionPortAdapter extends ExecutorTransactionPort {
@@ -132,10 +232,7 @@ export interface ExecutorTransactionPortAdapter extends ExecutorTransactionPort 
 function adapterFail(
   code: ExecutorTransactionAdapterErrorCode,
   message: string,
-  options: {
-    readonly mappingErrors?: readonly ExecutionRequestMappingError[];
-    readonly causeCode?: string | undefined;
-  } = {},
+  options: ExecutorTransactionAdapterErrorOptions = {},
 ): never {
   throw new ExecutorTransactionAdapterError(code, message, options);
 }
@@ -166,6 +263,123 @@ export function collectRequiredSignerPublicKeys(
     }
   }
   return required;
+}
+
+function sha256Hex(domain: string, fields: readonly string[]): string {
+  const encoded = fields.map((field) => `${String(Buffer.byteLength(field, "utf8"))}:${field}`).join("\n");
+  return createHash("sha256").update(`${domain}\n${encoded}`, "utf8").digest("hex");
+}
+
+function stroopNormalize(amount: string, allowZero: boolean): string {
+  const validated = parseStellarAmountString(amount, { allowZero, label: "amount" });
+  const [wholePart = "0", fractionPart = ""] = validated.split(".");
+  return (BigInt(wholePart) * 10_000_000n + BigInt(fractionPart.padEnd(7, "0"))).toString();
+}
+
+export interface NonPaymentAttemptIdentity {
+  readonly logicalIntentId: string;
+  readonly occurrenceId: string;
+  readonly payloadFingerprint: string;
+}
+
+/**
+ * Deterministic non-payment attempt identity. Logical intent and occurrence
+ * derive only from stable canonical plan-step identity (never payload or
+ * txHash), so a changed payload under the same step keeps the same logical
+ * identity while its fingerprint changes — the changed-payload conflict the
+ * submit path blocks on. The fingerprint covers the canonical mapped
+ * payload (effective operation source included; sequence, fee, timeout,
+ * signatures, and txHash excluded), with amounts stroop-normalized.
+ * Payments return their existing three-part identity unchanged.
+ */
+export function deriveNonPaymentAttemptIdentity(input: {
+  readonly network: SupportedNetwork;
+  readonly step: ExecutionPlanStep;
+  readonly request: ExecutionRequest;
+  readonly built: { readonly sourceAccount: string; readonly operationSourceAccount?: string };
+}): NonPaymentAttemptIdentity {
+  const { request } = input;
+  if (request.kind === "payment") {
+    return {
+      logicalIntentId: request.paymentIdentity.logicalIntentId,
+      occurrenceId: request.paymentIdentity.occurrenceId,
+      payloadFingerprint: request.paymentIdentity.payloadFingerprint,
+    };
+  }
+  const logicalIntentId = sha256Hex("reseed-nonpayment-intent-v2", [
+    input.network,
+    input.step.kind,
+    input.step.id,
+  ]);
+  const occurrenceId = sha256Hex("reseed-nonpayment-occurrence-v2", [
+    logicalIntentId,
+    input.step.path,
+    String(input.step.declarationIndex),
+  ]);
+  const effectiveOperationSource =
+    input.built.operationSourceAccount ??
+    request.request.operationSource ??
+    input.built.sourceAccount;
+  const payloadFields: string[] = [
+    input.network,
+    request.kind,
+    input.built.sourceAccount,
+    effectiveOperationSource,
+  ];
+  switch (request.kind) {
+    case "createAccount":
+      payloadFields.push(
+        request.request.destination,
+        stroopNormalize(request.request.startingBalance, false),
+      );
+      break;
+    case "setOptions": {
+      const dto = request.request;
+      payloadFields.push(
+        dto.inflationDest ?? "",
+        dto.clearFlags !== undefined ? String(dto.clearFlags) : "",
+        dto.setFlags !== undefined ? String(dto.setFlags) : "",
+        dto.masterWeight !== undefined ? String(dto.masterWeight) : "",
+        dto.lowThreshold !== undefined ? String(dto.lowThreshold) : "",
+        dto.medThreshold !== undefined ? String(dto.medThreshold) : "",
+        dto.highThreshold !== undefined ? String(dto.highThreshold) : "",
+        dto.homeDomain ?? "",
+      );
+      if (dto.signer !== undefined) {
+        const signer = dto.signer;
+        const keyMaterial =
+          signer.type === "ed25519PublicKey"
+            ? signer.publicKey
+            : signer.type === "signedPayload"
+              ? signer.payloadStrKey
+              : signer.hashHex.toLowerCase();
+        payloadFields.push(`${signer.type}:${keyMaterial}:${String(signer.weight)}`);
+      }
+      break;
+    }
+    case "changeTrust":
+      payloadFields.push(
+        request.request.asset.code,
+        request.request.asset.issuer,
+        request.request.limit !== undefined
+          ? stroopNormalize(request.request.limit, true)
+          : "9223372036854775807",
+      );
+      break;
+    case "deploySac":
+      payloadFields.push(
+        request.request.asset.type === "native"
+          ? "native"
+          : request.request.asset.code,
+        ...(request.request.asset.type === "issued" ? [request.request.asset.issuer] : []),
+      );
+      break;
+  }
+  return {
+    logicalIntentId,
+    occurrenceId,
+    payloadFingerprint: sha256Hex("reseed-nonpayment-payload-v2", payloadFields),
+  };
 }
 
 async function buildMappedRequest(
@@ -247,6 +461,9 @@ export function createExecutorTransactionPortAdapter(
   if (deps.plan.network !== deps.network) {
     adapterFail("INVALID_INPUT", "Adapter network does not match plan network.");
   }
+  if (deps.rpcClient !== undefined && deps.rpcClient.config.name !== deps.network) {
+    adapterFail("INVALID_INPUT", "RPC client network does not match the adapter network.");
+  }
   const reconciledById = new Map<string, ReconciledPlanStep>();
   for (const reconciled of deps.reconciledSteps) {
     if (reconciledById.has(reconciled.step.id)) {
@@ -279,10 +496,13 @@ export function createExecutorTransactionPortAdapter(
     return reconciled;
   }
 
-  function prepareRequestsSync(input: {
-    readonly steps: readonly ExecutionPlanStep[];
-    readonly allowPayments: boolean;
-  }): readonly ExecutionRequest[] {
+  function prepareRequestsSync(
+    input: {
+      readonly steps: readonly ExecutionPlanStep[];
+      readonly allowPayments: boolean;
+    },
+    sequenceOverrides?: ReadonlyMap<string, string>,
+  ): readonly ExecutionRequest[] {
     if (input.steps.length === 0) {
       adapterFail("INVALID_INPUT", "No steps were supplied for preparation.");
     }
@@ -296,12 +516,16 @@ export function createExecutorTransactionPortAdapter(
       reconciledSteps.push(lookupReconciled(step));
     }
 
+    const mergedSequences =
+      sequenceOverrides !== undefined && sequenceOverrides.size > 0
+        ? new Map([...(deps.sourceAccountSequences ?? []), ...sequenceOverrides])
+        : deps.sourceAccountSequences;
     const context: ExecutionRequestMappingContext = {
       network: deps.network,
       plan: deps.plan,
       addresses: deps.addresses,
-      ...(deps.sourceAccountSequences !== undefined
-        ? { sourceAccountSequences: deps.sourceAccountSequences }
+      ...(mergedSequences !== undefined
+        ? { sourceAccountSequences: mergedSequences }
         : {}),
       ...(deps.rpcSourceAccountProvider !== undefined
         ? { rpcSourceAccountProvider: deps.rpcSourceAccountProvider }
@@ -351,9 +575,86 @@ export function createExecutorTransactionPortAdapter(
 
   // Signed XDR lives only here, keyed by the exact prepared object returned
   // to the caller. It is never exported, logged, or serialized, and a copied
-  // or forged metadata object cannot retrieve it. A future submission stage
-  // inside this closure may consume it without exposing XDR to core.
-  const signedTransactionXdrByPrepared = new WeakMap<ExecutorPreparedTransaction, string>();
+  // or forged metadata object cannot retrieve it. Submission (below) reads
+  // it exclusively through this exact-object identity — never by txHash or
+  // preparedTransactionId.
+  interface SignedTransactionRecordInternal {
+    readonly signedTransactionXdr: string;
+    readonly txHash: string;
+    readonly sourceAccount: string;
+    readonly transactionSequence: string;
+    readonly operationTypes: readonly string[];
+    readonly timeoutSeconds?: number;
+    readonly operationSourceAccount?: string;
+    readonly signerPublicKeys: readonly string[];
+    readonly requiresHighThreshold?: boolean;
+    readonly identity: NonPaymentAttemptIdentity;
+    readonly paymentDetails?: PaymentEvidenceDetails;
+  }
+  const signedTransactionByPrepared = new WeakMap<
+    ExecutorPreparedTransaction,
+    SignedTransactionRecordInternal
+  >();
+  const inFlightReservations = new Set<ExecutorPreparedTransaction>();
+  const attemptedPrepared = new Set<ExecutorPreparedTransaction>();
+  const pendingPreparedBySource = new Map<string, ExecutorPreparedTransaction>();
+  const sequenceOverrides = new Map<string, string>();
+
+  function nowIso(): string {
+    return deps.now !== undefined ? deps.now() : new Date().toISOString();
+  }
+
+  function stageForOutcome(
+    outcome: ExecutorSubmissionOutcome["outcome"],
+  ): TransactionAttemptEvidence["stage"] {
+    switch (outcome) {
+      case "success":
+        return "success";
+      case "failed":
+        return "terminal_failure";
+      case "pending":
+        return "pending";
+      case "unknown":
+        return "ambiguous";
+    }
+  }
+
+  function mapSendOutcome(
+    result: TransactionExecutionResult,
+    prepared: ExecutorPreparedTransaction,
+  ): ExecutorSubmissionOutcome {
+    return Object.freeze({
+      txHash: prepared.txHash,
+      outcome: result.outcome,
+      ...(result.sendStatus !== undefined ? { sendStatus: result.sendStatus } : {}),
+      ...(result.getStatus !== undefined ? { getStatus: result.getStatus } : {}),
+      ...(result.resultCode !== undefined ? { resultCode: result.resultCode } : {}),
+      ...(result.ledger !== undefined ? { ledger: result.ledger } : {}),
+      ...(result.latestLedger !== undefined ? { latestLedger: result.latestLedger } : {}),
+      pollAttempts: result.pollAttempts,
+    });
+  }
+
+  function outcomeFromAttempt(attempt: TransactionAttemptEvidence): ExecutorSubmissionOutcome {
+    return Object.freeze({
+      txHash: attempt.txHash,
+      outcome:
+        attempt.outcome ??
+        (attempt.stage === "success"
+          ? "success"
+          : attempt.stage === "terminal_failure"
+            ? "failed"
+            : attempt.stage === "pending"
+              ? "pending"
+              : "unknown"),
+      ...(attempt.sendStatus !== undefined ? { sendStatus: attempt.sendStatus } : {}),
+      ...(attempt.getStatus !== undefined ? { getStatus: attempt.getStatus } : {}),
+      ...(attempt.resultCode !== undefined ? { resultCode: attempt.resultCode } : {}),
+      ...(attempt.ledger !== undefined ? { ledger: attempt.ledger } : {}),
+      ...(attempt.latestLedger !== undefined ? { latestLedger: attempt.latestLedger } : {}),
+      pollAttempts: attempt.pollAttempts,
+    });
+  }
 
   function resolveRequiredSigners(
     requiredPublicKeys: readonly string[],
@@ -396,6 +697,116 @@ export function createExecutorTransactionPortAdapter(
     return signers;
   }
 
+  function requireLifecycleDeps(): {
+    readonly evidenceStore: ExecutorEvidenceStore;
+    readonly rpcClient: NonNullable<ExecutorTransactionAdapterDeps["rpcClient"]>;
+  } {
+    if (deps.evidenceStore === undefined || deps.rpcClient === undefined) {
+      adapterFail(
+        "INVALID_INPUT",
+        "Evidence store and RPC client are required for submission and observation.",
+      );
+    }
+    return { evidenceStore: deps.evidenceStore, rpcClient: deps.rpcClient };
+  }
+
+  async function assertLiveNetwork(
+    rpcClient: NonNullable<ExecutorTransactionAdapterDeps["rpcClient"]>,
+  ): Promise<void> {
+    let info;
+    try {
+      info = await rpcClient.getNetwork();
+    } catch (error) {
+      adapterFail("INVALID_INPUT", "RPC network verification failed.", {
+        causeCode: stellarCauseCode(error),
+      });
+    }
+    if (info.network !== deps.network || info.passphrase !== getExpectedPassphrase(deps.network)) {
+      adapterFail("INVALID_INPUT", "RPC network does not match the requested network.");
+    }
+  }
+
+  async function evaluateAuthorization(
+    record: SignedTransactionRecordInternal,
+    rpcClient: NonNullable<ExecutorTransactionAdapterDeps["rpcClient"]>,
+  ): Promise<void> {
+    const requiredAccountIds = collectRequiredSignerPublicKeys(
+      record,
+      record.operationSourceAccount,
+    );
+    const entriesByAccountId = new Map<string, Awaited<ReturnType<typeof rpcClient.getAccountEntry>>>();
+    for (const accountId of requiredAccountIds) {
+      let entry: Awaited<ReturnType<typeof rpcClient.getAccountEntry>>;
+      try {
+        entry = await rpcClient.getAccountEntry(accountId);
+      } catch (error) {
+        adapterFail(
+          "SUBMISSION_BLOCKED",
+          "Ledger authorization could not be established.",
+          { causeCode: stellarCauseCode(error) },
+        );
+      }
+      entriesByAccountId.set(accountId, entry);
+    }
+    const decision = evaluateLedgerAuthorization({
+      transactionSourceAccountId: record.sourceAccount,
+      operations: [
+        {
+          operationType: record.operationTypes[0] ?? "",
+          sourceAccountId: record.operationSourceAccount ?? record.sourceAccount,
+          ...(record.requiresHighThreshold !== undefined
+            ? { requiresHighThreshold: record.requiresHighThreshold }
+            : {}),
+        },
+      ],
+      entriesByAccountId,
+      signerPublicKeys: record.signerPublicKeys,
+    });
+    if (!decision.authorized) {
+      adapterFail("SUBMISSION_BLOCKED", "Ledger authorization is insufficient.", {
+        authorizationReason: decision.reason,
+        accountId: decision.accountId,
+      });
+    }
+  }
+
+  async function refreshSequenceAfterTerminal(
+    attempt: TransactionAttemptEvidence,
+  ): Promise<void> {
+    const rpcClient = deps.rpcClient;
+    if (rpcClient === undefined) {
+      adapterFail(
+        "SEQUENCE_CONFLICT",
+        "Source sequence could not be refreshed after terminal observation.",
+      );
+    }
+    let entry: Awaited<ReturnType<typeof rpcClient.getAccountEntry>>;
+    try {
+      entry = await rpcClient.getAccountEntry(attempt.sourceAccount);
+    } catch (error) {
+      adapterFail(
+        "SEQUENCE_CONFLICT",
+        "Source sequence could not be refreshed after terminal observation.",
+        { causeCode: stellarCauseCode(error) },
+      );
+    }
+    if (
+      entry === null ||
+      entry.accountId !== attempt.sourceAccount ||
+      !/^\d+$/.test(entry.sequence)
+    ) {
+      adapterFail(
+        "SEQUENCE_CONFLICT",
+        "Source sequence could not be refreshed after terminal observation.",
+      );
+    }
+    sequenceOverrides.set(attempt.sourceAccount, entry.sequence);
+    const pending = pendingPreparedBySource.get(attempt.sourceAccount);
+    if (pending !== undefined && pending.txHash.toLowerCase() === attempt.txHash.toLowerCase()) {
+      pendingPreparedBySource.delete(attempt.sourceAccount);
+    }
+  }
+
   const port: ExecutorTransactionPort = {
     async prepare(input: {
       readonly step: ExecutionPlanStep;
@@ -404,10 +815,11 @@ export function createExecutorTransactionPortAdapter(
       // Full mapping/validation first (opt-in, identity, status/action,
       // addressing, sequencing), so authorization failures surface typed
       // mapping errors rather than generic build/signing errors.
-      const requests = await prepareRequests({
-        steps: [input.step],
-        allowPayments: input.allowPayments,
-      });
+      const canonicalStep = lookupReconciled(input.step).step;
+      const requests = prepareRequestsSync(
+        { steps: [input.step], allowPayments: input.allowPayments },
+        sequenceOverrides,
+      );
       if (requests.length !== 1) {
         adapterFail(
           "MULTI_REQUEST_STEP",
@@ -419,6 +831,13 @@ export function createExecutorTransactionPortAdapter(
         adapterFail(
           "UNSUPPORTED_OPERATION",
           "SAC deployment preparation is not supported by this adapter.",
+        );
+      }
+      const sourceAccountId = request.request.sourceAccount.accountId;
+      if (pendingPreparedBySource.has(sourceAccountId)) {
+        adapterFail(
+          "SEQUENCE_CONFLICT",
+          "A previous transaction for this source account has not reached a terminal state.",
         );
       }
 
@@ -465,24 +884,417 @@ export function createExecutorTransactionPortAdapter(
         timeoutSeconds: built.timeoutSeconds,
         ...(request.kind === "payment" ? { paymentIdentity: request.paymentIdentity } : {}),
       });
-      signedTransactionXdrByPrepared.set(prepared, signed.transactionXdr);
+      const identity = deriveNonPaymentAttemptIdentity({
+        network: deps.network,
+        step: canonicalStep,
+        request,
+        built,
+      });
+      const paymentDetails: PaymentEvidenceDetails | undefined =
+        request.kind === "payment"
+          ? {
+              fromAccount: built.sourceAccount,
+              toAccount: request.request.destination,
+              asset:
+                request.request.asset.type === "native"
+                  ? { kind: "native" as const }
+                  : {
+                      kind: "issued" as const,
+                      code: request.request.asset.code,
+                      issuer: request.request.asset.issuer,
+                    },
+              amountStroops: normalizePaymentAmountToStroops(request.request.amount),
+            }
+          : undefined;
+      const requiresHighThreshold =
+        request.kind === "setOptions"
+          ? request.request.signer !== undefined ||
+            request.request.masterWeight !== undefined ||
+            request.request.lowThreshold !== undefined ||
+            request.request.medThreshold !== undefined ||
+            request.request.highThreshold !== undefined
+          : undefined;
+      signedTransactionByPrepared.set(prepared, {
+        signedTransactionXdr: signed.transactionXdr,
+        txHash: signed.txHash,
+        sourceAccount: signed.sourceAccount,
+        transactionSequence: signed.transactionSequence,
+        operationTypes: Object.freeze([...signed.operationTypes]),
+        timeoutSeconds: built.timeoutSeconds,
+        ...(built.operationSourceAccount !== undefined
+          ? { operationSourceAccount: built.operationSourceAccount }
+          : {}),
+        signerPublicKeys: Object.freeze([...signed.signerPublicKeys]),
+        ...(requiresHighThreshold !== undefined ? { requiresHighThreshold } : {}),
+        identity,
+        ...(paymentDetails !== undefined ? { paymentDetails } : {}),
+      });
+      pendingPreparedBySource.set(sourceAccountId, prepared);
       return prepared;
     },
-    submit(): Promise<ExecutorSubmissionOutcome> {
-      return Promise.reject(
-        new ExecutorTransactionAdapterError(
-          "UNSUPPORTED_OPERATION",
-          "Transaction submission is not implemented by this adapter.",
-        ),
-      );
+    async submit(input: {
+      readonly prepared: ExecutorPreparedTransaction;
+      readonly allowPayments: boolean;
+    }): Promise<ExecutorSubmissionOutcome> {
+      const { evidenceStore, rpcClient } = requireLifecycleDeps();
+      const record = signedTransactionByPrepared.get(input.prepared);
+      if (record === undefined) {
+        adapterFail(
+          "UNKNOWN_PREPARED_TRANSACTION",
+          "Prepared transaction is unknown to this adapter.",
+        );
+      }
+      if (attemptedPrepared.has(input.prepared) || inFlightReservations.has(input.prepared)) {
+        adapterFail(
+          "DUPLICATE_SUBMISSION",
+          "This prepared transaction has already been submitted or is in flight.",
+        );
+      }
+      // Synchronous reservation before any await: concurrent duplicates of
+      // the same object fail closed here.
+      inFlightReservations.add(input.prepared);
+      let sendInvoked = false;
+      try {
+        await assertLiveNetwork(rpcClient);
+        if (record.paymentDetails !== undefined && !input.allowPayments) {
+          adapterFail(
+            "SUBMISSION_BLOCKED",
+            "Payment submission requires explicit allowPayments.",
+            { blockedBasis: "payment_opt_in_required" },
+          );
+        }
+        // Ledger authorization reads happen outside the evidence lock.
+        await evaluateAuthorization(record, rpcClient);
+
+        // Re-read and revalidate history, recheck policy and persist intent
+        // atomically under the evidence lock. No RPC inside the callback.
+        const intentDecision = await evidenceStore
+          .withHistory<IntentDecision>((history) => {
+            const identity = record.identity;
+            const sameIdentity = history.attempts.filter(
+              (attempt) =>
+                attempt.logicalIntentId === identity.logicalIntentId &&
+                attempt.occurrenceId === identity.occurrenceId,
+            );
+            if (sameIdentity.some((attempt) => attempt.payloadFingerprint !== identity.payloadFingerprint)) {
+              return {
+                result: {
+                  ok: false as const,
+                  blockedBasis: "payload_fingerprint_conflict",
+                  message: "Submission is blocked by an identity fingerprint conflict.",
+                },
+              };
+            }
+            if (
+              sameIdentity.some((attempt) => attempt.stage !== "terminal_failure") ||
+              history.attempts.some(
+                (attempt) => attempt.txHash.toLowerCase() === record.txHash.toLowerCase(),
+              )
+            ) {
+              return {
+                result: {
+                  ok: false as const,
+                  blockedBasis: "prior_attempt_blocking",
+                  message: "Submission is blocked by a prior attempt for this identity.",
+                },
+              };
+            }
+            let attemptNumber: number;
+            if (record.paymentDetails !== undefined) {
+              const paymentIdentity = input.prepared.paymentIdentity;
+              if (paymentIdentity === undefined) {
+                return {
+                  result: {
+                    ok: false as const,
+                    blockedBasis: "payment_identity_required",
+                    message: "Payment submission is blocked by attempt history policy.",
+                  },
+                };
+              }
+              const policy = evaluateNewPaymentAttempt({
+                identity: paymentIdentity,
+                attempts: history.attempts,
+                allowPayments: input.allowPayments,
+                deliberateReauthorization: deps.deliberatePaymentReauthorization ?? false,
+                currentIdentities:
+                  deps.paymentIdentities !== undefined
+                    ? [...deps.paymentIdentities.values()]
+                    : [paymentIdentity],
+                authorizedUnmatchedPaymentHistories:
+                  deps.authorizedUnmatchedPaymentHistories ?? [],
+              });
+              if (!policy.allowed) {
+                return {
+                  result: {
+                    ok: false as const,
+                    blockedBasis: policy.basis,
+                    message: "Payment submission is blocked by attempt history policy.",
+                  },
+                };
+              }
+              attemptNumber = policy.attemptNumber;
+            } else {
+              attemptNumber =
+                sameIdentity.reduce((max, attempt) => Math.max(max, attempt.attemptNumber), 0) + 1;
+            }
+            const canonicalStep = deps.plan.stepById[input.prepared.stepId];
+            if (canonicalStep === undefined) {
+              return {
+                result: {
+                  ok: false as const,
+                  blockedBasis: "prior_attempt_blocking",
+                  message: "Submission is blocked by a prior attempt for this identity.",
+                },
+              };
+            }
+            const timestamp = nowIso();
+            const intent: TransactionAttemptEvidence = {
+              version: 1,
+              attemptId: deriveAttemptId(
+                identity.logicalIntentId,
+                identity.occurrenceId,
+                attemptNumber,
+              ),
+              logicalIntentId: identity.logicalIntentId,
+              occurrenceId: identity.occurrenceId,
+              payloadFingerprint: identity.payloadFingerprint,
+              stepId: input.prepared.stepId,
+              stepKind: canonicalStep.kind,
+              actionKind: input.prepared.actionKind,
+              attemptNumber,
+              stage: "intent_recorded",
+              txHash: record.txHash,
+              sourceAccount: record.sourceAccount,
+              transactionSequence: record.transactionSequence,
+              operationTypes: [...record.operationTypes],
+              pollAttempts: 0,
+              recordedAt: timestamp,
+              updatedAt: timestamp,
+              resubmissionProhibited: true,
+              ...(record.timeoutSeconds !== undefined
+                ? { timeoutSeconds: record.timeoutSeconds }
+                : {}),
+              ...(record.paymentDetails !== undefined ? { payment: record.paymentDetails } : {}),
+            };
+            return {
+              history: { ...history, attempts: [...history.attempts, intent] },
+              result: { ok: true as const, attemptId: intent.attemptId },
+            };
+          })
+          .catch((error: unknown) => {
+            adapterFail("EVIDENCE_PERSISTENCE_FAILED", "Evidence intent could not be persisted.", {
+              causeCode: stellarCauseCode(error),
+            });
+          });
+        if (!intentDecision.ok) {
+          adapterFail("SUBMISSION_BLOCKED", intentDecision.message, {
+            blockedBasis: intentDecision.blockedBasis,
+          });
+        }
+
+        // Point of no return: mark permanently attempted and invoke the send
+        // with no asynchronous gap between the mark and the invocation.
+        attemptedPrepared.add(input.prepared);
+        inFlightReservations.delete(input.prepared);
+        sendInvoked = true;
+        let sendResult: TransactionExecutionResult;
+        try {
+          sendResult = await rpcClient.sendSignedTransaction({
+            signedTransactionXdr: record.signedTransactionXdr,
+            allowPayments: input.allowPayments,
+          });
+        } catch {
+          sendResult = {
+            outcome: "unknown",
+            ambiguous: true,
+            resubmissionProhibited: true,
+            network: deps.network,
+            txHash: record.txHash,
+            sourceAccount: record.sourceAccount,
+            transactionSequence: record.transactionSequence,
+            operationCount: record.operationTypes.length,
+            sendAttempts: 1,
+            pollAttempts: 0,
+            diagnostic: "",
+          };
+        }
+        if (sendResult.txHash.toLowerCase() !== record.txHash.toLowerCase()) {
+          sendResult = { ...sendResult, outcome: "unknown", ambiguous: true };
+        }
+        const outcome = mapSendOutcome(sendResult, input.prepared);
+
+        const transitionDecision = await evidenceStore
+          .withHistory<TransitionDecision>((history) => {
+            const current = history.attempts.find(
+              (attempt) => attempt.attemptId === intentDecision.attemptId,
+            );
+            if (current === undefined) {
+              return { result: { ok: false as const } };
+            }
+            const transitioned = transitionAttempt(current, {
+              stage: stageForOutcome(sendResult.outcome),
+              outcome: sendResult.outcome,
+              ...(sendResult.sendStatus !== undefined
+                ? { sendStatus: sendResult.sendStatus }
+                : {}),
+              ...(sendResult.getStatus !== undefined ? { getStatus: sendResult.getStatus } : {}),
+              ...(sendResult.resultCode !== undefined
+                ? { resultCode: sendResult.resultCode }
+                : {}),
+              ...(sendResult.ledger !== undefined ? { ledger: sendResult.ledger } : {}),
+              ...(sendResult.latestLedger !== undefined
+                ? { latestLedger: sendResult.latestLedger }
+                : {}),
+              pollAttempts: sendResult.pollAttempts,
+              updatedAt: nowIso(),
+            });
+            if (!transitioned.ok) {
+              return { result: { ok: false as const } };
+            }
+            return {
+              history: {
+                ...history,
+                attempts: history.attempts.map((attempt) =>
+                  attempt.attemptId === transitioned.attempt.attemptId
+                    ? transitioned.attempt
+                    : attempt,
+                ),
+              },
+              result: { ok: true as const },
+            };
+          })
+          .catch(() => null);
+        if (transitionDecision === null || !transitionDecision.ok) {
+          adapterFail(
+            "TRANSITION_FAILED",
+            "Submission outcome could not be recorded in evidence.",
+            { outcome },
+          );
+        }
+        return outcome;
+      } catch (error) {
+        if (!sendInvoked) {
+          inFlightReservations.delete(input.prepared);
+        }
+        if (error instanceof ExecutorTransactionAdapterError) {
+          throw error;
+        }
+        adapterFail("SUBMISSION_BLOCKED", "Submission could not be completed.", {
+          causeCode: stellarCauseCode(error),
+        });
+      }
     },
-    observe(): Promise<ExecutorSubmissionOutcome> {
-      return Promise.reject(
-        new ExecutorTransactionAdapterError(
-          "UNSUPPORTED_OPERATION",
-          "Transaction observation is not implemented by this adapter.",
-        ),
-      );
+    async observe(txHash: string): Promise<ExecutorSubmissionOutcome> {
+      const { evidenceStore, rpcClient } = requireLifecycleDeps();
+      await assertLiveNetwork(rpcClient);
+      if (!/^[0-9a-f]{64}$/.test(txHash.toLowerCase())) {
+        adapterFail("INVALID_INPUT", "Transaction hash is invalid.");
+      }
+      const normalizedHash = txHash.toLowerCase();
+      const located = await evidenceStore
+        .withHistory<LocatedDecision>((history) => {
+          const attempt = history.attempts.find(
+            (candidate) => candidate.txHash.toLowerCase() === normalizedHash,
+          );
+          return {
+            result:
+              attempt === undefined
+                ? { found: false as const }
+                : {
+                    found: true as const,
+                    attemptId: attempt.attemptId,
+                    stage: attempt.stage,
+                  },
+          };
+        })
+        .catch((error: unknown) => {
+          adapterFail("TRANSITION_FAILED", "Transaction observation could not be completed.", {
+            causeCode: stellarCauseCode(error),
+          });
+        });
+      if (!located.found) {
+        adapterFail("ATTEMPT_NOT_FOUND", "No recorded attempt matches this transaction hash.");
+      }
+
+      let observation: TransactionObservationResult;
+      try {
+        observation = await rpcClient.getTransactionStatus(normalizedHash);
+      } catch {
+        observation = {
+          outcome: "unknown",
+          ambiguous: true,
+          network: deps.network,
+          txHash: normalizedHash,
+          diagnostic: "",
+        };
+      }
+      if (observation.txHash.toLowerCase() !== normalizedHash) {
+        adapterFail(
+          "TRANSITION_FAILED",
+          "Transaction observation did not match the stored attempt.",
+        );
+      }
+
+      const decision = await evidenceStore
+        .withHistory<ObserveDecision>((history) => {
+          const current = history.attempts.find(
+            (attempt) => attempt.attemptId === located.attemptId,
+          );
+          if (
+            current === undefined ||
+            current.txHash.toLowerCase() !== normalizedHash ||
+            current.attemptId !== located.attemptId
+          ) {
+            return { result: { kind: "missing" as const } };
+          }
+          if (current.stage === "success" || current.stage === "terminal_failure") {
+            return { result: { kind: "stored" as const, attempt: current } };
+          }
+          const transitioned = transitionAttempt(current, {
+            stage: stageForOutcome(observation.outcome),
+            outcome: observation.outcome,
+            ...(observation.getStatus !== undefined ? { getStatus: observation.getStatus } : {}),
+            ...(observation.resultCode !== undefined
+              ? { resultCode: observation.resultCode }
+              : {}),
+            ...(observation.ledger !== undefined ? { ledger: observation.ledger } : {}),
+            ...(observation.latestLedger !== undefined
+              ? { latestLedger: observation.latestLedger }
+              : {}),
+            pollAttempts: current.pollAttempts + 1,
+            updatedAt: nowIso(),
+          });
+          if (!transitioned.ok) {
+            return { result: { kind: "invalid" as const } };
+          }
+          return {
+            history: {
+              ...history,
+              attempts: history.attempts.map((attempt) =>
+                attempt.attemptId === transitioned.attempt.attemptId
+                  ? transitioned.attempt
+                  : attempt,
+              ),
+            },
+            result: { kind: "transitioned" as const, attempt: transitioned.attempt },
+          };
+        })
+        .catch(() => null);
+      if (decision === null || decision.kind === "invalid") {
+        adapterFail(
+          "TRANSITION_FAILED",
+          "Transaction observation could not be recorded in evidence.",
+        );
+      }
+      if (decision.kind === "missing") {
+        adapterFail("ATTEMPT_NOT_FOUND", "No recorded attempt matches this transaction hash.");
+      }
+      const attempt = decision.attempt;
+      const outcome = outcomeFromAttempt(attempt);
+      if (attempt.stage === "success" || attempt.stage === "terminal_failure") {
+        await refreshSequenceAfterTerminal(attempt);
+      }
+      return outcome;
     },
   };
 

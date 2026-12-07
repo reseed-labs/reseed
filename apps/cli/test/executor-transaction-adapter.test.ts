@@ -2,12 +2,17 @@ import {
   buildCreateAccountTransaction,
   buildDeploySacTransaction,
   deriveAccountPublicKey,
+  getExpectedPassphrase,
   signTransactionInMemory,
+  type DecodedAccountEntry,
   type RpcAccountSummary,
   type RpcSourceAccountProvider,
+  type SubmitSignedTransactionInput,
   type SupportedNetwork,
+  type TransactionExecutionResult,
+  type TransactionObservationResult,
 } from "@reseed/stellar";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 vi.mock("@reseed/stellar", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@reseed/stellar")>();
@@ -28,8 +33,11 @@ beforeEach(() => {
 import {
   derivePaymentIdentitiesForManifest,
   validateAndBuildExecutionPlan,
+  validateAttemptHistory,
   type ExecutionPlan,
   type ExecutionPlanStep,
+  type ExecutorAttemptHistory,
+  type ExecutorPreparedTransaction,
   type ManifestAccountOptions,
   type ManifestPayment,
   type ManifestSacDeclaration,
@@ -38,14 +46,20 @@ import {
   type PaymentIdentityInput,
   type PaymentPlanStep,
   type ReconciledPlanStep,
+  type TransactionAttemptEvidence,
 } from "@reseed/core";
 import {
   collectRequiredSignerPublicKeys,
   createExecutorTransactionPortAdapter,
+  deriveNonPaymentAttemptIdentity,
   ExecutorTransactionAdapterError,
   type ExecutorTransactionAdapterDeps,
   type ExecutorTransactionPortAdapter,
 } from "../src/executor-transaction-adapter.js";
+import {
+  ExecutorEvidenceStoreError,
+  type ExecutorEvidenceStore,
+} from "../src/executor-evidence-store.js";
 
 // Test-only root seed (never use in production).
 const TEST_ONLY_ROOT_SEED = "reseed-test-only-adapter-seed-do-not-use-in-prod";
@@ -72,6 +86,7 @@ interface PlanOverrides {
   readonly trustlines?: readonly ManifestTrustline[];
   readonly sacs?: readonly ManifestSacDeclaration[];
   readonly payments?: readonly ManifestPayment[];
+  readonly startingBalance?: string;
 }
 
 function buildPlan(overrides: PlanOverrides = {}): ExecutionPlan {
@@ -84,7 +99,11 @@ function buildPlan(overrides: PlanOverrides = {}): ExecutionPlan {
         alias: "bob",
         source: "external",
         publicKey: PK_B,
-        funding: { method: "createAccount", from: "alice", startingBalance: "10" },
+        funding: {
+          method: "createAccount",
+          from: "alice",
+          startingBalance: overrides.startingBalance ?? "10",
+        },
       },
       {
         alias: "carol",
@@ -113,7 +132,11 @@ function buildDerivedPlan(overrides: PlanOverrides = {}): ExecutionPlan {
       {
         alias: "bob",
         source: "derived",
-        funding: { method: "createAccount", from: "alice", startingBalance: "10" },
+        funding: {
+          method: "createAccount",
+          from: "alice",
+          startingBalance: overrides.startingBalance ?? "10",
+        },
       },
       {
         alias: "carol",
@@ -244,12 +267,187 @@ function makeAdapter(
     paymentIdentities: overrides.paymentIdentities ?? paymentIdentitiesForPlan(plan),
     fallbackSacSourceAlias: overrides.fallbackSacSourceAlias ?? "alice",
     rootSeed: overrides.rootSeed ?? TEST_ONLY_ROOT_SEED,
+    ...(overrides.evidenceStore !== undefined
+      ? { evidenceStore: overrides.evidenceStore }
+      : {}),
+    ...(overrides.rpcClient !== undefined ? { rpcClient: overrides.rpcClient } : {}),
+    ...(overrides.now !== undefined ? { now: overrides.now } : {}),
+    ...(overrides.deliberatePaymentReauthorization !== undefined
+      ? { deliberatePaymentReauthorization: overrides.deliberatePaymentReauthorization }
+      : {}),
+    ...(overrides.authorizedUnmatchedPaymentHistories !== undefined
+      ? { authorizedUnmatchedPaymentHistories: overrides.authorizedUnmatchedPaymentHistories }
+      : {}),
     ...(overrides.feeStroops !== undefined ? { feeStroops: overrides.feeStroops } : {}),
     ...(overrides.timeoutSeconds !== undefined
       ? { timeoutSeconds: overrides.timeoutSeconds }
       : {}),
   };
   return createExecutorTransactionPortAdapter(deps);
+}
+
+function ledgerEntry(
+  accountId: string,
+  overrides: Partial<DecodedAccountEntry> = {},
+): DecodedAccountEntry {
+  return {
+    type: "account",
+    accountId,
+    balanceStroops: "1000000",
+    sequence: "10",
+    numSubEntries: 0,
+    inflationDest: null,
+    flags: 0,
+    homeDomain: "",
+    thresholds: { masterWeight: 1, low: 1, medium: 1, high: 1 },
+    signers: [],
+    ...overrides,
+  };
+}
+
+function makeMemoryEvidenceStore(
+  initialAttempts: readonly TransactionAttemptEvidence[] = [],
+): { readonly store: ExecutorEvidenceStore; readonly getHistory: () => ExecutorAttemptHistory } {
+  let history: ExecutorAttemptHistory = {
+    version: 1,
+    network: "testnet",
+    networkPassphrase: getExpectedPassphrase("testnet"),
+    attempts: [...initialAttempts],
+  };
+  const freezeDeep = (value: unknown): void => {
+    if (value !== null && typeof value === "object") {
+      for (const child of Object.values(value)) freezeDeep(child);
+      Object.freeze(value);
+    }
+  };
+  const store: ExecutorEvidenceStore = {
+    load: () => Promise.resolve(structuredClone(history)),
+    persist: (attempt) => {
+      history = {
+        ...history,
+        attempts: [
+          ...history.attempts.filter((existing) => existing.attemptId !== attempt.attemptId),
+          structuredClone(attempt),
+        ],
+      };
+      return Promise.resolve();
+    },
+    withHistory<T>(
+      fn: (history: ExecutorAttemptHistory) =>
+        | { readonly result: T }
+        | { readonly history: ExecutorAttemptHistory; readonly result: T },
+    ): Promise<T> {
+      try {
+        const frozen: ExecutorAttemptHistory = structuredClone(history);
+        freezeDeep(frozen);
+        const outcome = fn(frozen);
+        if ("history" in outcome) {
+          const validated = validateAttemptHistory(outcome.history, "testnet");
+          if (!validated.ok) {
+            throw new ExecutorEvidenceStoreError(
+              "STORE_INVALID",
+              "Evidence history returned by the transaction callback is invalid.",
+            );
+          }
+          history = validated.history;
+        }
+        return Promise.resolve(outcome.result);
+      } catch (error) {
+        return Promise.reject(
+          error instanceof Error ? error : new Error("Evidence store operation failed."),
+        );
+      }
+    },
+  };
+  return { store, getHistory: () => structuredClone(history) };
+}
+
+interface FakeRpcClient {
+  readonly client: NonNullable<ExecutorTransactionAdapterDeps["rpcClient"]>;
+  readonly sendSignedTransaction: Mock<
+    (input: SubmitSignedTransactionInput) => Promise<TransactionExecutionResult>
+  >;
+  readonly getTransactionStatus: Mock<
+    (txHash: string) => Promise<TransactionObservationResult>
+  >;
+  readonly getAccountEntry: Mock<
+    (accountId: string) => Promise<DecodedAccountEntry | null>
+  >;
+  readonly getNetwork: Mock<
+    () => Promise<{ network: SupportedNetwork; passphrase: string; protocolVersion: string }>
+  >;
+}
+
+function makeFakeRpcClient(
+  entries: ReadonlyMap<string, DecodedAccountEntry | null> = new Map(),
+): FakeRpcClient {
+  const sendSignedTransaction = vi.fn<(input: SubmitSignedTransactionInput) => Promise<TransactionExecutionResult>>(
+    () => Promise.reject(new Error("send mock not configured")),
+  );
+  const getTransactionStatus = vi.fn<(txHash: string) => Promise<TransactionObservationResult>>(
+    () => Promise.reject(new Error("observe mock not configured")),
+  );
+  const getAccountEntry = vi.fn((accountId: string): Promise<DecodedAccountEntry | null> => {
+    const entry = entries.get(accountId);
+    return Promise.resolve(entry === undefined ? ledgerEntry(accountId) : entry);
+  });
+  const getNetwork = vi.fn<
+    () => Promise<{ network: SupportedNetwork; passphrase: string; protocolVersion: string }>
+  >(() =>
+    Promise.resolve({
+      network: "testnet",
+      passphrase: getExpectedPassphrase("testnet"),
+      protocolVersion: "20",
+    }),
+  );
+  return {
+    client: {
+      config: { name: "testnet", passphrase: getExpectedPassphrase("testnet") },
+      getNetwork,
+      getAccountEntry,
+      sendSignedTransaction,
+      getTransactionStatus,
+    } as unknown as FakeRpcClient["client"],
+    sendSignedTransaction,
+    getTransactionStatus,
+    getAccountEntry,
+    getNetwork,
+  };
+}
+
+function sendResultFor(
+  prepared: { readonly txHash: string; readonly sourceAccount: string; readonly transactionSequence: string },
+  overrides: Partial<TransactionExecutionResult> = {},
+): TransactionExecutionResult {
+  return {
+    outcome: "pending",
+    ambiguous: true,
+    resubmissionProhibited: true,
+    network: "testnet",
+    txHash: prepared.txHash,
+    sourceAccount: prepared.sourceAccount,
+    transactionSequence: prepared.transactionSequence,
+    operationCount: 1,
+    sendAttempts: 1,
+    pollAttempts: 0,
+    sendStatus: "PENDING",
+    diagnostic: "",
+    ...overrides,
+  };
+}
+
+function makeLifecycleAdapter(
+  plan: ExecutionPlan,
+  fake: FakeRpcClient,
+  memory: { readonly store: ExecutorEvidenceStore },
+  overrides: Partial<ExecutorTransactionAdapterDeps> = {},
+): ExecutorTransactionPortAdapter {
+  return makeAdapter(plan, {
+    evidenceStore: memory.store,
+    rpcClient: fake.client,
+    now: () => "2026-12-07T00:02:00.000Z",
+    ...overrides,
+  });
 }
 
 async function captureAdapterError(
@@ -592,13 +790,14 @@ describe("executor transaction port adapter", () => {
     ]);
     expect(mockSignTransaction).toHaveBeenCalledTimes(1);
 
+    // Without evidence-store/RPC lifecycle deps, submit/observe fail closed.
     const submitError = await captureAdapterError(
       adapter.submit({ prepared, allowPayments: true }),
     );
-    expect(submitError.code).toBe("UNSUPPORTED_OPERATION");
+    expect(submitError.code).toBe("INVALID_INPUT");
 
     const observeError = await captureAdapterError(adapter.observe("a".repeat(64)));
-    expect(observeError.code).toBe("UNSUPPORTED_OPERATION");
+    expect(observeError.code).toBe("INVALID_INPUT");
     // Snapshot sources were used throughout: the RPC provider stayed untouched.
     expect(getAccountSummary).not.toHaveBeenCalled();
     expect(mockSignTransaction).toHaveBeenCalledTimes(1);
@@ -770,7 +969,7 @@ describe("executor transaction port adapter", () => {
       step: forgedPayment,
       allowPayments: true,
     });
-    const canonicalPrepared = await adapter.prepare({
+    const canonicalPrepared = await makeAdapter(plan).prepare({
       step: canonicalPayment,
       allowPayments: true,
     });
@@ -784,7 +983,6 @@ describe("executor transaction port adapter", () => {
 
   it("prepares and signs every approved operation kind with correct metadata", async () => {
     const plan = buildDerivedPlan();
-    const adapter = makeAdapter(plan, { timeoutSeconds: 600 });
     const cases = [
       {
         stepId: "account:bob",
@@ -820,7 +1018,10 @@ describe("executor transaction port adapter", () => {
       },
     ] as const;
     for (const expected of cases) {
-      const prepared = await adapter.prepare({
+      // Fresh adapter per case: the sequence guard blocks a second
+      // preparation for a source with a non-terminal prepared transaction.
+      const caseAdapter = makeAdapter(plan, { timeoutSeconds: 600 });
+      const prepared = await caseAdapter.prepare({
         step: getStep(plan, expected.stepId),
         allowPayments: expected.allowPayments,
       });
@@ -1056,9 +1257,9 @@ describe("executor transaction port adapter", () => {
     const submitError = await captureAdapterError(
       adapter.submit({ prepared, allowPayments: false }),
     );
-    expect(submitError.code).toBe("UNSUPPORTED_OPERATION");
+    expect(submitError.code).toBe("INVALID_INPUT");
     const observeError = await captureAdapterError(adapter.observe(prepared.txHash));
-    expect(observeError.code).toBe("UNSUPPORTED_OPERATION");
+    expect(observeError.code).toBe("INVALID_INPUT");
     // Still exactly one build-time fetch; submit/observe added none.
     expect(getAccountSummary).toHaveBeenCalledTimes(1);
   });
@@ -1077,5 +1278,533 @@ describe("executor transaction port adapter", () => {
     expect(error.causeCode).toBe("SOURCE_ACCOUNT_NOT_FOUND");
     expect(error.message).toBe("Transaction build failed.");
     expect(mockSignTransaction).not.toHaveBeenCalled();
+  });
+
+  it("submits exactly once after persisting intent, before any send", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient();
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+
+    let historyAtSend: ExecutorAttemptHistory | undefined;
+    fake.sendSignedTransaction.mockImplementation(
+      (input: SubmitSignedTransactionInput): Promise<TransactionExecutionResult> => {
+        historyAtSend = memory.getHistory();
+        expect(typeof input.signedTransactionXdr).toBe("string");
+        expect(input.signedTransactionXdr.length).toBeGreaterThan(0);
+        expect(input.allowPayments).toBe(false);
+        return Promise.resolve(sendResultFor(prepared));
+      },
+    );
+
+    const outcome = await adapter.submit({ prepared, allowPayments: false });
+    expect(outcome).toMatchObject({
+      txHash: prepared.txHash,
+      outcome: "pending",
+      sendStatus: "PENDING",
+      pollAttempts: 0,
+    });
+    expect(fake.sendSignedTransaction).toHaveBeenCalledTimes(1);
+    // Intent was already durable when the send was invoked.
+    expect(historyAtSend?.attempts).toHaveLength(1);
+    expect(historyAtSend?.attempts[0]?.stage).toBe("intent_recorded");
+    expect(historyAtSend?.attempts[0]?.txHash).toBe(prepared.txHash);
+
+    const persisted = memory.getHistory();
+    expect(persisted.attempts).toHaveLength(1);
+    const attempt = persisted.attempts[0] as TransactionAttemptEvidence;
+    expect(attempt.stage).toBe("pending");
+    expect(attempt.stepId).toBe("account:bob");
+    expect(attempt.actionKind).toBe("create");
+    expect(attempt.sourceAccount).toBe(PK_A);
+    expect(attempt.transactionSequence).toBe("11");
+    expect(attempt.resubmissionProhibited).toBe(true);
+    const serialized = JSON.stringify(persisted);
+    expect(serialized).not.toContain("transactionXdr");
+    expect(serialized).not.toContain(TEST_ONLY_ROOT_SEED);
+  });
+
+  it("sends nothing when intent persistence fails", async () => {
+    const plan = buildDerivedPlan();
+    const failingStore: ExecutorEvidenceStore = {
+      load: () => Promise.reject(new ExecutorEvidenceStoreError("STORE_UNREADABLE", "unreadable")),
+      persist: () => Promise.reject(new ExecutorEvidenceStoreError("STORE_UNREADABLE", "unreadable")),
+      withHistory: () =>
+        Promise.reject(new ExecutorEvidenceStoreError("STORE_UNREADABLE", "unreadable")),
+    };
+    const fake = makeFakeRpcClient();
+    const adapter = makeLifecycleAdapter(plan, fake, { store: failingStore });
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+    const error = await captureAdapterError(
+      adapter.submit({ prepared, allowPayments: false }),
+    );
+    expect(error.code).toBe("EVIDENCE_PERSISTENCE_FAILED");
+    expect(error.causeCode).toBe("STORE_UNREADABLE");
+    expect(fake.sendSignedTransaction).not.toHaveBeenCalled();
+  });
+
+  it("rejects concurrent and repeated submissions with exactly one send", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient();
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+
+    let resolveSend: ((result: TransactionExecutionResult) => void) | undefined;
+    fake.sendSignedTransaction.mockImplementation(
+      (): Promise<TransactionExecutionResult> =>
+        new Promise<TransactionExecutionResult>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+    const first = adapter.submit({ prepared, allowPayments: false });
+    const second = adapter.submit({ prepared, allowPayments: false });
+    const secondError = await captureAdapterError(second);
+    expect(secondError.code).toBe("DUPLICATE_SUBMISSION");
+    await vi.waitFor(() => {
+      expect(resolveSend).toBeDefined();
+    });
+    resolveSend?.(sendResultFor(prepared));
+    const firstOutcome = await first;
+    expect(firstOutcome.outcome).toBe("pending");
+    expect(fake.sendSignedTransaction).toHaveBeenCalledTimes(1);
+
+    const thirdError = await captureAdapterError(
+      adapter.submit({ prepared, allowPayments: false }),
+    );
+    expect(thirdError.code).toBe("DUPLICATE_SUBMISSION");
+    expect(fake.sendSignedTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases the reservation after a pre-send authorization failure", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const insufficient = new Map<string, DecodedAccountEntry | null>([
+      [PK_A, ledgerEntry(PK_A, { thresholds: { masterWeight: 1, low: 1, medium: 5, high: 5 } })],
+    ]);
+    const fake = makeFakeRpcClient(insufficient);
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+
+    const blocked = await captureAdapterError(
+      adapter.submit({ prepared, allowPayments: false }),
+    );
+    expect(blocked.code).toBe("SUBMISSION_BLOCKED");
+    expect(blocked.authorizationReason).toBe("INSUFFICIENT_WEIGHT");
+    expect(blocked.accountId).toBe(PK_A);
+    expect(fake.sendSignedTransaction).not.toHaveBeenCalled();
+    expect(memory.getHistory().attempts).toHaveLength(0);
+
+    // Fix the ledger state and retry the same prepared object: allowed,
+    // because the send was never invoked.
+    fake.getAccountEntry.mockResolvedValue(ledgerEntry(PK_A));
+    fake.sendSignedTransaction.mockResolvedValue(sendResultFor(prepared));
+    const outcome = await adapter.submit({ prepared, allowPayments: false });
+    expect(outcome.outcome).toBe("pending");
+    expect(fake.sendSignedTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("never resubmits after ambiguous transport or TRY_AGAIN_LATER outcomes", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient();
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+    fake.sendSignedTransaction.mockRejectedValue(new Error("transport boom"));
+    const outcome = await adapter.submit({ prepared, allowPayments: false });
+    expect(outcome.outcome).toBe("unknown");
+    expect(memory.getHistory().attempts[0]?.stage).toBe("ambiguous");
+
+    const retryError = await captureAdapterError(
+      adapter.submit({ prepared, allowPayments: false }),
+    );
+    expect(retryError.code).toBe("DUPLICATE_SUBMISSION");
+    expect(fake.sendSignedTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("forces unknown on hash mismatch and TRY_AGAIN_LATER send results", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient();
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+    fake.sendSignedTransaction.mockResolvedValue(
+      sendResultFor(prepared, { txHash: "f".repeat(64), outcome: "pending", sendStatus: "PENDING" }),
+    );
+    const outcome = await adapter.submit({ prepared, allowPayments: false });
+    expect(outcome.outcome).toBe("unknown");
+    expect(memory.getHistory().attempts[0]?.stage).toBe("ambiguous");
+  });
+
+  it("submits payments only with opt-in and persists payment evidence", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient();
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "payment:0"),
+      allowPayments: true,
+    });
+
+    const blocked = await captureAdapterError(
+      adapter.submit({ prepared, allowPayments: false }),
+    );
+    expect(blocked.code).toBe("SUBMISSION_BLOCKED");
+    expect(blocked.blockedBasis).toBe("payment_opt_in_required");
+    expect(fake.sendSignedTransaction).not.toHaveBeenCalled();
+
+    fake.sendSignedTransaction.mockResolvedValue(sendResultFor(prepared));
+    const outcome = await adapter.submit({ prepared, allowPayments: true });
+    expect(outcome.outcome).toBe("pending");
+    const attempt = memory.getHistory().attempts[0] as TransactionAttemptEvidence;
+    expect(attempt.payment).toEqual({
+      fromAccount: PK_B,
+      toAccount: PK_C,
+      asset: { kind: "native" },
+      amountStroops: "50000000",
+    });
+    expect(attempt.logicalIntentId).toBe(prepared.paymentIdentity?.logicalIntentId);
+    expect(attempt.payloadFingerprint).toBe(prepared.paymentIdentity?.payloadFingerprint);
+  });
+
+  it("blocks a changed payload under the same logical identity", async () => {
+    const originalPlan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient();
+    const first = makeLifecycleAdapter(originalPlan, fake, memory);
+    const firstPrepared = await first.prepare({
+      step: getStep(originalPlan, "account:bob"),
+      allowPayments: false,
+    });
+    fake.sendSignedTransaction.mockResolvedValue(
+      sendResultFor(firstPrepared, {
+        outcome: "failed",
+        ambiguous: false,
+        sendStatus: "ERROR",
+        resultCode: "txBadSeq",
+      }),
+    );
+    const failed = await first.submit({ prepared: firstPrepared, allowPayments: false });
+    expect(failed.outcome).toBe("failed");
+    expect(memory.getHistory().attempts[0]?.stage).toBe("terminal_failure");
+
+    const changedPlan = buildDerivedPlan({ startingBalance: "11" });
+    const second = makeLifecycleAdapter(changedPlan, fake, memory);
+    const secondPrepared = await second.prepare({
+      step: getStep(changedPlan, "account:bob"),
+      allowPayments: false,
+    });
+    const error = await captureAdapterError(
+      second.submit({ prepared: secondPrepared, allowPayments: false }),
+    );
+    expect(error.code).toBe("SUBMISSION_BLOCKED");
+    expect(error.blockedBasis).toBe("payload_fingerprint_conflict");
+    expect(fake.sendSignedTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects copied or forged prepared metadata without sending", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient();
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+
+    const copyError = await captureAdapterError(
+      adapter.submit({ prepared: { ...prepared }, allowPayments: false }),
+    );
+    expect(copyError.code).toBe("UNKNOWN_PREPARED_TRANSACTION");
+
+    const forged = {
+      ...prepared,
+      txHash: "f".repeat(64),
+      preparedTransactionId: prepared.preparedTransactionId,
+    } as ExecutorPreparedTransaction;
+    const forgedError = await captureAdapterError(
+      adapter.submit({ prepared: forged, allowPayments: false }),
+    );
+    expect(forgedError.code).toBe("UNKNOWN_PREPARED_TRANSACTION");
+    expect(fake.sendSignedTransaction).not.toHaveBeenCalled();
+    expect(memory.getHistory().attempts).toHaveLength(0);
+  });
+
+  it("observes terminal success and never downgrades it on a stale pending result", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient();
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+    fake.sendSignedTransaction.mockResolvedValue(sendResultFor(prepared));
+    await adapter.submit({ prepared, allowPayments: false });
+
+    fake.getTransactionStatus.mockResolvedValueOnce({
+      outcome: "success",
+      ambiguous: false,
+      network: "testnet",
+      txHash: prepared.txHash,
+      getStatus: "SUCCESS",
+      resultCode: "txSuccess",
+      ledger: 123,
+      diagnostic: "",
+    });
+    const success = await adapter.observe(prepared.txHash);
+    expect(success.outcome).toBe("success");
+    expect(success.pollAttempts).toBe(1);
+    expect(memory.getHistory().attempts[0]?.stage).toBe("success");
+
+    fake.getTransactionStatus.mockResolvedValueOnce({
+      outcome: "pending",
+      ambiguous: true,
+      network: "testnet",
+      txHash: prepared.txHash,
+      getStatus: "NOT_FOUND",
+      diagnostic: "",
+    });
+    const stale = await adapter.observe(prepared.txHash);
+    expect(stale.outcome).toBe("success");
+    expect(stale.pollAttempts).toBe(1);
+    expect(memory.getHistory().attempts[0]?.stage).toBe("success");
+    expect(fake.getTransactionStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps NOT_FOUND pending and blocking, and rejects unknown hashes without RPC", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient();
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+    fake.sendSignedTransaction.mockResolvedValue(sendResultFor(prepared));
+    await adapter.submit({ prepared, allowPayments: false });
+
+    fake.getTransactionStatus.mockResolvedValueOnce({
+      outcome: "pending",
+      ambiguous: true,
+      network: "testnet",
+      txHash: prepared.txHash,
+      getStatus: "NOT_FOUND",
+      diagnostic: "",
+    });
+    const pending = await adapter.observe(prepared.txHash);
+    expect(pending.outcome).toBe("pending");
+    expect(pending.getStatus).toBe("NOT_FOUND");
+    expect(pending.pollAttempts).toBe(1);
+    expect(memory.getHistory().attempts[0]?.stage).toBe("pending");
+
+    const unknownError = await captureAdapterError(adapter.observe("e".repeat(64)));
+    expect(unknownError.code).toBe("ATTEMPT_NOT_FOUND");
+    expect(fake.getTransactionStatus).toHaveBeenCalledTimes(1);
+
+    const retryError = await captureAdapterError(
+      adapter.submit({ prepared, allowPayments: false }),
+    );
+    expect(retryError.code).toBe("DUPLICATE_SUBMISSION");
+    expect(fake.sendSignedTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails closed on observation hash mismatch without transitioning", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient();
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+    fake.sendSignedTransaction.mockResolvedValue(sendResultFor(prepared));
+    await adapter.submit({ prepared, allowPayments: false });
+
+    fake.getTransactionStatus.mockResolvedValueOnce({
+      outcome: "success",
+      ambiguous: false,
+      network: "testnet",
+      txHash: "f".repeat(64),
+      getStatus: "SUCCESS",
+      resultCode: "txSuccess",
+      diagnostic: "",
+    });
+    const error = await captureAdapterError(adapter.observe(prepared.txHash));
+    expect(error.code).toBe("TRANSITION_FAILED");
+    const attempt = memory.getHistory().attempts[0] as TransactionAttemptEvidence;
+    expect(attempt.stage).toBe("pending");
+    expect(attempt.pollAttempts).toBe(0);
+  });
+
+  it("blocks preparation while a same-source transaction is non-terminal, then refreshes sequence", async () => {
+    const plan = buildDerivedPlan();
+    const refreshedEntry = ledgerEntry(PK_A, { sequence: "12" });
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient(new Map([[PK_A, refreshedEntry]]));
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+    const step = getStep(plan, "account:bob");
+
+    const first = await adapter.prepare({ step, allowPayments: false });
+    expect(first.transactionSequence).toBe("11");
+    const conflict = await captureAdapterError(adapter.prepare({ step, allowPayments: false }));
+    expect(conflict.code).toBe("SEQUENCE_CONFLICT");
+
+    fake.sendSignedTransaction.mockResolvedValue(sendResultFor(first));
+    await adapter.submit({ prepared: first, allowPayments: false });
+    const stillBlocked = await captureAdapterError(adapter.prepare({ step, allowPayments: false }));
+    expect(stillBlocked.code).toBe("SEQUENCE_CONFLICT");
+
+    fake.getTransactionStatus.mockResolvedValueOnce({
+      outcome: "success",
+      ambiguous: false,
+      network: "testnet",
+      txHash: first.txHash,
+      getStatus: "SUCCESS",
+      resultCode: "txSuccess",
+      diagnostic: "",
+    });
+    const observed = await adapter.observe(first.txHash);
+    expect(observed.outcome).toBe("success");
+
+    const second = await adapter.prepare({ step, allowPayments: false });
+    expect(second.transactionSequence).toBe("13");
+  });
+
+  it("derives stable non-payment identity independent of sequence, fee, and timeout", async () => {
+    const plan = buildDerivedPlan();
+    const step = getStep(plan, "account:bob");
+    const adapterA = makeAdapter(plan, { feeStroops: "100", timeoutSeconds: 300 });
+    const adapterB = makeAdapter(plan, { feeStroops: "999", timeoutSeconds: 600 });
+    const [requestA] = await adapterA.prepareRequests({ steps: [step], allowPayments: false });
+    const [requestB] = await adapterB.prepareRequests({ steps: [step], allowPayments: false });
+    if (requestA === undefined || requestB === undefined) {
+      throw new Error("Expected mapped requests.");
+    }
+    const identityA = deriveNonPaymentAttemptIdentity({
+      network: "testnet",
+      step,
+      request: requestA,
+      built: { sourceAccount: PK_A },
+    });
+    const identityB = deriveNonPaymentAttemptIdentity({
+      network: "testnet",
+      step,
+      request: requestB,
+      built: { sourceAccount: PK_A },
+    });
+    expect(identityB).toEqual(identityA);
+
+    const changedPlan = buildDerivedPlan({ startingBalance: "11" });
+    const changedAdapter = makeAdapter(changedPlan);
+    const [changedRequest] = await changedAdapter.prepareRequests({
+      steps: [getStep(changedPlan, "account:bob")],
+      allowPayments: false,
+    });
+    if (changedRequest === undefined) {
+      throw new Error("Expected mapped request.");
+    }
+    const changedIdentity = deriveNonPaymentAttemptIdentity({
+      network: "testnet",
+      step: getStep(changedPlan, "account:bob"),
+      request: changedRequest,
+      built: { sourceAccount: PK_A },
+    });
+    expect(changedIdentity.logicalIntentId).toBe(identityA.logicalIntentId);
+    expect(changedIdentity.occurrenceId).toBe(identityA.occurrenceId);
+    expect(changedIdentity.payloadFingerprint).not.toBe(identityA.payloadFingerprint);
+  });
+
+  it("applies concurrent observations monotonically without downgrading terminal success", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient();
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+    fake.sendSignedTransaction.mockResolvedValue(sendResultFor(prepared));
+    await adapter.submit({ prepared, allowPayments: false });
+
+    let resolveSuccess: ((result: TransactionObservationResult) => void) | undefined;
+    fake.getTransactionStatus
+      .mockImplementationOnce(
+        (): Promise<TransactionObservationResult> =>
+          new Promise<TransactionObservationResult>((resolve) => {
+            resolveSuccess = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        outcome: "pending",
+        ambiguous: true,
+        network: "testnet",
+        txHash: prepared.txHash,
+        getStatus: "NOT_FOUND",
+        diagnostic: "",
+      });
+
+    const slowSuccess = adapter.observe(prepared.txHash);
+    const fastPending = adapter.observe(prepared.txHash);
+    const pendingOutcome = await fastPending;
+    expect(pendingOutcome.outcome).toBe("pending");
+    expect(memory.getHistory().attempts[0]?.stage).toBe("pending");
+
+    resolveSuccess?.({
+      outcome: "success",
+      ambiguous: false,
+      network: "testnet",
+      txHash: prepared.txHash,
+      getStatus: "SUCCESS",
+      resultCode: "txSuccess",
+      ledger: 456,
+      diagnostic: "",
+    });
+    const successOutcome = await slowSuccess;
+    expect(successOutcome.outcome).toBe("success");
+    const attempt = memory.getHistory().attempts[0] as TransactionAttemptEvidence;
+    expect(attempt.stage).toBe("success");
+    expect(attempt.pollAttempts).toBe(2);
+  });
+
+  it("refuses submission when the live RPC network does not match", async () => {
+    const plan = buildDerivedPlan();
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpcClient();
+    fake.getNetwork.mockResolvedValue({
+      network: "futurenet",
+      passphrase: getExpectedPassphrase("futurenet"),
+      protocolVersion: "20",
+    });
+    const adapter = makeLifecycleAdapter(plan, fake, memory);
+    const prepared = await adapter.prepare({
+      step: getStep(plan, "account:bob"),
+      allowPayments: false,
+    });
+    const error = await captureAdapterError(
+      adapter.submit({ prepared, allowPayments: false }),
+    );
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(fake.sendSignedTransaction).not.toHaveBeenCalled();
+    expect(memory.getHistory().attempts).toHaveLength(0);
   });
 });
