@@ -626,10 +626,16 @@ function validateIdentityShape(step: ExecutionPlanStep, identity: PaymentIdentit
     "occurrenceId",
     "payloadFingerprint",
   ]);
-  const ownKeys = Object.keys(record);
+  // Complete own-key validation: Reflect.ownKeys also surfaces
+  // non-enumerable and symbol-keyed own properties that Object.keys misses.
+  // The prototype must be plain (Object.prototype or null) per the
+  // plain-object contract in the error message below.
+  const ownKeys = Reflect.ownKeys(record);
+  const prototype: unknown = Object.getPrototypeOf(record);
   if (
-    ownKeys.some((key) => !allowedIdentityKeys.has(key)) ||
-    [...allowedIdentityKeys].some((key) => !Object.hasOwn(record, key))
+    (prototype !== Object.prototype && prototype !== null) ||
+    ownKeys.length !== allowedIdentityKeys.size ||
+    ownKeys.some((key) => typeof key !== "string" || !allowedIdentityKeys.has(key))
   ) {
     fail(
       "PAYMENT_IDENTITY_MISMATCH",

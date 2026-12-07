@@ -2051,6 +2051,63 @@ describe("execution request mapping", () => {
     );
   });
 
+  it("rejects identities with non-enumerable, symbol-keyed, or custom-prototype fields", () => {
+    const plan = buildPlan();
+    const payment = reconciled(getStep(plan, "payment:0"), "unknown", "none");
+    const valid = baseIdentity();
+
+    const withHidden = { ...valid };
+    Object.defineProperty(withHidden, "note", {
+      value: TEST_ONLY_FAKE_SECRET,
+      enumerable: false,
+    });
+    const hiddenResult = mapExecutionStepToRequests(
+      payment,
+      paymentContext(plan, {
+        paymentIdentities: new Map([["payment:0", withHidden]]),
+      }),
+    );
+    expectErrorCode(hiddenResult, "PAYMENT_IDENTITY_MISMATCH");
+    expect(JSON.stringify(hiddenResult)).not.toContain(TEST_ONLY_FAKE_SECRET);
+
+    const withSymbol = {
+      ...valid,
+      [Symbol("note")]: TEST_ONLY_FAKE_SECRET,
+    } as PaymentIdentity;
+    const symbolResult = mapExecutionStepToRequests(
+      payment,
+      paymentContext(plan, { paymentIdentities: new Map([["payment:0", withSymbol]]) }),
+    );
+    expectErrorCode(symbolResult, "PAYMENT_IDENTITY_MISMATCH");
+    if (!symbolResult.ok) {
+      expect(symbolResult.error.message).not.toContain(TEST_ONLY_FAKE_SECRET);
+    }
+
+    const customPrototype: PaymentIdentity = { ...valid };
+    Object.setPrototypeOf(customPrototype, { inheritedNote: TEST_ONLY_FAKE_SECRET });
+    const prototypeResult = mapExecutionStepToRequests(
+      payment,
+      paymentContext(plan, {
+        paymentIdentities: new Map([["payment:0", customPrototype]]),
+      }),
+    );
+    expectErrorCode(prototypeResult, "PAYMENT_IDENTITY_MISMATCH");
+    if (!prototypeResult.ok) {
+      expect(prototypeResult.error.message).not.toContain(TEST_ONLY_FAKE_SECRET);
+    }
+
+    // A null-prototype plain object with exactly the four fields is accepted.
+    const nullPrototype: PaymentIdentity = { ...valid };
+    Object.setPrototypeOf(nullPrototype, null);
+    const accepted = mapExecutionStepToRequests(
+      payment,
+      paymentContext(plan, {
+        paymentIdentities: new Map([["payment:0", nullPrototype]]),
+      }),
+    );
+    expect(accepted.ok).toBe(true);
+  });
+
   it("rejects payment payload substitutions in source and destination", () => {
     const plan = buildPlan();
     const paymentStep = getStep(plan, "payment:0");
