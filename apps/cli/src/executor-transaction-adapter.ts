@@ -107,6 +107,52 @@ function adapterFail(
   throw new ExecutorTransactionAdapterError(code, message, options);
 }
 
+/**
+ * Deterministic structural equality over plain execution-plan DTO data
+ * (primitives, arrays, and string-keyed objects). Object key order is
+ * ignored; array order is significant. Used only as a fallback when object
+ * identity does not hold.
+ */
+function isDeepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) {
+    return true;
+  }
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((value, index) => isDeepEqual(value, b[index]))
+    );
+  }
+  const aKeys = Object.keys(a).sort();
+  const bKeys = Object.keys(b).sort();
+  if (aKeys.length !== bKeys.length) {
+    return false;
+  }
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  return aKeys.every(
+    (key, index) => key === bKeys[index] && isDeepEqual(aRecord[key], bRecord[key]),
+  );
+}
+
+/**
+ * A reconciled step is canonical only if it is the plan's own step object
+ * (the planner builds `stepById` from the same objects the reconciler
+ * references, so identity normally holds) or a structurally identical copy.
+ * A same-ID substituted step never matches.
+ */
+function isCanonicalPlanStep(
+  step: ExecutionPlanStep,
+  canonical: ExecutionPlanStep,
+): boolean {
+  return step === canonical || isDeepEqual(step, canonical);
+}
+
 export function createExecutorTransactionPortAdapter(
   deps: ExecutorTransactionAdapterDeps,
 ): ExecutorTransactionPortAdapter {
@@ -121,15 +167,19 @@ export function createExecutorTransactionPortAdapter(
         "Adapter reconciled view contains a duplicate step.",
       );
     }
-    if (deps.plan.stepById[reconciled.step.id] === undefined) {
+    const canonicalStep = deps.plan.stepById[reconciled.step.id];
+    if (canonicalStep === undefined || !isCanonicalPlanStep(reconciled.step, canonicalStep)) {
       adapterFail(
         "INVALID_INPUT",
-        "Adapter reconciled view contains a step outside the plan.",
+        "Adapter reconciled view contains a step that does not match the canonical plan step.",
       );
     }
     reconciledById.set(reconciled.step.id, reconciled);
   }
 
+  // prepare()/prepareRequests() resolve steps by id only; mapping always
+  // uses the construction-bound reconciled (canonical) step, so a forged
+  // step object passed by the caller cannot alter the mapped payload.
   function lookupReconciled(step: ExecutionPlanStep): ReconciledPlanStep {
     const reconciled = reconciledById.get(step.id);
     if (reconciled === undefined) {

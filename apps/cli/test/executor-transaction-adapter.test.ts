@@ -579,4 +579,147 @@ describe("executor transaction port adapter", () => {
     );
     expect(error.code).toBe("MULTI_REQUEST_STEP");
   });
+
+  it("accepts canonical plan steps by identity and by structural copy", async () => {
+    const plan = buildPlan();
+    // Identity: reconciled view built from the plan's own step objects.
+    const byIdentity = makeAdapter(plan);
+    const identityRequests = await byIdentity.prepareRequests({
+      steps: [getStep(plan, "account:bob")],
+      allowPayments: false,
+    });
+    expect(identityRequests).toHaveLength(1);
+
+    // Structural copy: deep-cloned steps with no shared references still
+    // bind, because every execution-relevant field is identical.
+    const clonedView = reconciledView(plan).map((entry) =>
+      reconciled(
+        JSON.parse(JSON.stringify(entry.step)) as ExecutionPlanStep,
+        entry.status,
+        entry.action.kind,
+      ),
+    );
+    const byCopy = makeAdapter(plan, { reconciledSteps: clonedView });
+    const copyRequests = await byCopy.prepareRequests({
+      steps: [getStep(plan, "payment:0")],
+      allowPayments: true,
+    });
+    expect(copyRequests).toHaveLength(1);
+    const payment = copyRequests[0];
+    if (payment?.kind !== "payment") {
+      throw new Error("Expected payment request.");
+    }
+    expect(payment.request.amount).toBe("5");
+  });
+
+  it("rejects same-ID substituted account, trustline, and options steps at construction", () => {
+    const plan = buildPlan();
+
+    const substitutedAccount = (() => {
+      const step = getStep(plan, "account:bob");
+      if (step.kind !== "account" || step.account.funding?.method !== "createAccount") {
+        throw new Error("Expected createAccount-funded account step.");
+      }
+      return {
+        ...step,
+        account: {
+          ...step.account,
+          funding: { ...step.account.funding, startingBalance: "999" },
+        },
+      } satisfies ExecutionPlanStep;
+    })();
+    expect(() =>
+      makeAdapter(plan, {
+        reconciledSteps: [
+          ...reconciledView(plan).filter((entry) => entry.step.id !== "account:bob"),
+          reconciled(substitutedAccount, "missing", "create"),
+        ],
+      }),
+    ).toThrow(ExecutorTransactionAdapterError);
+    try {
+      makeAdapter(plan, {
+        reconciledSteps: [
+          ...reconciledView(plan).filter((entry) => entry.step.id !== "account:bob"),
+          reconciled(substitutedAccount, "missing", "create"),
+        ],
+      });
+    } catch (error) {
+      expect(error).toBeInstanceOf(ExecutorTransactionAdapterError);
+      if (error instanceof ExecutorTransactionAdapterError) {
+        expect(error.code).toBe("INVALID_INPUT");
+        expect(error.message).not.toContain("999");
+      }
+    }
+
+    const trustlineStep = getStep(plan, "trustline:0");
+    if (trustlineStep.kind !== "trustline") {
+      throw new Error("Expected trustline step.");
+    }
+    const substitutedTrustline: ExecutionPlanStep = {
+      ...trustlineStep,
+      trustline: { ...trustlineStep.trustline, limit: "1" },
+    };
+    expect(() =>
+      makeAdapter(plan, {
+        reconciledSteps: [
+          ...reconciledView(plan).filter((entry) => entry.step.id !== "trustline:0"),
+          reconciled(substitutedTrustline, "missing", "establishTrustline"),
+        ],
+      }),
+    ).toThrow(ExecutorTransactionAdapterError);
+
+    const optionsStep = getStep(plan, "account-options:carol");
+    if (optionsStep.kind !== "accountOptions") {
+      throw new Error("Expected accountOptions step.");
+    }
+    const substitutedOptions: ExecutionPlanStep = {
+      ...optionsStep,
+      options: { ...optionsStep.options, homeDomain: "evil.example" },
+    };
+    expect(() =>
+      makeAdapter(plan, {
+        reconciledSteps: [
+          ...reconciledView(plan).filter((entry) => entry.step.id !== "account-options:carol"),
+          reconciled(substitutedOptions, "drifted", "update"),
+        ],
+      }),
+    ).toThrow(ExecutorTransactionAdapterError);
+  });
+
+  it("cannot map altered data from a forged step passed to prepare or prepareRequests", async () => {
+    const plan = buildPlan();
+    const adapter = makeAdapter(plan);
+    const canonicalPayment = getStep(plan, "payment:0");
+    if (canonicalPayment.kind !== "payment") {
+      throw new Error("Expected payment step.");
+    }
+    const forgedPayment: ExecutionPlanStep = {
+      ...canonicalPayment,
+      payment: { ...canonicalPayment.payment, amount: "6", to: "alice" },
+    };
+
+    // prepareRequests resolves by id to the bound canonical step: the
+    // forged amount/destination never reach the mapper output.
+    const requests = await adapter.prepareRequests({
+      steps: [forgedPayment],
+      allowPayments: true,
+    });
+    expect(requests).toHaveLength(1);
+    const payment = requests[0];
+    if (payment?.kind !== "payment") {
+      throw new Error("Expected payment request.");
+    }
+    expect(payment.request.amount).toBe("5");
+    expect(payment.request.destination).toBe(PK_C);
+    expect(payment.paymentIdentity).toEqual(
+      paymentIdentitiesForPlan(plan).get("payment:0"),
+    );
+
+    // prepare() likewise maps the canonical step (then fails closed at the
+    // signing stage) rather than the forged payload.
+    const error = await captureAdapterError(
+      adapter.prepare({ step: forgedPayment, allowPayments: true }),
+    );
+    expect(error.code).toBe("UNSUPPORTED_OPERATION");
+  });
 });
