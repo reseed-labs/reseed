@@ -1,6 +1,6 @@
 # ADR-0007: Ledger as Source of Truth and Safe Execution
 
-**Status:** Proposed — awaiting approval
+**Status:** Accepted
 **Date:** 2026-12-04
 **Scope:** Phase 2 (Classic Ledger Layer)
 **Related:** [AGENTS.md](../../AGENTS.md), [ADR-0001: Phase 1 Plan](./0001-phase1-plan.md), [ADR-0006: Deterministic Identity and In-Memory Signing](./0006-deterministic-identity.md)
