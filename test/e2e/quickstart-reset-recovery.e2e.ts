@@ -318,7 +318,7 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     expect(createStep?.transactions[0]?.submitted).toBe(false);
 
     let liveMulti: Awaited<ReturnType<typeof runCliSubprocess>> | undefined;
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
       liveMulti = await runCliSubprocess(
         [
           "seed",
@@ -334,6 +334,10 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
         env,
       );
       if (liveMulti.exitCode === CLI_EXIT_CODES.UNSUPPORTED_EXECUTION) break;
+      // Wait for ledger inclusion so the next invocation's recovery
+      // observation can prove the previously submitted transaction.
+      const latest = await rpc.getLatestLedger();
+      await qsOne.waitForNextLedgers(latest.sequence + 2, 60_000);
     }
     expect(liveMulti?.exitCode).toBe(CLI_EXIT_CODES.UNSUPPORTED_EXECUTION);
     const liveMultiJson = JSON.parse(liveMulti?.stdout ?? "{}") as {
