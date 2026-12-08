@@ -14,8 +14,11 @@
  * `submit()` sends the WeakMap-held signed XDR exactly once: ledger
  * authorization reads happen before the evidence lock, intent is persisted
  * atomically under the lock before sending, and the lock is released before
- * the RPC send. `observe()` performs one read-only `getTransactionStatus`
- * call and applies monotonic evidence transitions. Nothing here polls,
+ * the RPC send. `observe()` validates and locates the recorded attempt
+ * before any RPC, performs at most one read-only `getTransactionStatus`
+ * call for a non-terminal attempt, and applies monotonic evidence
+ * transitions (terminal attempts are returned from durable evidence with
+ * only a sequence-refresh retry). Nothing here polls,
  * retries, or treats a prepared/sent transaction as confirmed without
  * ledger evidence (ADR-0007 D3/D6). Ledger authorization is evaluated on
  * entries read before the evidence lock; ledger state can change before
@@ -1232,8 +1235,9 @@ export function createExecutorTransactionPortAdapter(
     },
     async observe(txHash: string): Promise<ExecutorSubmissionOutcome> {
       const { evidenceStore, rpcClient } = requireLifecycleDeps();
-      await assertLiveNetwork(rpcClient);
-      if (!/^[0-9a-f]{64}$/.test(txHash.toLowerCase())) {
+      // Hash format is validated before any RPC: invalid or unknown hashes
+      // must never trigger a network or transaction-status lookup.
+      if (typeof txHash !== "string" || !/^[0-9a-f]{64}$/.test(txHash.toLowerCase())) {
         adapterFail("INVALID_INPUT", "Transaction hash is invalid.");
       }
       const normalizedHash = txHash.toLowerCase();
@@ -1262,80 +1266,152 @@ export function createExecutorTransactionPortAdapter(
         adapterFail("ATTEMPT_NOT_FOUND", "No recorded attempt matches this transaction hash.");
       }
 
-      let observation: TransactionObservationResult;
-      try {
-        observation = await rpcClient.getTransactionStatus(normalizedHash);
-      } catch {
-        observation = {
-          outcome: "unknown",
-          ambiguous: true,
-          network: deps.network,
-          txHash: normalizedHash,
-          diagnostic: "",
-        };
-      }
-      if (observation.txHash.toLowerCase() !== normalizedHash) {
-        adapterFail(
-          "TRANSITION_FAILED",
-          "Transaction observation did not match the stored attempt.",
-        );
+      // Known-terminal attempts are re-read under the evidence lock and
+      // returned from durable evidence without any transaction-status (or
+      // network) RPC. Sequence refresh is still retried below, so a
+      // previously failed refresh can recover on a later observe().
+      let attempt: TransactionAttemptEvidence | undefined;
+      if (located.stage === "success" || located.stage === "terminal_failure") {
+        type RereadDecision =
+          | { readonly kind: "missing" }
+          | { readonly kind: "nonterminal" }
+          | { readonly kind: "stored"; readonly attempt: TransactionAttemptEvidence };
+        const reread = await evidenceStore
+          .withHistory<RereadDecision>((history) => {
+            const current = history.attempts.find(
+              (candidate) => candidate.attemptId === located.attemptId,
+            );
+            if (
+              current === undefined ||
+              current.txHash.toLowerCase() !== normalizedHash ||
+              current.attemptId !== located.attemptId
+            ) {
+              return { result: { kind: "missing" as const } };
+            }
+            if (current.stage === "success" || current.stage === "terminal_failure") {
+              return { result: { kind: "stored" as const, attempt: current } };
+            }
+            return { result: { kind: "nonterminal" as const } };
+          })
+          .catch(() => null);
+        if (reread === null) {
+          adapterFail(
+            "TRANSITION_FAILED",
+            "Transaction observation could not be completed.",
+          );
+        }
+        if (reread.kind === "missing") {
+          adapterFail("ATTEMPT_NOT_FOUND", "No recorded attempt matches this transaction hash.");
+        }
+        if (reread.kind === "stored") {
+          attempt = reread.attempt;
+        }
+        // "nonterminal" races fall through to the live observation path.
       }
 
-      const decision = await evidenceStore
-        .withHistory<ObserveDecision>((history) => {
-          const current = history.attempts.find(
-            (attempt) => attempt.attemptId === located.attemptId,
-          );
-          if (
-            current === undefined ||
-            current.txHash.toLowerCase() !== normalizedHash ||
-            current.attemptId !== located.attemptId
-          ) {
-            return { result: { kind: "missing" as const } };
-          }
-          if (current.stage === "success" || current.stage === "terminal_failure") {
-            return { result: { kind: "stored" as const, attempt: current } };
-          }
-          const transitioned = transitionAttempt(current, {
-            stage: stageForOutcome(observation.outcome),
-            outcome: observation.outcome,
-            ...(observation.getStatus !== undefined ? { getStatus: observation.getStatus } : {}),
-            ...(observation.resultCode !== undefined
-              ? { resultCode: observation.resultCode }
-              : {}),
-            ...(observation.ledger !== undefined ? { ledger: observation.ledger } : {}),
-            ...(observation.latestLedger !== undefined
-              ? { latestLedger: observation.latestLedger }
-              : {}),
-            pollAttempts: current.pollAttempts + 1,
-            updatedAt: nowIso(),
-          });
-          if (!transitioned.ok) {
-            return { result: { kind: "invalid" as const } };
-          }
-          return {
-            history: {
-              ...history,
-              attempts: history.attempts.map((attempt) =>
-                attempt.attemptId === transitioned.attempt.attemptId
-                  ? transitioned.attempt
-                  : attempt,
-              ),
-            },
-            result: { kind: "transitioned" as const, attempt: transitioned.attempt },
+      if (attempt === undefined) {
+        await assertLiveNetwork(rpcClient);
+
+        let observation: TransactionObservationResult;
+        try {
+          observation = await rpcClient.getTransactionStatus(normalizedHash);
+        } catch {
+          observation = {
+            outcome: "unknown",
+            ambiguous: true,
+            network: deps.network,
+            txHash: normalizedHash,
+            diagnostic: "",
           };
-        })
-        .catch(() => null);
-      if (decision === null || decision.kind === "invalid") {
-        adapterFail(
-          "TRANSITION_FAILED",
-          "Transaction observation could not be recorded in evidence.",
-        );
+        }
+        if (
+          typeof observation.txHash !== "string" ||
+          observation.txHash.toLowerCase() !== normalizedHash
+        ) {
+          adapterFail(
+            "TRANSITION_FAILED",
+            "Transaction observation did not match the stored attempt.",
+          );
+        }
+
+        const decision = await evidenceStore
+          .withHistory<ObserveDecision>((history) => {
+            const current = history.attempts.find(
+              (candidate) => candidate.attemptId === located.attemptId,
+            );
+            if (
+              current === undefined ||
+              current.txHash.toLowerCase() !== normalizedHash ||
+              current.attemptId !== located.attemptId
+            ) {
+              return { result: { kind: "missing" as const } };
+            }
+            if (current.stage === "success" || current.stage === "terminal_failure") {
+              return { result: { kind: "stored" as const, attempt: current } };
+            }
+            // A NOT_FOUND ("pending") observation is never proof of
+            // submission state. It keeps valid pending semantics only for
+            // an attempt already pending with a recorded PENDING/DUPLICATE
+            // sendStatus; from intent_recorded or ambiguous it records an
+            // ambiguous/unknown observation (poll progress without
+            // fabricating sendStatus and without ambiguous -> pending).
+            const preservePending =
+              observation.outcome === "pending" &&
+              current.stage === "pending" &&
+              (current.sendStatus === "PENDING" || current.sendStatus === "DUPLICATE");
+            const effectiveOutcome = preservePending
+              ? observation.outcome
+              : observation.outcome === "pending"
+                ? "unknown"
+                : observation.outcome;
+            const effectiveStage = preservePending
+              ? "pending"
+              : observation.outcome === "pending"
+                ? "ambiguous"
+                : stageForOutcome(observation.outcome);
+            const transitioned = transitionAttempt(current, {
+              stage: effectiveStage,
+              outcome: effectiveOutcome,
+              ...(observation.getStatus !== undefined ? { getStatus: observation.getStatus } : {}),
+              ...(observation.resultCode !== undefined
+                ? { resultCode: observation.resultCode }
+                : {}),
+              ...(observation.ledger !== undefined ? { ledger: observation.ledger } : {}),
+              ...(observation.latestLedger !== undefined
+                ? { latestLedger: observation.latestLedger }
+                : {}),
+              pollAttempts: current.pollAttempts + 1,
+              updatedAt: nowIso(),
+              observationSnapshot: true,
+            });
+            if (!transitioned.ok) {
+              return { result: { kind: "invalid" as const } };
+            }
+            return {
+              history: {
+                ...history,
+                attempts: history.attempts.map((candidate) =>
+                  candidate.attemptId === transitioned.attempt.attemptId
+                    ? transitioned.attempt
+                    : candidate,
+                ),
+              },
+              result: { kind: "transitioned" as const, attempt: transitioned.attempt },
+            };
+          })
+          .catch(() => null);
+        if (decision === null || decision.kind === "invalid") {
+          adapterFail(
+            "TRANSITION_FAILED",
+            "Transaction observation could not be recorded in evidence.",
+          );
+        }
+        if (decision.kind === "missing") {
+          adapterFail("ATTEMPT_NOT_FOUND", "No recorded attempt matches this transaction hash.");
+        }
+        attempt = decision.attempt;
       }
-      if (decision.kind === "missing") {
-        adapterFail("ATTEMPT_NOT_FOUND", "No recorded attempt matches this transaction hash.");
-      }
-      const attempt = decision.attempt;
+
       const outcome = outcomeFromAttempt(attempt);
       if (attempt.stage === "success" || attempt.stage === "terminal_failure") {
         await refreshSequenceAfterTerminal(attempt);

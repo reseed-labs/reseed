@@ -814,6 +814,206 @@ describe("attempt transitions", () => {
     expect(stillAmbiguous.ok).toBe(true);
   });
 
+  it("replaces observation fields wholesale for snapshot transitions and preserves them otherwise", () => {
+    const identity = baseIdentity();
+    const ambiguous = makeAttempt(identity, "ambiguous", {
+      getStatus: "FAILED",
+      resultCode: "txSuccess",
+      latestLedger: 55,
+      pollAttempts: 3,
+    });
+
+    // Legacy (submit-path) semantics: omitted fields are preserved.
+    const preserved = transitionAttempt(ambiguous, {
+      stage: "ambiguous",
+      outcome: "unknown",
+      pollAttempts: 4,
+      updatedAt: "2026-12-07T00:00:20.000Z",
+    });
+    expect(preserved.ok).toBe(true);
+    if (preserved.ok) {
+      expect(preserved.attempt.getStatus).toBe("FAILED");
+      expect(preserved.attempt.resultCode).toBe("txSuccess");
+      expect(preserved.attempt.latestLedger).toBe(55);
+    }
+
+    // Snapshot semantics: omitted observation fields clear instead of carrying over.
+    const cleared = transitionAttempt(ambiguous, {
+      stage: "ambiguous",
+      outcome: "unknown",
+      pollAttempts: 4,
+      updatedAt: "2026-12-07T00:00:20.000Z",
+      observationSnapshot: true,
+    });
+    expect(cleared.ok).toBe(true);
+    if (cleared.ok) {
+      expect(cleared.attempt.getStatus).toBeUndefined();
+      expect(cleared.attempt.resultCode).toBeUndefined();
+      expect(cleared.attempt.latestLedger).toBeUndefined();
+      expect(cleared.attempt.ledger).toBeUndefined();
+    }
+
+    // Snapshot replacement applies fields the new observation actually carries.
+    const replaced = transitionAttempt(ambiguous, {
+      stage: "ambiguous",
+      outcome: "unknown",
+      getStatus: "SUCCESS",
+      latestLedger: 56,
+      pollAttempts: 4,
+      updatedAt: "2026-12-07T00:00:20.000Z",
+      observationSnapshot: true,
+    });
+    expect(replaced.ok).toBe(true);
+    if (replaced.ok) {
+      expect(replaced.attempt.getStatus).toBe("SUCCESS");
+      expect(replaced.attempt.resultCode).toBeUndefined();
+      expect(replaced.attempt.latestLedger).toBe(56);
+    }
+
+    // sendStatus is submit-path evidence: a snapshot never clears it.
+    const pending = makeAttempt(identity, "pending");
+    const demoted = transitionAttempt(pending, {
+      stage: "ambiguous",
+      outcome: "unknown",
+      pollAttempts: 2,
+      updatedAt: "2026-12-07T00:00:21.000Z",
+      observationSnapshot: true,
+    });
+    expect(demoted.ok).toBe(true);
+    if (demoted.ok) {
+      expect(demoted.attempt.sendStatus).toBe("PENDING");
+    }
+  });
+
+  it("allows positive terminal_failure transitions with sufficient evidence", () => {
+    const identity = baseIdentity();
+    const sources = [
+      makeAttempt(identity, "intent_recorded"),
+      makeAttempt(identity, "pending"),
+      makeAttempt(identity, "ambiguous"),
+    ];
+    for (const [index, source] of sources.entries()) {
+      const failed = transitionAttempt(source, {
+        stage: "terminal_failure",
+        outcome: "failed",
+        getStatus: "FAILED",
+        resultCode: "txBadSeq",
+        ledger: 42,
+        pollAttempts: index + 2,
+        updatedAt: "2026-12-07T00:00:30.000Z",
+        observationSnapshot: true,
+      });
+      expect(failed.ok).toBe(true);
+      if (failed.ok) {
+        expect(failed.attempt.stage).toBe("terminal_failure");
+        expect(failed.attempt.resultCode).toBe("txBadSeq");
+      }
+    }
+  });
+
+  it("rejects ambiguous records carrying agreeing terminal evidence", () => {
+    const identity = baseIdentity();
+    const ambiguous = makeAttempt(identity, "ambiguous");
+
+    // SUCCESS + txSuccess is agreeing terminal-success evidence; an
+    // ambiguous record must never carry it assembled from observations.
+    expect(
+      transitionCodes(
+        transitionAttempt(ambiguous, {
+          stage: "ambiguous",
+          outcome: "unknown",
+          getStatus: "SUCCESS",
+          resultCode: "txSuccess",
+          pollAttempts: 2,
+          updatedAt: "2026-12-07T00:00:30.000Z",
+          observationSnapshot: true,
+        }),
+      ),
+    ).toContain("INVALID_STAGE_EVIDENCE");
+
+    // FAILED + a non-success result code is agreeing terminal-failure evidence.
+    expect(
+      transitionCodes(
+        transitionAttempt(ambiguous, {
+          stage: "ambiguous",
+          outcome: "unknown",
+          getStatus: "FAILED",
+          resultCode: "txBadSeq",
+          pollAttempts: 2,
+          updatedAt: "2026-12-07T00:00:30.000Z",
+          observationSnapshot: true,
+        }),
+      ),
+    ).toContain("INVALID_STAGE_EVIDENCE");
+
+    // The same incoherence is rejected in persisted history validation.
+    const incoherent = makeAttempt(identity, "ambiguous", {
+      getStatus: "SUCCESS",
+      resultCode: "txSuccess",
+    });
+    expect(
+      issueCodes(validateAttemptHistory(makeHistory([incoherent]), "testnet")),
+    ).toContain("INVALID_STAGE_EVIDENCE");
+
+    // A single contradictory observation remains recordable as ambiguity:
+    // the RPC status and result code disagree, so neither is trusted.
+    const contradictory = transitionAttempt(ambiguous, {
+      stage: "ambiguous",
+      outcome: "unknown",
+      getStatus: "FAILED",
+      resultCode: "txSuccess",
+      pollAttempts: 2,
+      updatedAt: "2026-12-07T00:00:30.000Z",
+      observationSnapshot: true,
+    });
+    expect(contradictory.ok).toBe(true);
+  });
+
+  it("keeps every observation-generated record acceptable to validateAttemptHistory", () => {
+    const identity = baseIdentity();
+    const intent = makeAttempt(identity, "intent_recorded");
+
+    const ambiguous = transitionAttempt(intent, {
+      stage: "ambiguous",
+      outcome: "unknown",
+      getStatus: "FAILED",
+      resultCode: "txSuccess",
+      pollAttempts: 1,
+      updatedAt: "2026-12-07T00:00:10.000Z",
+      observationSnapshot: true,
+    });
+    expect(ambiguous.ok).toBe(true);
+    if (!ambiguous.ok) return;
+    expect(validateAttemptHistory(makeHistory([ambiguous.attempt]), "testnet").ok).toBe(true);
+
+    const stillAmbiguous = transitionAttempt(ambiguous.attempt, {
+      stage: "ambiguous",
+      outcome: "unknown",
+      getStatus: "SUCCESS",
+      pollAttempts: 2,
+      updatedAt: "2026-12-07T00:00:11.000Z",
+      observationSnapshot: true,
+    });
+    expect(stillAmbiguous.ok).toBe(true);
+    if (!stillAmbiguous.ok) return;
+    expect(stillAmbiguous.attempt.resultCode).toBeUndefined();
+    expect(validateAttemptHistory(makeHistory([stillAmbiguous.attempt]), "testnet").ok).toBe(true);
+
+    const success = transitionAttempt(stillAmbiguous.attempt, {
+      stage: "success",
+      outcome: "success",
+      getStatus: "SUCCESS",
+      resultCode: "txSuccess",
+      ledger: 42,
+      pollAttempts: 3,
+      updatedAt: "2026-12-07T00:00:12.000Z",
+      observationSnapshot: true,
+    });
+    expect(success.ok).toBe(true);
+    if (!success.ok) return;
+    expect(validateAttemptHistory(makeHistory([success.attempt]), "testnet").ok).toBe(true);
+  });
+
   it("never treats local state alone as success: terminal RPC evidence is required", () => {
     const identity = baseIdentity();
     const pending = makeAttempt(identity, "pending");

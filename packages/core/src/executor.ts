@@ -997,6 +997,26 @@ function collectStageEvidenceIssues(attempt: TransactionAttemptEvidence): readon
       if (attempt.outcome !== "unknown") {
         issues.push('ambiguous attempts must have outcome "unknown".');
       }
+      // An ambiguous record may carry the diagnostic fields of one
+      // contradictory or incomplete observation (its status and result code
+      // disagree, or evidence is missing), but never an agreeing terminal
+      // pair: SUCCESS + txSuccess or FAILED + a non-success code would be
+      // terminal evidence, and such a pair must not be assembled from
+      // separate observations into a non-terminal record.
+      if (attempt.getStatus === "SUCCESS" && attempt.resultCode === "txSuccess") {
+        issues.push(
+          'ambiguous attempts must not carry agreeing terminal-success evidence (getStatus "SUCCESS" with resultCode "txSuccess").',
+        );
+      }
+      if (
+        attempt.getStatus === "FAILED" &&
+        attempt.resultCode !== undefined &&
+        attempt.resultCode !== "txSuccess"
+      ) {
+        issues.push(
+          'ambiguous attempts must not carry agreeing terminal-failure evidence (getStatus "FAILED" with a non-success resultCode).',
+        );
+      }
       break;
     case "success":
       if (
@@ -1493,6 +1513,18 @@ export interface AttemptTransitionInput {
   readonly latestLedger?: number;
   readonly pollAttempts: number;
   readonly updatedAt: string;
+  /**
+   * When true, the transition input is a complete observation snapshot:
+   * fields among `getStatus`, `resultCode`, `ledger`, and `latestLedger`
+   * that the new observation omits are cleared rather than inherited from
+   * the previous record, so terminal-evidence fragments from separate
+   * observations can never be assembled into one record. `sendStatus` is
+   * submit-path evidence and is never cleared by a snapshot. When omitted
+   * or false, omitted observation fields retain their previous values
+   * (the submit-path semantics, where transitions originate from a fresh
+   * intent record that carries no observation fields).
+   */
+  readonly observationSnapshot?: boolean;
 }
 
 export type AttemptTransitionResult =
@@ -1555,8 +1587,16 @@ export function transitionAttempt(
     });
   }
 
+  const base: { -readonly [Key in keyof TransactionAttemptEvidence]: TransactionAttemptEvidence[Key] } =
+    { ...current };
+  if (input.observationSnapshot === true) {
+    delete base.getStatus;
+    delete base.resultCode;
+    delete base.ledger;
+    delete base.latestLedger;
+  }
   const next: TransactionAttemptEvidence = {
-    ...current,
+    ...base,
     stage: input.stage,
     pollAttempts: input.pollAttempts,
     updatedAt: input.updatedAt,
