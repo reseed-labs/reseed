@@ -83,6 +83,7 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
   let paymentManifestPath = "";
   let baselineCheckpointPath = "";
   let recoveredCheckpointPath = "";
+  let evidenceStorePath = "";
 
   let qsOne: DisposableQuickstartInstance;
   let preResetDeployerPk = "";
@@ -97,6 +98,7 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     paymentManifestPath = join(workDir, "payment-manifest.json");
     baselineCheckpointPath = join(workDir, "baseline-checkpoint.json");
     recoveredCheckpointPath = join(workDir, "recovered-checkpoint.json");
+    evidenceStorePath = join(workDir, "evidence.json");
 
     preResetDeployerPk = deriveAccountPublicKey({
       rootSeed: TEST_ONLY_E2E_ROOT_SEED,
@@ -244,6 +246,8 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     const liveSeed = await runCliSubprocess(
       [
         "seed",
+        "--evidence-store",
+        evidenceStorePath,
         friendbotManifestPath,
         "--rpc-url",
         qsOne.rpcUrl,
@@ -276,8 +280,12 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     expect(deployerEntry?.accountId).toBe(preResetDeployerPk);
     expect(userEntry?.accountId).toBe(preResetUserPk);
 
-    // 7. Extended multi-layer manifest generates unsigned XDR envelopes under --dry-run
-    // and exits cleanly with UNSUPPORTED_EXECUTION (7) in live mode without signing/submitting.
+    // 7. Extended multi-layer manifest generates unsigned XDR envelopes under --dry-run.
+    // Live mode executes supported steps through the composition and halts at
+    // the unsupported SAC step with UNSUPPORTED_EXECUTION (7). Each live
+    // invocation may halt after submitting a step whose ledger inclusion is
+    // still pending (single observation); re-invoking the CLI recovers via
+    // read-only observation, so loop until the SAC halt surfaces.
     const dryMulti = await runCliSubprocess(
       [
         "seed",
@@ -309,25 +317,29 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     expect(createStep?.transactions[0]?.signed).toBe(false);
     expect(createStep?.transactions[0]?.submitted).toBe(false);
 
-    const liveMulti = await runCliSubprocess(
-      [
-        "seed",
-        multiLayerManifestPath,
-        "--rpc-url",
-        qsOne.rpcUrl,
-        "--friendbot-url",
-        qsOne.friendbotUrl,
-        "--json",
-      ],
-      env,
-    );
-    expect(liveMulti.exitCode).toBe(CLI_EXIT_CODES.UNSUPPORTED_EXECUTION);
-    const liveMultiJson = JSON.parse(liveMulti.stdout) as {
+    let liveMulti: Awaited<ReturnType<typeof runCliSubprocess>> | undefined;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      liveMulti = await runCliSubprocess(
+        [
+          "seed",
+          "--evidence-store",
+          evidenceStorePath,
+          multiLayerManifestPath,
+          "--rpc-url",
+          qsOne.rpcUrl,
+          "--friendbot-url",
+          qsOne.friendbotUrl,
+          "--json",
+        ],
+        env,
+      );
+      if (liveMulti.exitCode === CLI_EXIT_CODES.UNSUPPORTED_EXECUTION) break;
+    }
+    expect(liveMulti?.exitCode).toBe(CLI_EXIT_CODES.UNSUPPORTED_EXECUTION);
+    const liveMultiJson = JSON.parse(liveMulti?.stdout ?? "{}") as {
       diagnostics: { code: string }[];
     };
-    expect(
-      liveMultiJson.diagnostics.some((d) => d.code === "SIGNING_AND_SUBMISSION_UNSUPPORTED"),
-    ).toBe(true);
+    expect(liveMultiJson.diagnostics.some((d) => d.code === "UNSUPPORTED_OPERATION")).toBe(true);
   });
 
   it("Scenario 2: repeated seeding is idempotent and does not re-fund or alter ledger accounts", async () => {
@@ -343,6 +355,8 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     const repeatSeed = await runCliSubprocess(
       [
         "seed",
+        "--evidence-store",
+        evidenceStorePath,
         friendbotManifestPath,
         "--rpc-url",
         qsOne.rpcUrl,
@@ -447,6 +461,8 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     const resetSeedAbort = await runCliSubprocess(
       [
         "seed",
+        "--evidence-store",
+        evidenceStorePath,
         friendbotManifestPath,
         "--rpc-url",
         qsTwo.rpcUrl,
@@ -470,6 +486,8 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     const recoverySeed = await runCliSubprocess(
       [
         "seed",
+        "--evidence-store",
+        evidenceStorePath,
         friendbotManifestPath,
         "--rpc-url",
         qsTwo.rpcUrl,
@@ -550,6 +568,8 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     const fbDown = await runCliSubprocess(
       [
         "seed",
+        "--evidence-store",
+        evidenceStorePath,
         freshAccountManifest,
         "--rpc-url",
         qsOne.rpcUrl,
