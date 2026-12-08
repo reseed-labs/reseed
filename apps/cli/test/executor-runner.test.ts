@@ -627,4 +627,122 @@ describe("executeScheduledPlan", () => {
     const sac = result.stepResults.find((r) => r.stepId === "sac:0");
     expect(sac?.execution).toBe("failed");
   });
+
+  it("halts before submit when prepare returns a transaction for a different step", async () => {
+    const fake = makeFakePort({
+      prepare: () =>
+        Promise.resolve({
+          preparedTransactionId: "prepared:other-step",
+          stepId: "account:alice",
+          actionKind: "create" as const,
+          txHash: hashForStep("account:alice"),
+          sourceAccount: PK_A,
+          transactionSequence: "11",
+          operationTypes: ["createAccount"],
+        }),
+    });
+    const result = await executeScheduledPlan(makeInput({ transactionPort: fake.port }));
+    expect(result.status).toBe("halted");
+    expect(result.halt?.phase).toBe("prepare");
+    expect(result.halt?.code).toBe("PREPARED_STEP_MISMATCH");
+    expect(prepares(fake.calls)).toHaveLength(1);
+    expect(fake.calls.filter((c) => c.method === "submit")).toEqual([]);
+    expect(fake.calls.filter((c) => c.method === "observe")).toEqual([]);
+    const failed = result.stepResults.find((r) => r.execution === "failed");
+    expect(failed?.stepId).toBe(prepares(fake.calls)[0]);
+    expect(failed?.outcome).toBeUndefined();
+  });
+
+  it("never counts a submit hash mismatch as success, even when outcome is success", async () => {
+    const fake = makeFakePort({
+      submit: () =>
+        Promise.resolve(
+          outcomeFor("f".repeat(64), {
+            outcome: "success",
+            getStatus: "SUCCESS",
+            resultCode: "txSuccess",
+          }),
+        ),
+    });
+    const result = await executeScheduledPlan(makeInput({ transactionPort: fake.port }));
+    expect(result.status).toBe("halted");
+    expect(result.halt?.phase).toBe("submit");
+    expect(result.halt?.code).toBe("SUBMIT_HASH_MISMATCH");
+    expect(result.halt?.txHash).toBe(hashForStep(prepares(fake.calls)[0] as string));
+    expect(prepares(fake.calls)).toHaveLength(1);
+    expect(fake.calls.filter((c) => c.method === "submit")).toHaveLength(1);
+    expect(fake.calls.filter((c) => c.method === "observe")).toEqual([]);
+    const failed = result.stepResults.find((r) => r.execution === "failed");
+    expect(failed?.execution).not.toBe("succeeded");
+    expect(failed?.outcome).toBeUndefined();
+    expect(failed?.txHash).toBe(hashForStep(failed?.stepId as string));
+  });
+
+  it("never counts a post-submit observation hash mismatch as success", async () => {
+    const fake = makeFakePort({
+      observe: () =>
+        Promise.resolve({
+          txHash: "f".repeat(64),
+          outcome: "success" as const,
+          getStatus: "SUCCESS" as const,
+          resultCode: "txSuccess",
+          pollAttempts: 1,
+        }),
+    });
+    const result = await executeScheduledPlan(makeInput({ transactionPort: fake.port }));
+    expect(result.status).toBe("halted");
+    expect(result.halt?.phase).toBe("observe");
+    expect(result.halt?.code).toBe("OBSERVATION_HASH_MISMATCH");
+    expect(prepares(fake.calls)).toHaveLength(1);
+    expect(fake.calls.filter((c) => c.method === "observe")).toHaveLength(1);
+    const failed = result.stepResults.find((r) => r.execution === "failed");
+    expect(failed?.execution).not.toBe("succeeded");
+    expect(failed?.outcome).toBeUndefined();
+    expect(failed?.submitOutcome).toBe("pending");
+    expect(failed?.txHash).toBe(hashForStep(failed?.stepId as string));
+  });
+
+  it("prevents scheduling and mutation when a recovery observation reports a different hash", async () => {
+    const fake = makeFakePort({
+      observe: () =>
+        Promise.resolve({
+          txHash: "f".repeat(64),
+          outcome: "success" as const,
+          getStatus: "SUCCESS" as const,
+          resultCode: "txSuccess",
+          pollAttempts: 1,
+        }),
+    });
+    const loadAttempts = vi.fn(() => Promise.resolve([pendingAttempt()]));
+    const result = await executeScheduledPlan(
+      makeInput({ transactionPort: fake.port, loadAttempts }),
+    );
+    expect(result.status).toBe("halted");
+    expect(result.halt?.phase).toBe("recovery");
+    expect(result.halt?.code).toBe("RECOVERY_HASH_MISMATCH");
+    expect(result.halt?.txHash).toBe("e".repeat(64));
+    expect(result.recoveryObservations).toEqual([]);
+    expect(loadAttempts).toHaveBeenCalledTimes(1);
+    expect(prepares(fake.calls)).toEqual([]);
+    expect(fake.calls.filter((c) => c.method === "submit")).toEqual([]);
+  });
+
+  it("does not trust an error-carried outcome whose hash differs from the prepared transaction", async () => {
+    const fake = makeFakePort({
+      submit: () =>
+        Promise.reject(
+          new ExecutorTransactionAdapterError("TRANSITION_FAILED", "Submission outcome could not be recorded.", {
+            outcome: { txHash: "f".repeat(64), outcome: "success", pollAttempts: 0 },
+          }),
+        ),
+    });
+    const result = await executeScheduledPlan(makeInput({ transactionPort: fake.port }));
+    expect(result.status).toBe("halted");
+    expect(result.halt?.code).toBe("TRANSITION_FAILED");
+    expect(result.halt?.outcome).toBeUndefined();
+    expect(result.halt?.txHash).toBe(hashForStep(prepares(fake.calls)[0] as string));
+    const failed = result.stepResults.find((r) => r.execution === "failed");
+    expect(failed?.outcome).toBeUndefined();
+    expect(failed?.execution).not.toBe("succeeded");
+  });
 });

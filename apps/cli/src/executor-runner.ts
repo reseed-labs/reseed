@@ -18,8 +18,11 @@
  *   Each step is prepared and submitted exactly once; a non-terminal
  *   submit outcome gets exactly one observation; the run continues only
  *   on terminal-success evidence and halts entirely on the first
- *   non-success outcome or error. No retries, no polling loops, no
- *   rebuilding after ambiguous outcomes, no parallel execution.
+ *   non-success outcome or error. Every returned transaction identity is
+ *   bound to the requested one (prepared step, submitted hash, observed
+ *   hash, recovery hash): a mismatch halts fail-closed and never counts
+ *   as evidence for the expected transaction. No retries, no polling
+ *   loops, no rebuilding after ambiguous outcomes, no parallel execution.
  *
  * The result DTO is factual only: it reports scheduler decisions,
  * per-step execution state, and observed outcomes. It never claims
@@ -154,6 +157,18 @@ function haltResult(
 }
 
 /**
+ * Renders a reported hash for a diagnostic message only when it is a
+ * well-formed transaction hash; anything else is omitted rather than
+ * echoed. A reported hash is diagnostic context only — it never
+ * substitutes for the hash of the transaction actually requested.
+ */
+function reportedHashContext(reported: unknown): string {
+  return typeof reported === "string" && /^[0-9a-f]{64}$/i.test(reported)
+    ? reported
+    : "[omitted: not a transaction hash]";
+}
+
+/**
  * Runs one scheduled execution pass as described in the module header.
  * Never throws for port/history/scheduling failures: every failure is a
  * halted result with factual diagnostics. (Programming errors in the
@@ -197,6 +212,10 @@ export async function executeScheduledPlan(
         observation = await input.transactionPort.observe(attempt.txHash);
       } catch (error) {
         const info = describeError(error);
+        const trustedOutcome =
+          info.outcome !== undefined && info.outcome.txHash === attempt.txHash
+            ? info.outcome
+            : undefined;
         return haltResult(
           { ...base, recoveryObservations: [...recoveryObservations] },
           {
@@ -204,7 +223,20 @@ export async function executeScheduledPlan(
             code: info.code,
             message: `Recovery observation failed for unresolved attempt "${attempt.attemptId}"; halting before scheduling or mutation. ${info.message}`,
             txHash: attempt.txHash,
-            ...(info.outcome !== undefined ? { outcome: info.outcome } : {}),
+            ...(trustedOutcome !== undefined ? { outcome: trustedOutcome } : {}),
+          },
+        );
+      }
+      if (observation.txHash !== attempt.txHash) {
+        return haltResult(
+          { ...base, recoveryObservations: [...recoveryObservations] },
+          {
+            phase: "recovery",
+            code: "RECOVERY_HASH_MISMATCH",
+            message: sanitizeErrorMessage(
+              `Recovery observation for attempt "${attempt.attemptId}" reported transaction hash ${reportedHashContext(observation.txHash)} instead of the requested ${reportedHashContext(attempt.txHash)}; halting before scheduling or mutation.`,
+            ),
+            txHash: attempt.txHash,
           },
         );
       }
@@ -379,17 +411,37 @@ export async function executeScheduledPlan(
         );
       }
 
+      if (prepared.stepId !== step.id) {
+        const message = sanitizeErrorMessage(
+          `prepare() returned a transaction for step "${prepared.stepId}" (txHash ${reportedHashContext(prepared.txHash)}) but step "${step.id}" was requested; halting before submit.`,
+        );
+        markFailed(stepId, { errorCode: "PREPARED_STEP_MISMATCH", errorMessage: message });
+        return haltResult(
+          { ...resultBase, stepResults: [...stepResults] },
+          {
+            phase: "prepare",
+            code: "PREPARED_STEP_MISMATCH",
+            message,
+            stepId,
+          },
+        );
+      }
+
       let submitOutcome: ExecutorSubmissionOutcome;
       try {
         submitOutcome = await input.transactionPort.submit({ prepared, allowPayments });
       } catch (error) {
         const info = describeError(error);
+        const trustedOutcome =
+          info.outcome !== undefined && info.outcome.txHash === prepared.txHash
+            ? info.outcome
+            : undefined;
         const message = sanitizeErrorMessage(
           `submit() failed for step "${stepId}"; halting the run. ${info.message}`,
         );
         markFailed(stepId, {
-          txHash: info.outcome?.txHash ?? prepared.txHash,
-          ...(info.outcome !== undefined ? { outcome: info.outcome.outcome } : {}),
+          txHash: prepared.txHash,
+          ...(trustedOutcome !== undefined ? { outcome: trustedOutcome.outcome } : {}),
           errorCode: info.code,
           errorMessage: message,
         });
@@ -400,8 +452,29 @@ export async function executeScheduledPlan(
             code: info.code,
             message,
             stepId,
-            txHash: info.outcome?.txHash ?? prepared.txHash,
-            ...(info.outcome !== undefined ? { outcome: info.outcome } : {}),
+            txHash: prepared.txHash,
+            ...(trustedOutcome !== undefined ? { outcome: trustedOutcome } : {}),
+          },
+        );
+      }
+
+      if (submitOutcome.txHash !== prepared.txHash) {
+        const message = sanitizeErrorMessage(
+          `submit() for step "${stepId}" reported transaction hash ${reportedHashContext(submitOutcome.txHash)} instead of the prepared ${reportedHashContext(prepared.txHash)}; halting without observing or executing later steps.`,
+        );
+        markFailed(stepId, {
+          txHash: prepared.txHash,
+          errorCode: "SUBMIT_HASH_MISMATCH",
+          errorMessage: message,
+        });
+        return haltResult(
+          { ...resultBase, stepResults: [...stepResults] },
+          {
+            phase: "submit",
+            code: "SUBMIT_HASH_MISMATCH",
+            message,
+            stepId,
+            txHash: prepared.txHash,
           },
         );
       }
@@ -439,13 +512,17 @@ export async function executeScheduledPlan(
           observation = await input.transactionPort.observe(submitOutcome.txHash);
         } catch (error) {
           const info = describeError(error);
+          const trustedOutcome =
+            info.outcome !== undefined && info.outcome.txHash === submitOutcome.txHash
+              ? info.outcome
+              : undefined;
           const message = sanitizeErrorMessage(
             `observe() failed after non-terminal submit for step "${stepId}"; halting the run. ${info.message}`,
           );
           markFailed(stepId, {
             txHash: submitOutcome.txHash,
             submitOutcome: submitOutcome.outcome,
-            ...(info.outcome !== undefined ? { outcome: info.outcome.outcome } : {}),
+            ...(trustedOutcome !== undefined ? { outcome: trustedOutcome.outcome } : {}),
             errorCode: info.code,
             errorMessage: message,
           });
@@ -457,7 +534,29 @@ export async function executeScheduledPlan(
               message,
               stepId,
               txHash: submitOutcome.txHash,
-              ...(info.outcome !== undefined ? { outcome: info.outcome } : {}),
+              ...(trustedOutcome !== undefined ? { outcome: trustedOutcome } : {}),
+            },
+          );
+        }
+
+        if (observation.txHash !== submitOutcome.txHash) {
+          const message = sanitizeErrorMessage(
+            `observe() for step "${stepId}" reported transaction hash ${reportedHashContext(observation.txHash)} instead of the submitted ${reportedHashContext(submitOutcome.txHash)}; halting without executing later steps.`,
+          );
+          markFailed(stepId, {
+            txHash: submitOutcome.txHash,
+            submitOutcome: submitOutcome.outcome,
+            errorCode: "OBSERVATION_HASH_MISMATCH",
+            errorMessage: message,
+          });
+          return haltResult(
+            { ...resultBase, stepResults: [...stepResults] },
+            {
+              phase: "observe",
+              code: "OBSERVATION_HASH_MISMATCH",
+              message,
+              stepId,
+              txHash: submitOutcome.txHash,
             },
           );
         }
