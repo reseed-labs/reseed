@@ -39,6 +39,7 @@ export {
 export type { BuiltUnsignedStepOutput, UnsignedBuildErrorCode } from "./seed-helpers.js";
 export {
   ExecutionRequestMappingError,
+  derivePaymentIdentitiesByStepId,
   mapExecutionStepToRequests,
   mapExecutionStepsToRequests,
   type ExecutionRequest,
@@ -70,6 +71,13 @@ export {
   type ExecutorEvidenceStoreErrorCode,
   type FilesystemExecutorEvidenceStoreDeps,
 } from "./executor-evidence-store.js";
+export {
+  createExecutorComposition,
+  ExecutorCompositionError,
+  type ExecutorComposition,
+  type ExecutorCompositionErrorCode,
+  type ExecutorCompositionInput,
+} from "./executor-composition.js";
 export {
   evaluateLedgerAuthorization,
   type EvaluateLedgerAuthorizationInput,

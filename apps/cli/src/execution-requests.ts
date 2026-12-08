@@ -777,6 +777,41 @@ function deriveExpectedPaymentIdentities(
 }
 
 /**
+ * Derives the canonical three-part payment identities for the complete
+ * manifest payment set, keyed by planner step id. This is the same
+ * derivation the mapper binds against internally
+ * ({@link deriveExpectedPaymentIdentities}): every payment step in
+ * declaration order, resolved source/destination public keys, canonical
+ * asset, and stroop-normalized amounts — never per-payment in isolation.
+ * Composition roots use this to supply the scheduler (and the adapter,
+ * which re-validates the supplied set against this derivation) without
+ * duplicating the algorithm. Manifests with no payment steps yield an
+ * empty map. Throws {@link ExecutionRequestMappingError} on unresolved
+ * addresses/assets or invalid amounts.
+ */
+export function derivePaymentIdentitiesByStepId(
+  plan: ExecutionPlan,
+  addresses: ReadonlyMap<string, string>,
+): ReadonlyMap<string, PaymentIdentity> {
+  const paymentSteps = plan.steps
+    .filter((candidate): candidate is PaymentPlanStep => candidate.kind === "payment")
+    .sort((a, b) => a.declarationIndex - b.declarationIndex);
+  if (paymentSteps.length === 0) {
+    return new Map();
+  }
+  const context: ExecutionRequestMappingContext = {
+    network: plan.network,
+    plan,
+    addresses,
+  };
+  return deriveExpectedPaymentIdentities(
+    plan,
+    context,
+    paymentSteps[0] as PaymentPlanStep,
+  );
+}
+
+/**
  * Validates the caller-supplied identity set against the trusted expected set.
  * Returns the identity bound to the requested step.
  */
