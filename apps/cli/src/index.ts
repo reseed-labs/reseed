@@ -55,6 +55,15 @@ export {
   type ExecutorTransactionPortAdapter,
 } from "./executor-transaction-adapter.js";
 export {
+  executeScheduledPlan,
+  type ExecutorRunnerHalt,
+  type ExecutorRunnerInput,
+  type ExecutorRunnerPhase,
+  type ExecutorRunnerRecoveryObservation,
+  type ExecutorRunnerResult,
+  type ExecutorRunnerStepResult,
+} from "./executor-runner.js";
+export {
   createFilesystemExecutorEvidenceStore,
   ExecutorEvidenceStoreError,
   type ExecutorEvidenceStore,
