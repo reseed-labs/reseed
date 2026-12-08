@@ -43,6 +43,7 @@ import {
 } from "./executor-composition.js";
 import {
   createFilesystemExecutorEvidenceStore,
+  ExecutorEvidenceStoreError,
   type ExecutorEvidenceStore,
 } from "./executor-evidence-store.js";
 import { ExecutionRequestMappingError } from "./execution-requests.js";
@@ -711,6 +712,66 @@ export async function runCli(
       ? await buildPendingUnsignedTransactions(plan, report, rpcClient, addresses)
       : [];
 
+    // Evidence-store preflight (live only): construct and load BEFORE any
+    // Friendbot request or executor mutation, so a corrupt, locked, or
+    // inaccessible store fails closed without external side effects. The
+    // same instance is reused for composition below; load() holds the
+    // store lock only for the read itself. A missing file is valid
+    // first-run empty history (store-defined).
+    let preflightedEvidenceStore: ExecutorEvidenceStore | undefined;
+    if (!parsed.dryRun) {
+      const requiredEvidencePath = parsed.evidenceStorePath;
+      if (requiredEvidencePath === undefined) {
+        // Unreachable given the check above; fail closed regardless.
+        preflightedEvidenceStore = undefined;
+      } else {
+        try {
+          preflightedEvidenceStore = createEvidenceStore(requiredEvidencePath, plan.network);
+          await preflightedEvidenceStore.load();
+        } catch (error) {
+          const diagnostics: CliStructuredDiagnostic[] = [
+            {
+              severity: "error",
+              phase: "cli",
+              code:
+                error instanceof ExecutorEvidenceStoreError
+                  ? error.code
+                  : "EVIDENCE_STORE_UNAVAILABLE",
+              message: sanitizeCliText(
+                error instanceof Error ? error.message : "Evidence store could not be loaded.",
+                capturedRootSeed,
+              ),
+            },
+          ];
+          emitOutput(
+            io,
+            parsed.json,
+            {
+              ok: false,
+              command: "seed",
+              mode,
+              signed: false,
+              submitted: false,
+              exitCode: CLI_EXIT_CODES.RPC_OR_IO_ERROR,
+              network: report.network,
+              ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
+              summary: report.summary,
+              friendbotExecutions: [],
+              unsignedTransactions: [],
+              diagnostics,
+            },
+            [
+              `Seed aborted: evidence store could not be loaded (${report.network}).`,
+              ...diagnostics.map((d) => `  [${d.severity}:${d.code}] ${d.message}`),
+            ],
+            true,
+            capturedRootSeed,
+          );
+          return CLI_EXIT_CODES.RPC_OR_IO_ERROR;
+        }
+      }
+    }
+
     let friendbotFailure = false;
     let remainingReport = report;
 
@@ -838,6 +899,7 @@ export async function runCli(
       const hasPaymentSteps = plan.steps.some((s) => s.kind === "payment");
       const emitLive = (
         exitCode: CliExitCode,
+        signed: boolean,
         submitted: boolean,
         extra: Record<string, unknown>,
         humanLines: readonly string[],
@@ -849,7 +911,7 @@ export async function runCli(
             ok: exitCode === CLI_EXIT_CODES.SUCCESS,
             command: "seed",
             mode,
-            signed: submitted,
+            signed,
             submitted,
             exitCode,
             network: remainingReport.network,
@@ -875,6 +937,7 @@ export async function runCli(
         return emitLive(
           CLI_EXIT_CODES.RESET_DETECTED,
           false,
+          false,
           { resetDetection: refreshedReset },
           [
             `Seed aborted: network reset signal detected (${refreshedReset.status}).`,
@@ -883,7 +946,7 @@ export async function runCli(
         );
       }
       if (hasRpcOrSeedError(remainingReport)) {
-        return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, {}, [
+        return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, false, {}, [
           `Seed aborted due to incomplete RPC or seed state (${remainingReport.network}).`,
           ...diagLines(),
         ]);
@@ -899,7 +962,7 @@ export async function runCli(
             message: `Friendbot funding for step "${execution.stepId}" is ${execution.status}; refusing to compose execution.`,
           });
         }
-        return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, {}, [
+        return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, false, {}, [
           "Seed aborted: Friendbot funding was not verified on-ledger for every funded account.",
           ...diagLines(),
         ]);
@@ -918,7 +981,7 @@ export async function runCli(
           code: "BLOCKING_UNRESOLVED_RESOURCES",
           message: `${String(gateFBlockingSteps.length)} resource(s) are unknown or unactionable (missing/drifted with action=none) and cannot be resolved safely.`,
         });
-        return emitLive(CLI_EXIT_CODES.RECONCILIATION_MISMATCH, false, {}, [
+        return emitLive(CLI_EXIT_CODES.RECONCILIATION_MISMATCH, false, false, {}, [
           "Seed aborted: blocking unresolved resources remain after funding.",
           ...diagLines(),
         ]);
@@ -931,21 +994,20 @@ export async function runCli(
           message:
             "RPC client does not expose the executor capabilities (network, account entry/summary, send, get-transaction-status); refusing to compose execution.",
         });
-        return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, {}, [
+        return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, false, {}, [
           "Seed aborted: RPC client lacks executor capabilities.",
           ...diagLines(),
         ]);
       }
-      const requiredEvidencePath = parsed.evidenceStorePath;
-      if (requiredEvidencePath === undefined) {
-        // Unreachable given the pre-funding check; kept fail-closed.
+      if (preflightedEvidenceStore === undefined) {
+        // Unreachable given the pre-funding preflight; fail closed regardless.
         liveDiagnostics.push({
           severity: "error",
           phase: "cli",
-          code: "EVIDENCE_STORE_PATH_REQUIRED",
-          message: "Live seed execution requires --evidence-store <path>.",
+          code: "EVIDENCE_STORE_UNAVAILABLE",
+          message: "Evidence store was not preflighted; refusing to compose execution.",
         });
-        return emitLive(CLI_EXIT_CODES.USAGE_ERROR, false, {}, [...diagLines()]);
+        return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, false, {}, [...diagLines()]);
       }
 
       let composition: ExecutorComposition;
@@ -955,7 +1017,7 @@ export async function runCli(
           reconciliation: { network: remainingReport.network, steps: remainingReport.steps },
           addresses,
           rpcClient,
-          evidenceStore: createEvidenceStore(requiredEvidencePath, plan.network),
+          evidenceStore: preflightedEvidenceStore,
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           policy: {
             allowPayments: parsed.allowPayments,
@@ -986,7 +1048,7 @@ export async function runCli(
             capturedRootSeed,
           ),
         });
-        return emitLive(exitCode, false, {}, [
+        return emitLive(exitCode, false, false, {}, [
           "Seed aborted: executor composition failed.",
           ...diagLines(),
         ]);
@@ -1034,18 +1096,34 @@ export async function runCli(
         postReport.summary.missing === 0 &&
         postReport.summary.drifted === 0 &&
         postReport.summary.unknown === 0;
-      const submittedAny =
+      // Factual signed/submitted derivation: a step counts as signed when
+      // preparation produced a transaction for it (txHash present, a submit
+      // outcome recorded, success reached, or the run halted at/after the
+      // submit phase which is only reached post-prepare). Submission counts
+      // only on trustworthy send evidence: a returned submit outcome, or a
+      // phase-"submit" halt carrying the adapter's factual post-send outcome.
+      // A bare halt phase name is never proof the send RPC was invoked
+      // (authorization/evidence failures halt there before sending).
+      const signedAny =
         runResult.stepResults.some(
-          (r) => r.submitOutcome !== undefined || r.execution === "succeeded",
+          (r) =>
+            r.txHash !== undefined ||
+            r.submitOutcome !== undefined ||
+            r.execution === "succeeded",
         ) ||
         runResult.halt?.phase === "submit" ||
         runResult.halt?.phase === "observe";
+      const submittedAny =
+        runResult.stepResults.some((r) => r.submitOutcome !== undefined) ||
+        (runResult.halt?.phase === "submit" && runResult.halt.outcome !== undefined);
 
       let exitCode: CliExitCode;
       if (evidenceReloadError !== undefined || postReport === undefined) {
         exitCode = CLI_EXIT_CODES.RPC_OR_IO_ERROR;
       } else if (isResetBlockingStatus(postReport.resetDetection)) {
         exitCode = CLI_EXIT_CODES.RESET_DETECTED;
+      } else if (hasRpcOrSeedError(postReport)) {
+        exitCode = CLI_EXIT_CODES.RPC_OR_IO_ERROR;
       } else if (runResult.status === "aborted") {
         exitCode = CLI_EXIT_CODES.RECONCILIATION_MISMATCH;
       } else if (runResult.halted) {
@@ -1122,6 +1200,7 @@ export async function runCli(
       const reportForPayload = postReport ?? remainingReport;
       return emitLive(
         exitCode,
+        signedAny,
         submittedAny,
         {
           summary: reportForPayload.summary,
@@ -1158,7 +1237,7 @@ export async function runCli(
           ...(checkpointWrittenTo !== undefined ? { checkpointWrittenTo } : {}),
         },
         [
-          `Seed (live, signed=${String(submittedAny)}, submitted=${String(submittedAny)}, network=${reportForPayload.network}): execution=${runResult.status}, present=${String(reportForPayload.summary.present)}, missing=${String(reportForPayload.summary.missing)}, drifted=${String(reportForPayload.summary.drifted)}, unknown=${String(reportForPayload.summary.unknown)}.`,
+          `Seed (live, signed=${String(signedAny)}, submitted=${String(submittedAny)}, network=${reportForPayload.network}): execution=${runResult.status}, present=${String(reportForPayload.summary.present)}, missing=${String(reportForPayload.summary.missing)}, drifted=${String(reportForPayload.summary.drifted)}, unknown=${String(reportForPayload.summary.unknown)}.`,
           ...(exitCode === CLI_EXIT_CODES.SUCCESS && hasPaymentSteps
             ? [
                 "Execution succeeded: non-payment resources verified present and payment evidence discharged. Payment steps remain unknown in canonical reconciliation (balance-unverifiable) — this is not ledger convergence, and no checkpoint was written for this payment manifest.",

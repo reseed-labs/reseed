@@ -14,9 +14,12 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CLI_EXIT_CODES,
+  createFilesystemExecutorEvidenceStore,
+  ExecutorEvidenceStoreError,
   runCli,
   writeCheckpointJsonFile,
   type CliRpcClient,
+  type ExecutorEvidenceStore,
 } from "../src/index.js";
 
 const execFileAsync = promisify(execFile);
@@ -1101,6 +1104,7 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     expect(exit).toBe(CLI_EXIT_CODES.SUCCESS);
     expect(sendSpy).toHaveBeenCalledTimes(1);
     const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+      signed: boolean;
       submitted: boolean;
       checkpointWrittenTo?: string;
       verification: {
@@ -1110,6 +1114,7 @@ describe("@reseed/cli commands, exit codes, and security", () => {
       steps: { id: string; status: string }[];
       diagnostics: { code: string }[];
     };
+    expect(out.signed).toBe(true);
     expect(out.submitted).toBe(true);
     expect(out.verification.ledgerConverged).toBe(false);
     expect(out.verification.paymentEvidenceDischarge.discharged).toBe(true);
@@ -1322,5 +1327,258 @@ describe("@reseed/cli commands, exit codes, and security", () => {
       await runCli(["seed", manifestPath, "--json"], capMissing.io, { createRpcClient: fakeRpc }),
     ).toBe(CLI_EXIT_CODES.USAGE_ERROR);
     expect(capMissing.stdoutLines.join("\n")).toContain("EVIDENCE_STORE_PATH_REQUIRED");
+  });
+
+  it("live seed preflights the evidence store before Friendbot funding (corrupt and locked stores fail closed)", async () => {
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "fb-preflight.json");
+    const deployerPk = getTestnetPk("deployer");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+        accounts: [{ alias: "deployer", source: "derived", funding: { method: "friendbot" } }],
+      }),
+    );
+    const fundedResult: FriendbotFundingResult = {
+      status: "funded",
+      network: "testnet",
+      accountId: deployerPk,
+      endpointUrl: "https://friendbot.stellar.org/",
+      attempts: 1,
+      accountVerifiedOnLedger: false,
+    };
+
+    // Corrupt store: preflight load fails before any Friendbot request.
+    const corruptPath = join(dir, "corrupt-evidence.json");
+    await writeFile(corruptPath, "{corrupt", "utf8");
+    const fundSpyCorrupt = vi.fn(() => Promise.resolve(fundedResult));
+    const sendSpyCorrupt = vi.fn(() => Promise.reject(new Error("must not submit")));
+    const capCorrupt = captureIo();
+    expect(
+      await runCli(
+        ["seed", manifestPath, "--evidence-store", corruptPath, "--json"],
+        capCorrupt.io,
+        {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: () => Promise.resolve(null),
+              sendSignedTransaction: sendSpyCorrupt,
+            }),
+          createFriendbotClient: () => ({ fundAccount: fundSpyCorrupt }),
+        },
+      ),
+    ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+    expect(capCorrupt.stdoutLines.join("\n")).toContain("STORE_CORRUPT");
+    expect(fundSpyCorrupt).not.toHaveBeenCalled();
+    expect(sendSpyCorrupt).not.toHaveBeenCalled();
+
+    // Locked store (pre-existing lock file): also fails before funding.
+    const lockedPath = join(dir, "locked-evidence.json");
+    await writeFile(`${lockedPath}.lock`, "", "utf8");
+    const fundSpyLocked = vi.fn(() => Promise.resolve(fundedResult));
+    const capLocked = captureIo();
+    expect(
+      await runCli(
+        ["seed", manifestPath, "--evidence-store", lockedPath, "--json"],
+        capLocked.io,
+        {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: () => Promise.resolve(null),
+              sendSignedTransaction: sendSpyCorrupt,
+            }),
+          createFriendbotClient: () => ({ fundAccount: fundSpyLocked }),
+        },
+      ),
+    ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+    expect(capLocked.stdoutLines.join("\n")).toContain("LOCK_CONTENDED");
+    expect(fundSpyLocked).not.toHaveBeenCalled();
+    expect(sendSpyCorrupt).not.toHaveBeenCalled();
+  });
+
+  it("live seed exits 4 when post-run reconciliation fails RPC observation despite discharged payment evidence", async () => {
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "pay-postrun.json");
+    const evidencePath = join(dir, "evidence.json");
+    const cpPath = join(dir, "checkpoint.json");
+    const sentinel = '{"sentinel":"keep-me"}\n';
+    await writeFile(cpPath, sentinel, "utf8");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+        accounts: [
+          { alias: "a", source: "derived" },
+          { alias: "b", source: "derived" },
+        ],
+        payments: [{ from: "a", to: "b", asset: "native", amount: "5" }],
+      }),
+    );
+    const healthy = {
+      status: "healthy" as const,
+      latestLedger: 1200,
+      oldestLedger: 100,
+      ledgerRetentionWindow: 1000,
+    };
+    let healthCalls = 0;
+    let failPostRunHealth = false;
+    const makeRpc = () =>
+      createFakeRpc({
+        getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+        getHealth: () => {
+          healthCalls += 1;
+          return !failPostRunHealth || healthCalls === 1
+            ? Promise.resolve(healthy)
+            : Promise.reject(new Error("health unavailable"));
+        },
+        sendSignedTransaction: () => Promise.reject(new Error("transport after send")),
+      });
+    const deps = {
+      env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+      createRpcClient: makeRpc,
+    };
+
+    // Run 1 establishes discharged payment evidence.
+    healthCalls = 0;
+    failPostRunHealth = false;
+    const capFirst = captureIo();
+    expect(
+      await runCli(
+        ["seed", manifestPath, "--evidence-store", evidencePath, "--allow-payments", "--json"],
+        capFirst.io,
+        deps,
+      ),
+    ).toBe(CLI_EXIT_CODES.SUCCESS);
+
+    // Run 2: evidence already discharged; the fresh post-run reconciliation
+    // fails RPC observation (second getHealth call) -> exit 4, no success.
+    healthCalls = 0;
+    failPostRunHealth = true;
+    const capSecond = captureIo();
+    expect(
+      await runCli(
+        [
+          "seed",
+          manifestPath,
+          "--evidence-store",
+          evidencePath,
+          "--allow-payments",
+          "--write-checkpoint",
+          cpPath,
+          "--json",
+        ],
+        capSecond.io,
+        deps,
+      ),
+    ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+    const out = JSON.parse(capSecond.stdoutLines.join("\n")) as {
+      checkpointWrittenTo?: string;
+      diagnostics: { code: string }[];
+    };
+    expect(out.diagnostics.some((d) => d.code === "RPC_OBSERVATION_FAILED")).toBe(true);
+    expect(out.checkpointWrittenTo).toBeUndefined();
+    expect(out.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(true);
+    expect(await readFile(cpPath, "utf8")).toBe(sentinel);
+  });
+
+  it("reports signed without submitted when persistence fails before send, and neither when prepare fails", async () => {
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "pay-presend.json");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+        accounts: [
+          { alias: "a", source: "derived" },
+          { alias: "b", source: "derived" },
+        ],
+        payments: [{ from: "a", to: "b", asset: "native", amount: "5" }],
+      }),
+    );
+    const sendSpy = vi.fn(() => Promise.reject(new Error("must not be called")));
+    const capPreSend = captureIo();
+    expect(
+      await runCli(
+        [
+          "seed",
+          manifestPath,
+          "--evidence-store",
+          join(dir, "evidence.json"),
+          "--allow-payments",
+          "--json",
+        ],
+        capPreSend.io,
+        {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy,
+            }),
+          createEvidenceStore: (path, network) => {
+            const real = createFilesystemExecutorEvidenceStore({ path, network });
+            const failing: ExecutorEvidenceStore = {
+              load: () => real.load(),
+              persist: (attempt) => real.persist(attempt),
+              withHistory: () =>
+                Promise.reject(
+                  new ExecutorEvidenceStoreError("STORE_WRITE_FAILED", "write failed"),
+                ),
+            };
+            return failing;
+          },
+        },
+      ),
+    ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+    expect(sendSpy).not.toHaveBeenCalled();
+    const preSendOut = JSON.parse(capPreSend.stdoutLines.join("\n")) as {
+      signed: boolean;
+      submitted: boolean;
+    };
+    expect(preSendOut.signed).toBe(true);
+    expect(preSendOut.submitted).toBe(false);
+
+    // Prepare failure (unsupported SAC) -> neither signed nor submitted.
+    const sacManifestPath = join(dir, "sac-only.json");
+    const pkA = getTestnetPk("ext-a");
+    await writeFile(
+      sacManifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        accounts: [{ alias: "ext-a", source: "external", publicKey: pkA }],
+        sacs: [{ asset: "native", source: "ext-a" }],
+      }),
+    );
+    const capSac = captureIo();
+    expect(
+      await runCli(
+        ["seed", sacManifestPath, "--evidence-store", join(dir, "evidence2.json"), "--json"],
+        capSac.io,
+        {
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy,
+            }),
+        },
+      ),
+    ).toBe(CLI_EXIT_CODES.UNSUPPORTED_EXECUTION);
+    const sacOut = JSON.parse(capSac.stdoutLines.join("\n")) as {
+      signed: boolean;
+      submitted: boolean;
+    };
+    expect(sacOut.signed).toBe(false);
+    expect(sacOut.submitted).toBe(false);
+    expect(sendSpy).not.toHaveBeenCalled();
   });
 });
