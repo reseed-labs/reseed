@@ -164,6 +164,37 @@ function defaultCreateEvidenceStore(
  * structural contract without unchecked casts. Live execution fails
  * closed (exit 4) when any required capability is absent.
  */
+const VALUE_TAKING_FLAGS: ReadonlySet<string> = new Set([
+  "--manifest",
+  "-m",
+  "--rpc-url",
+  "--friendbot-url",
+  "--checkpoint",
+  "--write-checkpoint",
+  "--evidence-store",
+]);
+
+/**
+ * Best-effort extraction of the attempted command (first positional)
+ * before strict parsing, used only to decide whether a parser-level
+ * failure should carry the `seed` deprecation warning. Flag values are
+ * skipped so a value that looks like a command name is never mistaken
+ * for the command. Never influences parsing or execution decisions.
+ */
+function attemptedCommandName(argv: readonly string[]): string | undefined {
+  for (let index = 0; index < argv.length; index++) {
+    const token = argv[index];
+    if (token === undefined) return undefined;
+    if (token === "--") return argv[index + 1];
+    if (token.startsWith("-")) {
+      if (VALUE_TAKING_FLAGS.has(token)) index += 1;
+      continue;
+    }
+    return token;
+  }
+  return undefined;
+}
+
 function hasExecutorRpcCapability(
   client: CliRpcClient,
 ): client is CliRpcClient & ExecutorRpcClient {
@@ -302,6 +333,7 @@ export async function runCli(
 
   let jsonRequested = argv.includes("--json");
   let activeCommand: CliCommandName | undefined;
+  const attemptedCommand = attemptedCommandName(argv);
   let capturedRootSeed: string | undefined;
 
   try {
@@ -1384,6 +1416,13 @@ export async function runCli(
     return exitCode;
   } catch (err) {
     const cliErr = mapCaughtErrorToCliError(err, capturedRootSeed);
+    // Parser-level failures never set activeCommand; fall back to the
+    // safely pre-scanned attempted command so `seed` parse rejections
+    // still carry the deprecation warning. Error code/message/exit
+    // code are preserved unchanged.
+    const isSeedAttempt =
+      activeCommand === "seed" ||
+      (activeCommand === undefined && attemptedCommand === "seed");
     const payload = {
       ok: false,
       ...(activeCommand !== undefined ? { command: activeCommand } : {}),
@@ -1393,7 +1432,7 @@ export async function runCli(
         message: cliErr.message,
       },
       diagnostics:
-        activeCommand === "seed"
+        isSeedAttempt
           ? [
               {
                 severity: "warning",
@@ -1410,7 +1449,7 @@ export async function runCli(
       payload,
       [
         `Error [${cliErr.errorCode}]: ${cliErr.message}`,
-        ...(activeCommand === "seed"
+        ...(isSeedAttempt
           ? ["  [warning:SEED_DEPRECATED] 'reseed seed' is deprecated; use 'reseed apply' instead."]
           : []),
       ],

@@ -37,9 +37,9 @@ Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print `0.1.0`.
 
 | Flag | Commands | Description |
 |---|---|---|
-| `-m, --manifest <path>` | All (`validate`, `plan`, `seed`, `verify`) | Manifest JSON path (alternative to single positional `<manifest.json>`; specifying conflicting paths fails with exit `2`). |
+| `-m, --manifest <path>` | All (`validate`, `plan`, `apply`, `seed`, `verify`) | Manifest JSON path (alternative to single positional `<manifest.json>`; specifying conflicting paths fails with exit `2`). |
 | `--json` | All | Emits deterministic machine-readable JSON output to `stdout` (including on errors). |
-| `--rpc-url <url>` | `plan` (with `--checkpoint`), `seed`, `verify` | Overrides the default Stellar RPC URL (`http://localhost:8000/rpc`, `https://soroban-testnet.stellar.org`, `https://rpc-futurenet.stellar.org`). Redacted in output. |
+| `--rpc-url <url>` | `plan` (with `--checkpoint`), `apply`, `seed`, `verify` | Overrides the default Stellar RPC URL (`http://localhost:8000/rpc`, `https://soroban-testnet.stellar.org`, `https://rpc-futurenet.stellar.org`). Redacted in output. |
 | `--friendbot-url <url>` | `apply`, `seed` | Overrides the Friendbot faucet URL (`http://localhost:8000/friendbot`, `https://friendbot.stellar.org/`, `https://friendbot-futurenet.stellar.org/`). Redacted in output. |
 | `--checkpoint <path>` | `plan`, `apply`, `seed`, `verify` | Path to a prior `LedgerCheckpoint` JSON file for reset detection. |
 | `--write-checkpoint <path>` | `apply`, `seed`, `verify` | Atomically saves the observed non-sensitive `LedgerCheckpoint` JSON after clean verification/seeding. |
@@ -138,7 +138,7 @@ node apps/cli/dist/bin.js apply manifest.json \
 | `2` | `USAGE_ERROR` | Invalid CLI syntax, unknown command/flag, incompatible flag combination, or missing manifest path. |
 | `3` | `VALIDATION_ERROR` | Invalid manifest JSON syntax, schema error, mainnet refusal, reference error, DAG cycle/prerequisite error, or unsigned builder `VALIDATION_ERROR`. |
 | `4` | `RPC_OR_IO_ERROR` | Manifest/checkpoint file I/O failure, invalid checkpoint JSON/schema, RPC or Friendbot failure, network mismatch, missing/invalid `env` root seed, or builder `RPC_ERROR`. |
-| `5` | `RECONCILIATION_MISMATCH` | `verify` (or `seed`) encountered `missing`, `drifted`, or `unknown` resources (including `PAYMENT_UNVERIFIABLE` and unactionable external accounts). |
+| `5` | `RECONCILIATION_MISMATCH` | `verify` (or `apply`/`seed`) encountered `missing`, `drifted`, or `unknown` resources (including `PAYMENT_UNVERIFIABLE` and unactionable external accounts). |
 | `6` | `RESET_DETECTED` | `conflicting_history_detected` or `suspected_reset` detected against `--checkpoint`. |
 | `7` | `UNSUPPORTED_EXECUTION` | A scheduled step requires an operation the executor does not support (SAC deployment, multi-request steps). |
 

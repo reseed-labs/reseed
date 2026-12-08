@@ -1849,4 +1849,68 @@ describe("@reseed/cli commands, exit codes, and security", () => {
       ).toBe(CLI_EXIT_CODES.USAGE_ERROR);
     }
   });
+
+  it("seed parser-level failures carry SEED_DEPRECATED (JSON and human); apply and unrelated commands do not", async () => {
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "parser-fail.json");
+    const pkA = getTestnetPk("ext-a");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        accounts: [{ alias: "ext-a", source: "external", publicKey: pkA }],
+      }),
+    );
+
+    const seedCases: ReadonlyArray<readonly string[]> = [
+      ["seed", manifestPath, "--accept-reset", "--json"],
+      ["seed", manifestPath, "--unknown-flag", "--json"],
+      ["seed", "--json"],
+    ];
+    for (const args of seedCases) {
+      const cap = captureIo();
+      expect(await runCli(args, cap.io, {})).toBe(CLI_EXIT_CODES.USAGE_ERROR);
+      const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+        diagnostics: { code: string }[];
+      };
+      expect(out.diagnostics.some((d) => d.code === "SEED_DEPRECATED")).toBe(true);
+    }
+    // Human output (non-JSON) also carries the warning.
+    const humanCap = captureIo();
+    expect(
+      await runCli(["seed", manifestPath, "--accept-reset"], humanCap.io, {}),
+    ).toBe(CLI_EXIT_CODES.USAGE_ERROR);
+    expect(humanCap.stderrLines.join("\n")).toContain("SEED_DEPRECATED");
+    expect(humanCap.stderrLines.join("\n")).toContain("'reseed seed' is deprecated");
+
+    // apply parser failures and unrelated invalid commands: no warning.
+    const absentCases: ReadonlyArray<readonly string[]> = [
+      ["apply", manifestPath, "--accept-reset", "--json"],
+      ["apply", manifestPath, "--unknown-flag", "--json"],
+      ["apply", "--json"],
+      ["bogus", manifestPath, "--json"],
+      ["--unknown-flag", manifestPath, "--json"],
+    ];
+    for (const args of absentCases) {
+      const cap = captureIo();
+      expect(await runCli(args, cap.io, {})).toBe(CLI_EXIT_CODES.USAGE_ERROR);
+      const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+        diagnostics: { code: string }[];
+      };
+      expect(out.diagnostics.some((d) => d.code === "SEED_DEPRECATED")).toBe(false);
+      expect(cap.stdoutLines.join("\n")).not.toContain("SEED_DEPRECATED");
+    }
+
+    // A flag value that looks like a command name is not mistaken for it.
+    const valueCap = captureIo();
+    expect(
+      await runCli(
+        ["--manifest", "seed", "--unknown-flag", "--json"],
+        valueCap.io,
+        {},
+      ),
+    ).toBe(CLI_EXIT_CODES.USAGE_ERROR);
+    expect(valueCap.stdoutLines.join("\n")).not.toContain("SEED_DEPRECATED");
+  });
 });
