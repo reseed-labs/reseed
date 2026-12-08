@@ -40,12 +40,12 @@ Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print `0.1.0`.
 | `-m, --manifest <path>` | All (`validate`, `plan`, `seed`, `verify`) | Manifest JSON path (alternative to single positional `<manifest.json>`; specifying conflicting paths fails with exit `2`). |
 | `--json` | All | Emits deterministic machine-readable JSON output to `stdout` (including on errors). |
 | `--rpc-url <url>` | `plan` (with `--checkpoint`), `seed`, `verify` | Overrides the default Stellar RPC URL (`http://localhost:8000/rpc`, `https://soroban-testnet.stellar.org`, `https://rpc-futurenet.stellar.org`). Redacted in output. |
-| `--friendbot-url <url>` | `seed` only | Overrides the Friendbot faucet URL (`http://localhost:8000/friendbot`, `https://friendbot.stellar.org/`, `https://friendbot-futurenet.stellar.org/`). Redacted in output. |
-| `--checkpoint <path>` | `plan`, `seed`, `verify` | Path to a prior `LedgerCheckpoint` JSON file for reset detection. |
-| `--write-checkpoint <path>` | `seed`, `verify` | Atomically saves the observed non-sensitive `LedgerCheckpoint` JSON after clean verification/seeding. |
-| `--dry-run` | `seed` only | Reconciles and builds unsigned Base64 `TransactionEnvelope` XDRs without calling Friendbot or writing files. |
-| `--allow-payments` | `seed` only | Explicitly authorizes payment execution (ADR-0007 D3.1). Without it, payment steps are blocked by scheduler policy and never prepared or submitted (exit `5`). |
-| `--evidence-store <path>` | `seed` only | Durable executor evidence-store file. **Required for live execution** (exit `2` if absent); no implicit default. The parent directory must already exist; a missing file is valid first-run empty history. Corrupt, inaccessible, or locked stores fail closed (exit `4`) before any mutation. |
+| `--friendbot-url <url>` | `apply`, `seed` | Overrides the Friendbot faucet URL (`http://localhost:8000/friendbot`, `https://friendbot.stellar.org/`, `https://friendbot-futurenet.stellar.org/`). Redacted in output. |
+| `--checkpoint <path>` | `plan`, `apply`, `seed`, `verify` | Path to a prior `LedgerCheckpoint` JSON file for reset detection. |
+| `--write-checkpoint <path>` | `apply`, `seed`, `verify` | Atomically saves the observed non-sensitive `LedgerCheckpoint` JSON after clean verification/seeding. |
+| `--dry-run` | `apply`, `seed` | Reconciles and builds unsigned Base64 `TransactionEnvelope` XDRs without calling Friendbot or writing files. |
+| `--allow-payments` | `apply`, `seed` | Explicitly authorizes payment execution (ADR-0007 D3.1). Without it, payment steps are blocked by scheduler policy and never prepared or submitted (exit `5`). |
+| `--evidence-store <path>` | `apply`, `seed` | Durable executor evidence-store file. **Required for live execution** (exit `2` if absent); no implicit default. The parent directory must already exist; a missing file is valid first-run empty history. Corrupt, inaccessible, or locked stores fail closed (exit `4`) before any mutation. |
 
 Incompatible flags (for example `--dry-run` on `validate`/`verify`, or `--rpc-url` without `--checkpoint` on `plan`) fail immediately with exit `2` (`USAGE_ERROR`).
 
@@ -89,11 +89,13 @@ node apps/cli/dist/bin.js verify manifest.json \
 - If `missing > 0`, `drifted > 0`, or `unknown > 0` (including manifests containing `payments[]`), `verify` exits non-zero (`5`, `RECONCILIATION_MISMATCH`).
 - `--write-checkpoint` skips writing (`CHECKPOINT_WRITE_SKIPPED`) whenever RPC observations failed, root seeds were unavailable, any step is `unknown`, or reset status is `conflicting_history_detected`, `suspected_reset`, or `inconclusive`.
 
-### 3.4 `reseed seed`
+### 3.4 `reseed apply` / `reseed seed` (deprecated alias)
+
+`reseed apply` is the canonical execution command. `reseed seed` is a deprecated alias delegating to the exact same pipeline, flags, safety guards, and exit codes; every `seed` invocation (JSON and human output, including early errors) carries a `SEED_DEPRECATED` warning diagnostic recommending `reseed apply`. `--accept-reset` is not implemented in this slice: the flag is unknown to both commands (exit `2`), and reset detection keeps its safe-abort default behavior.
 
 1. Validates, resolves references, builds the DAG plan, and reconciles against live Stellar RPC.
 2. Aborts safely with exit `6` (`RESET_DETECTED`) on `conflicting_history_detected` or `suspected_reset`, and exit `4` (`RPC_OR_IO_ERROR`) on RPC or root-seed failures.
-3. Calls `@reseed/stellar` transaction builders to generate unsigned, unsubmitted Base64 `TransactionEnvelope` XDRs (`signed: false`, `submitted: false`) for pending non-Friendbot actions (`createAccount`, `setOptions`, `changeTrust`, `deploySac`):
+3. In `--dry-run` mode, calls `@reseed/stellar` transaction builders to generate unsigned, unsubmitted Base64 `TransactionEnvelope` XDRs (`signed: false`, `submitted: false`) for pending non-Friendbot actions (`createAccount`, `setOptions`, `changeTrust`, `deploySac`):
    - Precursor-blocked builds (`SourceAccountNotFoundError` when an upstream `fund`/`create` step is still pending) are recorded cleanly as `status: "deferred"`.
    - Validation, RPC, or unexpected builder failures are recorded as `status: "failed"`, emit `UNSIGNED_TX_BUILD_FAILED`, and exit non-zero (`3` or `4`).
 4. **In `--dry-run` mode:** Never executes Friendbot HTTP calls and never writes checkpoint files. Exits `0` only if there are no reset conflicts, RPC/seed errors, builder failures, `unknown` resources, or unactionable non-asset `missing`/`drifted` resources (`action === "none"`).
@@ -107,10 +109,10 @@ node apps/cli/dist/bin.js verify manifest.json \
 
 ```bash
 # Dry-run unsigned preview
-node apps/cli/dist/bin.js seed manifest.json --dry-run --rpc-url http://127.0.0.1:18000/rpc --json
+node apps/cli/dist/bin.js apply manifest.json --dry-run --rpc-url http://127.0.0.1:18000/rpc --json
 
 # Live execution (evidence store required; payments need --allow-payments)
-node apps/cli/dist/bin.js seed manifest.json \
+node apps/cli/dist/bin.js apply manifest.json \
   --evidence-store ./evidence.json \
   --rpc-url http://127.0.0.1:18000/rpc \
   --friendbot-url http://127.0.0.1:18000/friendbot \
@@ -138,7 +140,7 @@ node apps/cli/dist/bin.js seed manifest.json \
 | `4` | `RPC_OR_IO_ERROR` | Manifest/checkpoint file I/O failure, invalid checkpoint JSON/schema, RPC or Friendbot failure, network mismatch, missing/invalid `env` root seed, or builder `RPC_ERROR`. |
 | `5` | `RECONCILIATION_MISMATCH` | `verify` (or `seed`) encountered `missing`, `drifted`, or `unknown` resources (including `PAYMENT_UNVERIFIABLE` and unactionable external accounts). |
 | `6` | `RESET_DETECTED` | `conflicting_history_detected` or `suspected_reset` detected against `--checkpoint`. |
-| `7` | `UNSUPPORTED_EXECUTION` | Live `seed` has pending operations requiring transaction signing and RPC submission (not yet implemented in Phase 1 `@reseed/stellar`). |
+| `7` | `UNSUPPORTED_EXECUTION` | A scheduled step requires an operation the executor does not support (SAC deployment, multi-request steps). |
 
 ---
 
@@ -159,4 +161,4 @@ node apps/cli/dist/bin.js seed manifest.json \
 - **Common exit codes when starting out:**
   - **Exit `4` with `MISSING_ROOT_SEED`:** Export your manifest's declared `seed.envVar` (for example `export RESEED_TEST_SEED="..."` with >= 16 UTF-8 bytes, never an `S...` key) before `verify` or `seed`.
   - **Exit `4` on `getHealth` / `getLatestLedger` / unreachable RPC:** Ensure Quickstart/RPC is running (`--rpc-url` uses HTTP only for loopback `quickstart`, HTTPS required for `testnet` / `futurenet`).
-  - **Exit `7` (`SIGNING_AND_SUBMISSION_UNSUPPORTED`):** Expected in live `seed` when pending non-Friendbot transactions (`createAccount`, `setOptions`, `changeTrust`, `deploySac`) exist; inspect `unsignedTransactions[].transactions[].transactionXdr` for the generated unsigned Base64 envelopes.
+  - **Exit `7` (`UNSUPPORTED_OPERATION` / `MULTI_REQUEST_STEP`):** Expected in live `apply`/`seed` when a scheduled step needs SAC deployment or maps to multiple transactions; supported steps before it may already have executed and been recorded in the evidence store. In `--dry-run`, inspect `unsignedTransactions[].transactions[].transactionXdr` for the generated unsigned Base64 envelopes.

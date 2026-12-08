@@ -356,9 +356,10 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     expect(beforeDeployer).not.toBeNull();
     expect(beforeUser).not.toBeNull();
 
+    // Canonical `apply` exercises the same pipeline as the deprecated `seed` alias.
     const repeatSeed = await runCliSubprocess(
       [
-        "seed",
+        "apply",
         "--evidence-store",
         evidenceStorePath,
         friendbotManifestPath,

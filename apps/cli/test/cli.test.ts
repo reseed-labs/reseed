@@ -18,6 +18,7 @@ import {
   ExecutorEvidenceStoreError,
   runCli,
   writeCheckpointJsonFile,
+  type CliExitCode,
   type CliRpcClient,
   type ExecutorEvidenceStore,
 } from "../src/index.js";
@@ -1580,5 +1581,272 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     expect(sacOut.signed).toBe(false);
     expect(sacOut.submitted).toBe(false);
     expect(sendSpy).not.toHaveBeenCalled();
+  });
+
+  it("apply and seed share the live pipeline; only seed emits SEED_DEPRECATED (JSON and human)", async () => {
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "present-apply-seed.json");
+    const pkA = getTestnetPk("ext-a");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        accounts: [{ alias: "ext-a", source: "external", publicKey: pkA }],
+      }),
+    );
+    const fakeRpc = () =>
+      createFakeRpc({ getAccountEntry: (id) => Promise.resolve(accountEntry(id)) });
+
+    for (const command of ["apply", "seed"] as const) {
+      const cap = captureIo();
+      const exit = await runCli(
+        [command, manifestPath, "--evidence-store", join(dir, "evidence.json"), "--json"],
+        cap.io,
+        { createRpcClient: fakeRpc },
+      );
+      expect(exit).toBe(CLI_EXIT_CODES.SUCCESS);
+      const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+        command: string;
+        diagnostics: { code: string }[];
+      };
+      expect(out.command).toBe(command);
+      const hasWarning = out.diagnostics.some((d) => d.code === "SEED_DEPRECATED");
+      if (command === "seed") {
+        expect(hasWarning).toBe(true);
+        expect(cap.stdoutLines.join("\n")).toContain("'reseed seed' is deprecated");
+      } else {
+        expect(hasWarning).toBe(false);
+        expect(cap.stdoutLines.join("\n")).not.toContain("SEED_DEPRECATED");
+      }
+    }
+  });
+
+  it("apply and seed dry-run behave identically except the deprecation warning, without opening the evidence store", async () => {
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "dry-apply-seed.json");
+    const pkA = getTestnetPk("ext-a");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        accounts: [{ alias: "ext-a", source: "external", publicKey: pkA }],
+      }),
+    );
+    for (const command of ["apply", "seed"] as const) {
+      const evidencePath = join(dir, `dry-evidence-${command}.json`);
+      const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+      const cap = captureIo();
+      const exit = await runCli(
+        [command, manifestPath, "--dry-run", "--evidence-store", evidencePath, "--json"],
+        cap.io,
+        {
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy,
+            }),
+        },
+      );
+      expect(exit).toBe(CLI_EXIT_CODES.SUCCESS);
+      expect(sendSpy).not.toHaveBeenCalled();
+      await expect(readFile(evidencePath, "utf8")).rejects.toThrow();
+      const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+        command: string;
+        mode: string;
+        diagnostics: { code: string }[];
+      };
+      expect(out.command).toBe(command);
+      expect(out.mode).toBe("dry-run");
+      expect(out.diagnostics.some((d) => d.code === "SEED_DEPRECATED")).toBe(command === "seed");
+    }
+  });
+
+  it("live apply/seed without --evidence-store exit 2 before any submission", async () => {
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "present-no-evidence.json");
+    const pkA = getTestnetPk("ext-a");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        accounts: [{ alias: "ext-a", source: "external", publicKey: pkA }],
+      }),
+    );
+    for (const command of ["apply", "seed"] as const) {
+      const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+      const cap = captureIo();
+      const exit = await runCli([command, manifestPath, "--json"], cap.io, {
+        createRpcClient: () =>
+          createFakeRpc({
+            getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+            sendSignedTransaction: sendSpy,
+          }),
+      });
+      expect(exit).toBe(CLI_EXIT_CODES.USAGE_ERROR);
+      expect(sendSpy).not.toHaveBeenCalled();
+      const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+        diagnostics: { code: string }[];
+      };
+      expect(out.diagnostics.some((d) => d.code === "EVIDENCE_STORE_PATH_REQUIRED")).toBe(true);
+      expect(out.diagnostics.some((d) => d.code === "SEED_DEPRECATED")).toBe(command === "seed");
+    }
+  });
+
+  it("seed deprecation warning appears on early manifest, schema, and reference errors (absent for apply)", async () => {
+    const dir = await makeTempDir();
+    const pkA = getTestnetPk("ext-a");
+    const schemaBadPath = join(dir, "schema-bad.json");
+    await writeFile(schemaBadPath, "{}", "utf8");
+    const refBadPath = join(dir, "ref-bad.json");
+    await writeFile(
+      refBadPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        accounts: [{ alias: "ext-a", source: "external", publicKey: pkA }],
+        trustlines: [{ account: "ext-a", asset: "nope" }],
+      }),
+    );
+    const cases: ReadonlyArray<{ readonly path: string; readonly expected: CliExitCode }> = [
+      { path: join(dir, "does-not-exist.json"), expected: CLI_EXIT_CODES.RPC_OR_IO_ERROR },
+      { path: schemaBadPath, expected: CLI_EXIT_CODES.VALIDATION_ERROR },
+      { path: refBadPath, expected: CLI_EXIT_CODES.VALIDATION_ERROR },
+    ];
+    for (const command of ["seed", "apply"] as const) {
+      for (const { path, expected } of cases) {
+        const cap = captureIo();
+        const exit = await runCli([command, path, "--json"], cap.io, {});
+        expect(exit).toBe(expected);
+        const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+          diagnostics: { code: string }[];
+        };
+        expect(out.diagnostics.some((d) => d.code === "SEED_DEPRECATED")).toBe(command === "seed");
+        if (command === "seed") {
+          expect(cap.stdoutLines.join("\n")).toContain("SEED_DEPRECATED");
+        } else {
+          expect(cap.stdoutLines.join("\n")).not.toContain("SEED_DEPRECATED");
+        }
+      }
+    }
+  });
+
+  it("apply and seed paired safety: reset abort and payment without opt-in behave identically except the warning", async () => {
+    const dir = await makeTempDir();
+    const fbManifestPath = join(dir, "fb-paired.json");
+    const resetCpPath = join(dir, "reset-cp.json");
+    await writeFile(
+      fbManifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+        accounts: [{ alias: "deployer", source: "derived", funding: { method: "friendbot" } }],
+      }),
+    );
+    await writeFile(
+      resetCpPath,
+      JSON.stringify({
+        network: "testnet",
+        networkPassphrase: TESTNET_PASSPHRASE,
+        ledgerSequence: 999999,
+        ledgerId: "old-hash",
+        closeTime: "1699000000",
+      }),
+    );
+    for (const command of ["apply", "seed"] as const) {
+      const fundSpy = vi.fn();
+      const cap = captureIo();
+      const exit = await runCli(
+        [command, fbManifestPath, "--checkpoint", resetCpPath, "--evidence-store", join(dir, "evidence.json"), "--json"],
+        cap.io,
+        {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () => createFakeRpc(),
+          createFriendbotClient: () => ({ fundAccount: fundSpy }),
+        },
+      );
+      expect(exit).toBe(CLI_EXIT_CODES.RESET_DETECTED);
+      expect(fundSpy).not.toHaveBeenCalled();
+      const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+        command: string;
+        diagnostics: { code: string }[];
+      };
+      expect(out.command).toBe(command);
+      expect(out.diagnostics.some((d) => d.code === "SEED_DEPRECATED")).toBe(command === "seed");
+      if (command === "apply") {
+        expect(cap.stdoutLines.join("\n")).not.toContain("SEED_DEPRECATED");
+      }
+    }
+
+    const payManifestPath = join(dir, "pay-paired.json");
+    await writeFile(
+      payManifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+        accounts: [
+          { alias: "a", source: "derived" },
+          { alias: "b", source: "derived" },
+        ],
+        payments: [{ from: "a", to: "b", asset: "native", amount: "5" }],
+      }),
+    );
+    for (const command of ["apply", "seed"] as const) {
+      const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+      const cap = captureIo();
+      const exit = await runCli(
+        [command, payManifestPath, "--evidence-store", join(dir, "evidence.json"), "--json"],
+        cap.io,
+        {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy,
+            }),
+        },
+      );
+      expect(exit).toBe(CLI_EXIT_CODES.RECONCILIATION_MISMATCH);
+      expect(sendSpy).not.toHaveBeenCalled();
+      const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+        command: string;
+        diagnostics: { code: string }[];
+      };
+      expect(out.command).toBe(command);
+      expect(out.diagnostics.some((d) => d.code === "EXECUTOR_PAYMENT_OPT_IN_REQUIRED")).toBe(true);
+      expect(out.diagnostics.some((d) => d.code === "SEED_DEPRECATED")).toBe(command === "seed");
+    }
+  });
+
+  it("help lists apply as canonical and seed as deprecated; --accept-reset remains rejected for both", async () => {
+    const helpCap = captureIo();
+    expect(await runCli(["--help"], helpCap.io)).toBe(CLI_EXIT_CODES.SUCCESS);
+    const help = helpCap.stdoutLines.join("\n");
+    expect(help).toContain("apply");
+    expect(help).toContain("seed");
+    expect(help).toContain("Deprecated alias");
+    expect(help).not.toContain("--accept-reset");
+
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "accept-reset.json");
+    const pkA = getTestnetPk("ext-a");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        accounts: [{ alias: "ext-a", source: "external", publicKey: pkA }],
+      }),
+    );
+    for (const command of ["apply", "seed"] as const) {
+      const cap = captureIo();
+      expect(
+        await runCli([command, manifestPath, "--accept-reset", "--json"], cap.io, {}),
+      ).toBe(CLI_EXIT_CODES.USAGE_ERROR);
+    }
   });
 });

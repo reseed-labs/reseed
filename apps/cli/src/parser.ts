@@ -4,7 +4,7 @@ import { CliOperationError } from "./io.js";
 
 export const CLI_VERSION = "0.1.0" as const;
 
-export const SUPPORTED_CLI_COMMANDS = ["validate", "plan", "seed", "verify"] as const;
+export const SUPPORTED_CLI_COMMANDS = ["validate", "plan", "apply", "seed", "verify"] as const;
 export type CliCommandName = (typeof SUPPORTED_CLI_COMMANDS)[number];
 
 export type ParsedCliAction =
@@ -33,19 +33,20 @@ Usage:
 Commands:
   validate    Validate manifest schema and cross-resource references (offline)
   plan        Build deterministic DAG execution plan (offline; optional --checkpoint RPC check)
-  seed        Reconcile ledger, run Friendbot funding, and build unsigned Phase 1 transactions
+  apply       Reconcile ledger, run Friendbot funding, and execute manifest mutations (canonical)
+  seed        Deprecated alias for apply (use 'reseed apply')
   verify      Reconcile desired manifest against Stellar RPC ledger state and reset baseline
 
 Options:
   -m, --manifest <path>          Path to manifest JSON file
       --json                     Emit machine-readable JSON output to stdout
       --rpc-url <url>            Override Stellar RPC endpoint URL
-      --friendbot-url <url>      Override Friendbot faucet endpoint URL (seed only)
+      --friendbot-url <url>      Override Friendbot faucet endpoint URL (apply/seed only)
       --checkpoint <path>        Prior LedgerCheckpoint JSON file for reset detection
-      --write-checkpoint <path>  Save observed LedgerCheckpoint JSON (seed/verify)
-      --dry-run                  Preview seed reconciliation & unsigned XDR without Friendbot calls
-      --allow-payments           Explicitly authorize payment execution (seed only; ADR-0007 D3.1)
-      --evidence-store <path>    Durable executor evidence store file (seed only; required for live execution)
+      --write-checkpoint <path>  Save observed LedgerCheckpoint JSON (apply/seed/verify)
+      --dry-run                  Preview execution reconciliation & unsigned XDR without Friendbot calls (apply/seed)
+      --allow-payments           Explicitly authorize payment execution (apply/seed only; ADR-0007 D3.1)
+      --evidence-store <path>    Durable executor evidence store file (apply/seed only; required for live execution)
   -h, --help                     Show this help message
   -v, --version                  Show CLI version
 
@@ -57,7 +58,7 @@ Exit Codes:
   4  File I/O, checkpoint parse, RPC/Friendbot failure, or missing env root seed
   5  Reconciliation mismatch (missing, drifted, or unverifiable unknown state)
   6  Network reset conflict or suspected reset detected
-  7  Pending on-chain actions require signing/RPC submission (unsupported in Phase 1 @reseed/stellar)
+  7  A scheduled step requires an unsupported execution operation (e.g. SAC deployment or multi-request steps)
 `;
 
 function isCliCommandName(value: string): value is CliCommandName {

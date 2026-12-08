@@ -318,6 +318,22 @@ export async function runCli(
     activeCommand = parsed.command;
     jsonRequested = parsed.json;
 
+    const seedDeprecationDiagnostics: CliStructuredDiagnostic[] =
+      parsed.command === "seed"
+        ? [
+            {
+              severity: "warning",
+              phase: "cli",
+              code: "SEED_DEPRECATED",
+              message: "'reseed seed' is deprecated; use 'reseed apply' instead.",
+            },
+          ]
+        : [];
+    const seedDeprecationHumanLine =
+      parsed.command === "seed"
+        ? "  [warning:SEED_DEPRECATED] 'reseed seed' is deprecated; use 'reseed apply' instead."
+        : undefined;
+
     const rawManifest = await readManifestJsonFile(parsed.manifestPath);
     const schemaRes = validateManifestSchema(rawManifest);
     if (!schemaRes.ok) {
@@ -325,13 +341,14 @@ export async function runCli(
         ok: false,
         command: parsed.command,
         exitCode: CLI_EXIT_CODES.VALIDATION_ERROR,
-        diagnostics: toStructuredDiagnostics(schemaRes.diagnostics),
+        diagnostics: [...seedDeprecationDiagnostics, ...toStructuredDiagnostics(schemaRes.diagnostics)],
       };
       emitOutput(
         io,
         parsed.json,
         payload,
         [
+          ...(seedDeprecationHumanLine !== undefined ? [seedDeprecationHumanLine] : []),
           `Validation failed (${String(schemaRes.diagnostics.length)} error(s)):`,
           ...formatManifestDiagnosticsHuman(schemaRes.diagnostics),
         ],
@@ -347,13 +364,14 @@ export async function runCli(
         command: parsed.command,
         exitCode: CLI_EXIT_CODES.VALIDATION_ERROR,
         network: schemaRes.manifest.network,
-        diagnostics: toStructuredDiagnostics(refRes.diagnostics),
+        diagnostics: [...seedDeprecationDiagnostics, ...toStructuredDiagnostics(refRes.diagnostics)],
       };
       emitOutput(
         io,
         parsed.json,
         payload,
         [
+          ...(seedDeprecationHumanLine !== undefined ? [seedDeprecationHumanLine] : []),
           `Reference resolution failed (${String(refRes.diagnostics.length)} error(s)):`,
           ...formatManifestDiagnosticsHuman(refRes.diagnostics),
         ],
@@ -399,13 +417,14 @@ export async function runCli(
         command: parsed.command,
         exitCode: CLI_EXIT_CODES.VALIDATION_ERROR,
         network: resolved.manifest.network,
-        diagnostics: toStructuredDiagnostics(planRes.diagnostics),
+        diagnostics: [...seedDeprecationDiagnostics, ...toStructuredDiagnostics(planRes.diagnostics)],
       };
       emitOutput(
         io,
         parsed.json,
         payload,
         [
+          ...(seedDeprecationHumanLine !== undefined ? [seedDeprecationHumanLine] : []),
           `Execution plan failed (${String(planRes.diagnostics.length)} error(s)):`,
           ...formatManifestDiagnosticsHuman(planRes.diagnostics),
         ],
@@ -600,7 +619,8 @@ export async function runCli(
       return exitCode;
     }
 
-    // Command: `seed`
+    // Command: `apply` (canonical) / `seed` (deprecated alias) — one shared pipeline.
+    const executionNoun = parsed.command === "apply" ? "Apply" : "Seed";
     const mode = parsed.dryRun ? "dry-run" : "live";
     const addresses = deriveKnownAddressMap(plan.manifest, rootSeed);
     const friendbotExecutions: FriendbotStepExecution[] = [];
@@ -609,12 +629,13 @@ export async function runCli(
     const blockingReset = report.resetDetection;
     if (blockingReset !== undefined && isResetBlockingStatus(blockingReset)) {
       const diagnostics = [
+        ...seedDeprecationDiagnostics,
         ...toStructuredDiagnostics(report.diagnostics),
         ...toStructuredDiagnostics(blockingReset.diagnostics),
       ];
       const payload = {
         ok: false,
-        command: "seed",
+        command: parsed.command,
         mode,
         signed: false,
         submitted: false,
@@ -630,7 +651,8 @@ export async function runCli(
         parsed.json,
         payload,
         [
-          `Seed aborted: network reset signal detected (${blockingReset.status}).`,
+          ...(seedDeprecationHumanLine !== undefined ? [seedDeprecationHumanLine] : []),
+          `${executionNoun} aborted: network reset signal detected (${blockingReset.status}).`,
           ...formatResetSectionHuman(blockingReset),
         ],
         true,
@@ -641,12 +663,13 @@ export async function runCli(
 
     if (hasRpcOrSeedError(report) || missingEnvVar !== undefined) {
       const diagnostics = [
+        ...seedDeprecationDiagnostics,
         ...toStructuredDiagnostics(report.diagnostics),
         ...missingEnvDiagnostic,
       ];
       const payload = {
         ok: false,
-        command: "seed",
+        command: parsed.command,
         mode,
         signed: false,
         submitted: false,
@@ -661,7 +684,7 @@ export async function runCli(
         parsed.json,
         payload,
         [
-          `Seed aborted due to incomplete RPC or seed state (${report.network}).`,
+          `${executionNoun} aborted due to incomplete RPC or seed state (${report.network}).`,
           ...diagnostics.map((d) => `  [${d.severity}:${d.code}] ${d.message}`),
         ],
         true,
@@ -675,6 +698,7 @@ export async function runCli(
     // no external mutation happens without durable evidence to record it.
     if (!parsed.dryRun && parsed.evidenceStorePath === undefined) {
       const diagnostics: CliStructuredDiagnostic[] = [
+        ...seedDeprecationDiagnostics,
         {
           severity: "error",
           phase: "cli",
@@ -687,7 +711,7 @@ export async function runCli(
         parsed.json,
         {
           ok: false,
-          command: "seed",
+          command: parsed.command,
           mode,
           signed: false,
           submitted: false,
@@ -698,7 +722,7 @@ export async function runCli(
           diagnostics,
         },
         [
-          `Seed aborted: live execution requires --evidence-store <path> (${report.network}).`,
+          `${executionNoun} aborted: live execution requires --evidence-store <path> (${report.network}).`,
           ...diagnostics.map((d) => `  [${d.severity}:${d.code}] ${d.message}`),
         ],
         true,
@@ -730,6 +754,7 @@ export async function runCli(
           await preflightedEvidenceStore.load();
         } catch (error) {
           const diagnostics: CliStructuredDiagnostic[] = [
+            ...seedDeprecationDiagnostics,
             {
               severity: "error",
               phase: "cli",
@@ -748,7 +773,7 @@ export async function runCli(
             parsed.json,
             {
               ok: false,
-              command: "seed",
+              command: parsed.command,
               mode,
               signed: false,
               submitted: false,
@@ -761,7 +786,7 @@ export async function runCli(
               diagnostics,
             },
             [
-              `Seed aborted: evidence store could not be loaded (${report.network}).`,
+              `${executionNoun} aborted: evidence store could not be loaded (${report.network}).`,
               ...diagnostics.map((d) => `  [${d.severity}:${d.code}] ${d.message}`),
             ],
             true,
@@ -890,6 +915,7 @@ export async function runCli(
     if (!parsed.dryRun) {
       // ---- Live execution pipeline (Gate F -> composition -> run -> verify) ----
       const liveDiagnostics: CliStructuredDiagnostic[] = [
+        ...seedDeprecationDiagnostics,
         ...toStructuredDiagnostics(remainingReport.diagnostics),
         ...missingEnvDiagnostic,
         ...(remainingReport.resetDetection !== undefined
@@ -909,7 +935,7 @@ export async function runCli(
           parsed.json,
           {
             ok: exitCode === CLI_EXIT_CODES.SUCCESS,
-            command: "seed",
+            command: parsed.command,
             mode,
             signed,
             submitted,
@@ -940,14 +966,14 @@ export async function runCli(
           false,
           { resetDetection: refreshedReset },
           [
-            `Seed aborted: network reset signal detected (${refreshedReset.status}).`,
+            `${executionNoun} aborted: network reset signal detected (${refreshedReset.status}).`,
             ...diagLines(),
           ],
         );
       }
       if (hasRpcOrSeedError(remainingReport)) {
         return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, false, {}, [
-          `Seed aborted due to incomplete RPC or seed state (${remainingReport.network}).`,
+          `${executionNoun} aborted due to incomplete RPC or seed state (${remainingReport.network}).`,
           ...diagLines(),
         ]);
       }
@@ -963,7 +989,7 @@ export async function runCli(
           });
         }
         return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, false, {}, [
-          "Seed aborted: Friendbot funding was not verified on-ledger for every funded account.",
+          `${executionNoun} aborted: Friendbot funding was not verified on-ledger for every funded account.`,
           ...diagLines(),
         ]);
       }
@@ -982,7 +1008,7 @@ export async function runCli(
           message: `${String(gateFBlockingSteps.length)} resource(s) are unknown or unactionable (missing/drifted with action=none) and cannot be resolved safely.`,
         });
         return emitLive(CLI_EXIT_CODES.RECONCILIATION_MISMATCH, false, false, {}, [
-          "Seed aborted: blocking unresolved resources remain after funding.",
+          `${executionNoun} aborted: blocking unresolved resources remain after funding.`,
           ...diagLines(),
         ]);
       }
@@ -995,7 +1021,7 @@ export async function runCli(
             "RPC client does not expose the executor capabilities (network, account entry/summary, send, get-transaction-status); refusing to compose execution.",
         });
         return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, false, {}, [
-          "Seed aborted: RPC client lacks executor capabilities.",
+          `${executionNoun} aborted: RPC client lacks executor capabilities.`,
           ...diagLines(),
         ]);
       }
@@ -1049,7 +1075,7 @@ export async function runCli(
           ),
         });
         return emitLive(exitCode, false, false, {}, [
-          "Seed aborted: executor composition failed.",
+          `${executionNoun} aborted: executor composition failed.`,
           ...diagLines(),
         ]);
       }
@@ -1237,7 +1263,7 @@ export async function runCli(
           ...(checkpointWrittenTo !== undefined ? { checkpointWrittenTo } : {}),
         },
         [
-          `Seed (live, signed=${String(signedAny)}, submitted=${String(submittedAny)}, network=${reportForPayload.network}): execution=${runResult.status}, present=${String(reportForPayload.summary.present)}, missing=${String(reportForPayload.summary.missing)}, drifted=${String(reportForPayload.summary.drifted)}, unknown=${String(reportForPayload.summary.unknown)}.`,
+          `${executionNoun} (live, signed=${String(signedAny)}, submitted=${String(submittedAny)}, network=${reportForPayload.network}): execution=${runResult.status}, present=${String(reportForPayload.summary.present)}, missing=${String(reportForPayload.summary.missing)}, drifted=${String(reportForPayload.summary.drifted)}, unknown=${String(reportForPayload.summary.unknown)}.`,
           ...(exitCode === CLI_EXIT_CODES.SUCCESS && hasPaymentSteps
             ? [
                 "Execution succeeded: non-payment resources verified present and payment evidence discharged. Payment steps remain unknown in canonical reconciliation (balance-unverifiable) — this is not ledger convergence, and no checkpoint was written for this payment manifest.",
@@ -1262,6 +1288,7 @@ export async function runCli(
     );
 
     const allDiagnostics: CliStructuredDiagnostic[] = [
+      ...seedDeprecationDiagnostics,
       ...toStructuredDiagnostics(remainingReport.diagnostics),
       ...missingEnvDiagnostic,
       ...(remainingReport.resetDetection !== undefined
@@ -1315,7 +1342,7 @@ export async function runCli(
 
     const payload = {
       ok: exitCode === CLI_EXIT_CODES.SUCCESS,
-      command: "seed",
+      command: parsed.command,
       mode,
       signed: false,
       submitted: false,
@@ -1335,7 +1362,7 @@ export async function runCli(
     };
 
     const humanLines = [
-      `Seed (${mode}, signed=false, submitted=false, network=${remainingReport.network}): present=${String(remainingReport.summary.present)}, missing=${String(remainingReport.summary.missing)}, drifted=${String(remainingReport.summary.drifted)}, unknown=${String(remainingReport.summary.unknown)}.`,
+      `${executionNoun} (${mode}, signed=false, submitted=false, network=${remainingReport.network}): present=${String(remainingReport.summary.present)}, missing=${String(remainingReport.summary.missing)}, drifted=${String(remainingReport.summary.drifted)}, unknown=${String(remainingReport.summary.unknown)}.`,
       ...friendbotExecutions.map(
         (f) =>
           `  - Friendbot ${f.stepId}: ${f.status}${f.error !== undefined ? ` (${f.error})` : ""}`,
@@ -1365,13 +1392,28 @@ export async function runCli(
         code: cliErr.errorCode,
         message: cliErr.message,
       },
-      diagnostics: [],
+      diagnostics:
+        activeCommand === "seed"
+          ? [
+              {
+                severity: "warning",
+                phase: "cli",
+                code: "SEED_DEPRECATED",
+                message: "'reseed seed' is deprecated; use 'reseed apply' instead.",
+              },
+            ]
+          : [],
     };
     emitOutput(
       io,
       jsonRequested,
       payload,
-      [`Error [${cliErr.errorCode}]: ${cliErr.message}`],
+      [
+        `Error [${cliErr.errorCode}]: ${cliErr.message}`,
+        ...(activeCommand === "seed"
+          ? ["  [warning:SEED_DEPRECATED] 'reseed seed' is deprecated; use 'reseed apply' instead."]
+          : []),
+      ],
       true,
       capturedRootSeed,
     );

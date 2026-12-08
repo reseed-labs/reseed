@@ -78,10 +78,10 @@ npm run test:e2e
 
 ## Current Limitations & Explicit Non-Goals
 
-Current execution covers Friendbot funding, RPC ledger verification, idempotent re-seeding, reset detection/recovery, secret redaction, unsigned `TransactionEnvelope` generation (`createAccount`, `setOptions`, `changeTrust`, `deploySac`), and library-level in-memory signing with bounded RPC submission.
+Current execution covers Friendbot funding, RPC ledger verification, idempotent re-seeding, reset detection/recovery, secret redaction, unsigned `TransactionEnvelope` generation for dry-runs (`createAccount`, `setOptions`, `changeTrust`, `deploySac`), and live execution through the executor composition (in-memory signing, durable intent-first evidence, exactly-once submission) via canonical `reseed apply` (`reseed seed` remains as a deprecated alias).
 
 Explicit current limitations and non-goals:
 
-- **Live `seed` execution is wired through the executor composition:** `reseed seed` (live mode, `--evidence-store <path>` required) funds via Friendbot when needed, then executes scheduled steps through the composition/runner/adapter stack and re-verifies against live RPC. Unsupported operations (SAC deployment, multi-request steps) halt safely with exit `7`. The CLI `apply`, `heal`, and `export` commands are not implemented, and checkpoint promotion for payment manifests is not yet implemented (payments remain canonically `unknown`).
+- **Live `apply` execution is wired through the executor composition:** `reseed apply` (canonical; `reseed seed` is a deprecated alias emitting `SEED_DEPRECATED`; live mode requires `--evidence-store <path>`) funds via Friendbot when needed, then executes scheduled steps through the composition/runner/adapter stack and re-verifies against live RPC. Unsupported operations (SAC deployment, multi-request steps) halt safely with exit `7`. The CLI `heal` and `export` commands are not implemented, `--accept-reset` is not yet implemented (reset detection keeps its safe-abort default), and checkpoint promotion for payment manifests is not yet implemented (payments remain canonically `unknown`).
 - **No automatic payment verification:** Payments are classified conservatively as `unknown` during ledger-as-truth reconciliation because current ledger balances cannot prove individual payment transfers occurred.
 - **Non-goals:** Custom `.wasm` smart contract deployment or invocation, chain indexers, dashboards, contract upgrade history, Horizon support, and mainnet support.

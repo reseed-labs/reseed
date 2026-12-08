@@ -1,6 +1,6 @@
 # `@reseed/cli`
 
-Command-line interface (`reseed`) for validating manifests, planning deterministic seeding DAGs, reconciling ledger state via Stellar RPC, detecting network resets, and running safe Phase 1 operations without directly importing `@stellar/stellar-sdk`.
+Command-line interface (`reseed`) for validating manifests, planning deterministic seeding DAGs, reconciling ledger state via Stellar RPC, detecting network resets, and running safe execution operations without directly importing `@stellar/stellar-sdk`.
 
 ## Supported Commands
 
@@ -36,15 +36,15 @@ Reconciles desired manifest resources against live Stellar RPC ledger state (`ge
 reseed verify manifest.json --rpc-url http://localhost:8000/rpc --checkpoint baseline.json --write-checkpoint baseline.json --json
 ```
 
-### `reseed seed <manifest.json>`
+### `reseed apply <manifest.json>` (canonical; `reseed seed` is a deprecated alias with identical behavior plus a `SEED_DEPRECATED` warning)
 
 1. Validates, resolves, plans, and reconciles ledger state (aborting cleanly on reset signals or RPC/seed failures).
 2. With `--dry-run`, builds unsigned, unsubmitted Base64 `TransactionEnvelope` XDRs (`signed: false`, `submitted: false`) via `@reseed/stellar` for pending non-Friendbot operations, distinguishing legitimate precursor-pending deferrals from explicit builder failures (`UNSIGNED_TX_BUILD_FAILED`). Dry-run never opens the evidence store. Exits `0` only when no blocking unresolved/unknown states, reset signals, RPC/seed errors, or builder failures exist.
 3. Without `--dry-run` (live mode; requires `--evidence-store <path>`), funds missing Friendbot accounts (`FriendbotClient` with Quickstart 502/503 warmup retry) and verifies both the Friendbot response and returned on-ledger `AccountEntry.accountId` match the requested public key via RPC `getAccountEntry`. Every funding must reach `funded_and_verified` or execution halts before composing. After re-reconciling, scheduled steps execute sequentially through the executor composition (in-memory signing, durable intent-first evidence, exactly-once submit, one observation when needed, halt on first non-success), then fresh post-run reconciliation verifies non-payment resources. Payment steps require `--allow-payments` and remain canonically `unknown` — exit `0` means successful execution with terminal payment evidence, not ledger convergence, and checkpoints are never written for payment manifests. SAC deployment and multi-request steps halt as unsupported (exit `7`). Friendbot funding is not recorded as executor attempt evidence (the service returns no source/sequence; see the CLI Usage Guide boundary note).
 
 ```bash
-reseed seed manifest.json --dry-run --json
-reseed seed manifest.json --evidence-store ./evidence.json --friendbot-url http://localhost:8000/friendbot --write-checkpoint baseline.json --json
+reseed apply manifest.json --dry-run --json
+reseed apply manifest.json --evidence-store ./evidence.json --friendbot-url http://localhost:8000/friendbot --write-checkpoint baseline.json --json
 ```
 
 ## Stable Exit Codes
@@ -58,7 +58,7 @@ reseed seed manifest.json --evidence-store ./evidence.json --friendbot-url http:
 | `4` | `RPC_OR_IO_ERROR` | File I/O failure, invalid checkpoint JSON, RPC/Friendbot failure, network mismatch, or missing `env` seed |
 | `5` | `RECONCILIATION_MISMATCH` | Verification found `missing`, `drifted`, or `unknown` resources (including unverifiable payments) |
 | `6` | `RESET_DETECTED` | Conflicting history or suspected reset detected against `--checkpoint` |
-| `7` | `UNSUPPORTED_EXECUTION` | Live `seed` requires transaction signing and RPC submission not yet implemented in Phase 1 `@reseed/stellar` |
+| `7` | `UNSUPPORTED_EXECUTION` | A scheduled step requires an unsupported operation (SAC deployment, multi-request steps) |
 
 ## Detailed Documentation
 
