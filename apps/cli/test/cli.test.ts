@@ -100,6 +100,18 @@ function createFakeRpc(overrides: Partial<CliRpcClient> = {}): CliRpcClient {
         balanceStroops: "500000000",
         numSubEntries: 0,
       }),
+    sendSignedTransaction: () => Promise.reject(new Error("send mock not configured")),
+    getTransactionStatus: (txHash) =>
+      Promise.resolve({
+        outcome: "success" as const,
+        ambiguous: false,
+        network: "testnet" as const,
+        txHash,
+        getStatus: "SUCCESS" as const,
+        resultCode: "txSuccess",
+        ledger: 1200,
+        diagnostic: "",
+      }),
     ...overrides,
   };
 }
@@ -549,7 +561,10 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     };
     const liveFbCap = captureIo();
     expect(
-      await runCli(["seed", fbOnlyPath, "--json"], liveFbCap.io, {
+      await runCli(
+        ["seed", fbOnlyPath, "--evidence-store", join(dir, "evidence.json"), "--json"],
+        liveFbCap.io,
+        {
         env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
         createRpcClient: () =>
           createFakeRpc({
@@ -565,21 +580,24 @@ describe("@reseed/cli commands, exit codes, and security", () => {
       }),
     ).toBe(CLI_EXIT_CODES.SUCCESS);
 
-    // 3. Live multi-step manifest refuses silent unsafe execution -> UNSUPPORTED_EXECUTION (7)
+    // 3. Live multi-step manifest executes through the composition and halts
+    // at the unsupported SAC step -> UNSUPPORTED_EXECUTION (7).
     const liveUnsupportedCap = captureIo();
     expect(
-      await runCli(["seed", multiStepPath, "--json"], liveUnsupportedCap.io, {
-        env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
-        createRpcClient: () =>
-          createFakeRpc({
-            getAccountEntry: (id) =>
-              Promise.resolve(id === deployerPk ? accountEntry(deployerPk) : null),
-          }),
-      }),
+      await runCli(
+        ["seed", multiStepPath, "--evidence-store", join(dir, "evidence.json"), "--json"],
+        liveUnsupportedCap.io,
+        {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) =>
+                Promise.resolve(id === deployerPk ? accountEntry(deployerPk) : null),
+            }),
+        },
+      ),
     ).toBe(CLI_EXIT_CODES.UNSUPPORTED_EXECUTION);
-    expect(liveUnsupportedCap.stdoutLines.join("\n")).toContain(
-      "SIGNING_AND_SUBMISSION_UNSUPPORTED",
-    );
+    expect(liveUnsupportedCap.stdoutLines.join("\n")).toContain("UNSUPPORTED_OPERATION");
 
     // 4. Blocking reset aborts before calling Friendbot -> RESET_DETECTED (6)
     const fbNeverCalled = vi.fn();
@@ -807,7 +825,10 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     // 1. Mismatched Friendbot response accountId -> RPC_OR_IO_ERROR (4)
     const fbMismatchCap = captureIo();
     expect(
-      await runCli(["seed", manifestPath, "--json"], fbMismatchCap.io, {
+      await runCli(
+        ["seed", manifestPath, "--evidence-store", join(dir, "evidence.json"), "--json"],
+        fbMismatchCap.io,
+        {
         env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
         createRpcClient: () => createFakeRpc(),
         createFriendbotClient: () => ({
@@ -827,7 +848,10 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     // 2. RPC getAccountEntry returns mismatched accountId after Friendbot -> funded_unverified + exit 4
     const rpcMismatchCap = captureIo();
     expect(
-      await runCli(["seed", manifestPath, "--json"], rpcMismatchCap.io, {
+      await runCli(
+        ["seed", manifestPath, "--evidence-store", join(dir, "evidence.json"), "--json"],
+        rpcMismatchCap.io,
+        {
         env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
         createRpcClient: () => {
           let calls = 0;
@@ -856,7 +880,10 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     // 3. RPC getAccountEntry throws during post-Friendbot check -> funded_unverified + exit 4
     const rpcVerifyErrCap = captureIo();
     expect(
-      await runCli(["seed", manifestPath, "--json"], rpcVerifyErrCap.io, {
+      await runCli(
+        ["seed", manifestPath, "--evidence-store", join(dir, "evidence.json"), "--json"],
+        rpcVerifyErrCap.io,
+        {
         env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
         createRpcClient: () => {
           let calls = 0;
@@ -984,5 +1011,316 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     ).toBe(CLI_EXIT_CODES.RECONCILIATION_MISMATCH);
     expect(capB.stdoutLines.join("\n")).toContain("CHECKPOINT_WRITE_SKIPPED");
     await expect(readFile(skipCpB, "utf8")).rejects.toThrow();
+  });
+
+  it("live seed passes payment unknown through Gate F but blocks it without opt-in (exit 5, no submit)", async () => {
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "pay-no-optin.json");
+    const pkA = getTestnetPk("ext-a");
+    const pkB = getTestnetPk("ext-b");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        accounts: [
+          { alias: "ext-a", source: "external", publicKey: pkA },
+          { alias: "ext-b", source: "external", publicKey: pkB },
+        ],
+        payments: [{ from: "ext-a", to: "ext-b", asset: "native", amount: "5" }],
+      }),
+    );
+    const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+    const cap = captureIo();
+    const exit = await runCli(
+      ["seed", manifestPath, "--evidence-store", join(dir, "evidence.json"), "--json"],
+      cap.io,
+      {
+        createRpcClient: () =>
+          createFakeRpc({
+            getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+            sendSignedTransaction: sendSpy,
+          }),
+      },
+    );
+    expect(exit).toBe(CLI_EXIT_CODES.RECONCILIATION_MISMATCH);
+    expect(sendSpy).not.toHaveBeenCalled();
+    const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+      verification: { paymentEvidenceDischarge: { applicable: boolean; discharged: boolean } };
+      steps: { id: string; status: string }[];
+      diagnostics: { code: string }[];
+    };
+    expect(out.verification.paymentEvidenceDischarge.applicable).toBe(true);
+    expect(out.verification.paymentEvidenceDischarge.discharged).toBe(false);
+    expect(out.steps.find((s) => s.id === "payment:0")?.status).toBe("unknown");
+    expect(out.diagnostics.some((d) => d.code === "EXECUTOR_PAYMENT_OPT_IN_REQUIRED")).toBe(true);
+  });
+
+  it("live seed with opt-in executes the payment, exits 0 without convergence claim, and leaves checkpoint bytes unchanged", async () => {
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "pay-optin.json");
+    const cpPath = join(dir, "checkpoint.json");
+    const sentinel = '{"sentinel":"pre-existing-checkpoint-bytes"}\n';
+    await writeFile(cpPath, sentinel, "utf8");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+        accounts: [
+          { alias: "a", source: "derived" },
+          { alias: "b", source: "derived" },
+        ],
+        payments: [{ from: "a", to: "b", asset: "native", amount: "5" }],
+      }),
+    );
+    const sendSpy = vi.fn(() => Promise.reject(new Error("transport after send")));
+    const cap = captureIo();
+    const exit = await runCli(
+      [
+        "seed",
+        manifestPath,
+        "--evidence-store",
+        join(dir, "evidence.json"),
+        "--allow-payments",
+        "--write-checkpoint",
+        cpPath,
+        "--json",
+      ],
+      cap.io,
+      {
+        env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+        createRpcClient: () =>
+          createFakeRpc({
+            getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+            sendSignedTransaction: sendSpy,
+          }),
+      },
+    );
+    expect(exit).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+      submitted: boolean;
+      checkpointWrittenTo?: string;
+      verification: {
+        ledgerConverged: boolean;
+        paymentEvidenceDischarge: { discharged: boolean };
+      };
+      steps: { id: string; status: string }[];
+      diagnostics: { code: string }[];
+    };
+    expect(out.submitted).toBe(true);
+    expect(out.verification.ledgerConverged).toBe(false);
+    expect(out.verification.paymentEvidenceDischarge.discharged).toBe(true);
+    expect(out.steps.find((s) => s.id === "payment:0")?.status).toBe("unknown");
+    expect(out.checkpointWrittenTo).toBeUndefined();
+    expect(out.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(true);
+    expect(await readFile(cpPath, "utf8")).toBe(sentinel);
+  });
+
+  it("live seed halts before composition when Friendbot funding is unverified", async () => {
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "fb-unverified.json");
+    const evidencePath = join(dir, "evidence.json");
+    const deployerPk = getTestnetPk("deployer");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+        accounts: [{ alias: "deployer", source: "derived", funding: { method: "friendbot" } }],
+      }),
+    );
+    const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+    const cap = captureIo();
+    const exit = await runCli(
+      ["seed", manifestPath, "--evidence-store", evidencePath, "--json"],
+      cap.io,
+      {
+        env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+        createRpcClient: () =>
+          createFakeRpc({
+            getAccountEntry: () => Promise.resolve(null),
+            sendSignedTransaction: sendSpy,
+          }),
+        createFriendbotClient: () => ({
+          fundAccount: () =>
+            Promise.resolve({
+              status: "funded",
+              network: "testnet",
+              accountId: deployerPk,
+              endpointUrl: "https://friendbot.stellar.org/",
+              attempts: 1,
+              accountVerifiedOnLedger: false,
+            } as FriendbotFundingResult),
+        }),
+      },
+    );
+    expect(exit).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+    expect(cap.stdoutLines.join("\n")).toContain("FRIENDBOT_NOT_VERIFIED");
+    expect(sendSpy).not.toHaveBeenCalled();
+    await expect(readFile(evidencePath, "utf8")).rejects.toThrow();
+  });
+
+  it("live seed blocks non-payment unknown at Gate F and fails closed on corrupt evidence or missing RPC capability", async () => {
+    const dir = await makeTempDir();
+    const pkA = getTestnetPk("ext-a");
+    const manifestPath = join(dir, "unknown-live.json");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        accounts: [{ alias: "ext-a", source: "external", publicKey: pkA }],
+      }),
+    );
+
+    // Non-payment unknown (unfunded external account) -> Gate F blocks (5).
+    const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+    const capUnknown = captureIo();
+    expect(
+      await runCli(
+        ["seed", manifestPath, "--evidence-store", join(dir, "evidence.json"), "--json"],
+        capUnknown.io,
+        {
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: () => Promise.resolve(null),
+              sendSignedTransaction: sendSpy,
+            }),
+        },
+      ),
+    ).toBe(CLI_EXIT_CODES.RECONCILIATION_MISMATCH);
+    expect(capUnknown.stdoutLines.join("\n")).toContain("BLOCKING_UNRESOLVED_RESOURCES");
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    // Corrupt evidence store -> fail closed (4), never an empty-history reset.
+    const corruptPath = join(dir, "corrupt.json");
+    const presentPath = join(dir, "present.json");
+    await writeFile(
+      presentPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        accounts: [{ alias: "ext-a", source: "external", publicKey: pkA }],
+      }),
+    );
+    await writeFile(corruptPath, "{not json", "utf8");
+    const capCorrupt = captureIo();
+    expect(
+      await runCli(
+        ["seed", presentPath, "--evidence-store", corruptPath, "--json"],
+        capCorrupt.io,
+        {
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy,
+            }),
+        },
+      ),
+    ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+    expect(capCorrupt.stdoutLines.join("\n")).toContain("Evidence store is corrupt or mismatched.");
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    // Missing executor RPC capability -> fail closed (4) before composition.
+    const capGuard = captureIo();
+    expect(
+      await runCli(
+        ["seed", presentPath, "--evidence-store", join(dir, "evidence2.json"), "--json"],
+        capGuard.io,
+        {
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: undefined as unknown as CliRpcClient["sendSignedTransaction"],
+            }),
+        },
+      ),
+    ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+    expect(capGuard.stdoutLines.join("\n")).toContain("EXECUTOR_RPC_CAPABILITY_MISSING");
+  });
+
+  it("live seed writes checkpoints only for eligible non-payment manifests and dry-run never opens the evidence store", async () => {
+    const dir = await makeTempDir();
+    const pkA = getTestnetPk("ext-a");
+    const manifestPath = join(dir, "present-live.json");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        accounts: [{ alias: "ext-a", source: "external", publicKey: pkA }],
+      }),
+    );
+    const fakeRpc = () =>
+      createFakeRpc({ getAccountEntry: (id) => Promise.resolve(accountEntry(id)) });
+
+    // Eligible non-payment manifest -> checkpoint written, no skip diagnostic.
+    const cpPath = join(dir, "checkpoint.json");
+    const capWrite = captureIo();
+    expect(
+      await runCli(
+        [
+          "seed",
+          manifestPath,
+          "--evidence-store",
+          join(dir, "evidence.json"),
+          "--write-checkpoint",
+          cpPath,
+          "--json",
+        ],
+        capWrite.io,
+        { createRpcClient: fakeRpc },
+      ),
+    ).toBe(CLI_EXIT_CODES.SUCCESS);
+    const writeOut = JSON.parse(capWrite.stdoutLines.join("\n")) as {
+      checkpointWrittenTo?: string;
+      diagnostics: { code: string }[];
+    };
+    expect(writeOut.checkpointWrittenTo).toBe(cpPath);
+    expect(writeOut.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(false);
+    const written = JSON.parse(await readFile(cpPath, "utf8")) as { network: string };
+    expect(written.network).toBe("testnet");
+
+    // No checkpoint requested -> no skip diagnostic either.
+    const capNoRequest = captureIo();
+    expect(
+      await runCli(
+        ["seed", manifestPath, "--evidence-store", join(dir, "evidence.json"), "--json"],
+        capNoRequest.io,
+        { createRpcClient: fakeRpc },
+      ),
+    ).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(capNoRequest.stdoutLines.join("\n")).not.toContain("CHECKPOINT_WRITE_SKIPPED");
+
+    // Dry-run never opens the evidence store and never submits.
+    const dryEvidencePath = join(dir, "dry-evidence.json");
+    const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+    const capDry = captureIo();
+    expect(
+      await runCli(
+        ["seed", manifestPath, "--dry-run", "--evidence-store", dryEvidencePath, "--json"],
+        capDry.io,
+        {
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy,
+            }),
+        },
+      ),
+    ).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(sendSpy).not.toHaveBeenCalled();
+    await expect(readFile(dryEvidencePath, "utf8")).rejects.toThrow();
+
+    // Live execution without --evidence-store fails before Friendbot/mutation.
+    const capMissing = captureIo();
+    expect(
+      await runCli(["seed", manifestPath, "--json"], capMissing.io, { createRpcClient: fakeRpc }),
+    ).toBe(CLI_EXIT_CODES.USAGE_ERROR);
+    expect(capMissing.stdoutLines.join("\n")).toContain("EVIDENCE_STORE_PATH_REQUIRED");
   });
 });

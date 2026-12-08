@@ -1,6 +1,7 @@
 import {
   buildExecutionPlan,
   inspectNetworkForReset,
+  isUnresolvedAttemptStage,
   reconcileExecutionPlan,
   resolveManifestReferences,
   validateManifestSchema,
@@ -13,6 +14,7 @@ import {
   type ResetDetectionDiagnostic,
   type ResetDetectionResult,
   type ResetInspectionRpcReader,
+  type TransactionAttemptEvidence,
 } from "@reseed/core";
 import {
   FriendbotClient,
@@ -23,12 +25,29 @@ import {
   assertNotMainnetPassphrase,
   assertSupportedNetworkName,
   getExpectedPassphrase,
+  isSupportedNetworkName,
   redactUrl,
   type FriendbotFundingResult,
   type FriendbotNetworkProvider,
   type RpcSourceAccountProvider,
+  type SubmitSignedTransactionInput,
   type SupportedNetwork,
+  type TransactionExecutionResult,
+  type TransactionObservationResult,
 } from "@reseed/stellar";
+import {
+  createExecutorComposition,
+  evaluatePaymentDischarge,
+  ExecutorCompositionError,
+  type ExecutorComposition,
+} from "./executor-composition.js";
+import {
+  createFilesystemExecutorEvidenceStore,
+  type ExecutorEvidenceStore,
+} from "./executor-evidence-store.js";
+import { ExecutionRequestMappingError } from "./execution-requests.js";
+import { ExecutorTransactionAdapterError } from "./executor-transaction-adapter.js";
+import type { ExecutorRpcClient } from "./executor-rpc-client.js";
 import { CLI_EXIT_CODES, type CliExitCode } from "./exit-codes.js";
 import {
   CliOperationError,
@@ -65,6 +84,11 @@ export type CliRpcClient = LedgerStateReader &
       readonly name: SupportedNetwork;
       readonly rpcUrl?: string;
     };
+    /** Executor submission/observation surface (live `seed` execution only). */
+    sendSignedTransaction(
+      input: SubmitSignedTransactionInput,
+    ): Promise<TransactionExecutionResult>;
+    getTransactionStatus(txHash: string): Promise<TransactionObservationResult>;
   };
 
 /**
@@ -88,6 +112,10 @@ export interface CliRuntimeDeps {
     rpcClient: CliRpcClient,
     friendbotUrl?: string,
   ) => CliFriendbotClient;
+  readonly createEvidenceStore?: (
+    path: string,
+    network: SupportedNetwork,
+  ) => ExecutorEvidenceStore;
 }
 
 export interface FriendbotStepExecution {
@@ -121,6 +149,32 @@ function defaultCreateFriendbotClient(
     rpcClient,
     ...(friendbotUrl !== undefined ? { friendbotUrl } : {}),
   });
+}
+
+function defaultCreateEvidenceStore(
+  path: string,
+  network: SupportedNetwork,
+): ExecutorEvidenceStore {
+  return createFilesystemExecutorEvidenceStore({ path, network });
+}
+
+/**
+ * Runtime capability check narrowing the CLI client to the executor's
+ * structural contract without unchecked casts. Live execution fails
+ * closed (exit 4) when any required capability is absent.
+ */
+function hasExecutorRpcCapability(
+  client: CliRpcClient,
+): client is CliRpcClient & ExecutorRpcClient {
+  return (
+    typeof client.config?.name === "string" &&
+    isSupportedNetworkName(client.config.name) &&
+    typeof client.getNetwork === "function" &&
+    typeof client.getAccountEntry === "function" &&
+    typeof client.getAccountSummary === "function" &&
+    typeof client.sendSignedTransaction === "function" &&
+    typeof client.getTransactionStatus === "function"
+  );
 }
 
 function toStructuredDiagnostics(
@@ -243,6 +297,7 @@ export async function runCli(
   const env = deps.env ?? process.env;
   const createRpcClient = deps.createRpcClient ?? defaultCreateRpcClient;
   const createFriendbotClient = deps.createFriendbotClient ?? defaultCreateFriendbotClient;
+  const createEvidenceStore = deps.createEvidenceStore ?? defaultCreateEvidenceStore;
 
   let jsonRequested = argv.includes("--json");
   let activeCommand: CliCommandName | undefined;
@@ -614,9 +669,47 @@ export async function runCli(
       return CLI_EXIT_CODES.RPC_OR_IO_ERROR;
     }
 
-    // Build unsigned transactions via existing @reseed/stellar builders (always unsigned & unsubmitted).
-    const unsignedTransactions: readonly BuiltUnsignedStepOutput[] =
-      await buildPendingUnsignedTransactions(plan, report, rpcClient, addresses);
+    // Live execution requires an explicit evidence-store path (no implicit
+    // default or environment fallback). Checked before Friendbot funding so
+    // no external mutation happens without durable evidence to record it.
+    if (!parsed.dryRun && parsed.evidenceStorePath === undefined) {
+      const diagnostics: CliStructuredDiagnostic[] = [
+        {
+          severity: "error",
+          phase: "cli",
+          code: "EVIDENCE_STORE_PATH_REQUIRED",
+          message: "Live seed execution requires --evidence-store <path>.",
+        },
+      ];
+      emitOutput(
+        io,
+        parsed.json,
+        {
+          ok: false,
+          command: "seed",
+          mode,
+          signed: false,
+          submitted: false,
+          exitCode: CLI_EXIT_CODES.USAGE_ERROR,
+          network: report.network,
+          ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
+          summary: report.summary,
+          diagnostics,
+        },
+        [
+          `Seed aborted: live execution requires --evidence-store <path> (${report.network}).`,
+          ...diagnostics.map((d) => `  [${d.severity}:${d.code}] ${d.message}`),
+        ],
+        true,
+        capturedRootSeed,
+      );
+      return CLI_EXIT_CODES.USAGE_ERROR;
+    }
+
+    // Build unsigned transactions via existing @reseed/stellar builders (dry-run preview only).
+    const unsignedTransactions: readonly BuiltUnsignedStepOutput[] = parsed.dryRun
+      ? await buildPendingUnsignedTransactions(plan, report, rpcClient, addresses)
+      : [];
 
     let friendbotFailure = false;
     let remainingReport = report;
@@ -733,13 +826,352 @@ export async function runCli(
       }
     }
 
-    const nonFriendbotPendingCount = remainingReport.steps.filter(
-      (s) =>
-        s.action.kind === "create" ||
-        s.action.kind === "update" ||
-        s.action.kind === "establishTrustline" ||
-        s.action.kind === "deploySac",
-    ).length;
+    if (!parsed.dryRun) {
+      // ---- Live execution pipeline (Gate F -> composition -> run -> verify) ----
+      const liveDiagnostics: CliStructuredDiagnostic[] = [
+        ...toStructuredDiagnostics(remainingReport.diagnostics),
+        ...missingEnvDiagnostic,
+        ...(remainingReport.resetDetection !== undefined
+          ? toStructuredDiagnostics(remainingReport.resetDetection.diagnostics)
+          : []),
+      ];
+      const hasPaymentSteps = plan.steps.some((s) => s.kind === "payment");
+      const emitLive = (
+        exitCode: CliExitCode,
+        submitted: boolean,
+        extra: Record<string, unknown>,
+        humanLines: readonly string[],
+      ): CliExitCode => {
+        emitOutput(
+          io,
+          parsed.json,
+          {
+            ok: exitCode === CLI_EXIT_CODES.SUCCESS,
+            command: "seed",
+            mode,
+            signed: submitted,
+            submitted,
+            exitCode,
+            network: remainingReport.network,
+            ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
+            summary: remainingReport.summary,
+            friendbotExecutions,
+            unsignedTransactions: [],
+            ...extra,
+            diagnostics: liveDiagnostics,
+          },
+          humanLines,
+          exitCode !== CLI_EXIT_CODES.SUCCESS,
+          capturedRootSeed,
+        );
+        return exitCode;
+      };
+      const diagLines = (): string[] =>
+        liveDiagnostics.map((d) => `  [${d.severity}:${d.code}] ${d.message}`);
+
+      // Gate F, evaluated on the refreshed (post-funding) report.
+      const refreshedReset = remainingReport.resetDetection;
+      if (refreshedReset !== undefined && isResetBlockingStatus(refreshedReset)) {
+        return emitLive(
+          CLI_EXIT_CODES.RESET_DETECTED,
+          false,
+          { resetDetection: refreshedReset },
+          [
+            `Seed aborted: network reset signal detected (${refreshedReset.status}).`,
+            ...diagLines(),
+          ],
+        );
+      }
+      if (hasRpcOrSeedError(remainingReport)) {
+        return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, {}, [
+          `Seed aborted due to incomplete RPC or seed state (${remainingReport.network}).`,
+          ...diagLines(),
+        ]);
+      }
+      if (friendbotExecutions.some((e) => e.status !== "funded_and_verified")) {
+        for (const execution of friendbotExecutions.filter(
+          (e) => e.status !== "funded_and_verified",
+        )) {
+          liveDiagnostics.push({
+            severity: "error",
+            phase: "cli",
+            code: "FRIENDBOT_NOT_VERIFIED",
+            message: `Friendbot funding for step "${execution.stepId}" is ${execution.status}; refusing to compose execution.`,
+          });
+        }
+        return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, {}, [
+          "Seed aborted: Friendbot funding was not verified on-ledger for every funded account.",
+          ...diagLines(),
+        ]);
+      }
+      const gateFBlockingSteps = remainingReport.steps.filter(
+        (s) =>
+          (s.status === "unknown" && s.step.kind !== "payment") ||
+          (s.step.kind !== "asset" &&
+            (s.status === "missing" || s.status === "drifted") &&
+            s.action.kind === "none"),
+      );
+      if (gateFBlockingSteps.length > 0) {
+        liveDiagnostics.push({
+          severity: "error",
+          phase: "cli",
+          code: "BLOCKING_UNRESOLVED_RESOURCES",
+          message: `${String(gateFBlockingSteps.length)} resource(s) are unknown or unactionable (missing/drifted with action=none) and cannot be resolved safely.`,
+        });
+        return emitLive(CLI_EXIT_CODES.RECONCILIATION_MISMATCH, false, {}, [
+          "Seed aborted: blocking unresolved resources remain after funding.",
+          ...diagLines(),
+        ]);
+      }
+      if (!hasExecutorRpcCapability(rpcClient)) {
+        liveDiagnostics.push({
+          severity: "error",
+          phase: "cli",
+          code: "EXECUTOR_RPC_CAPABILITY_MISSING",
+          message:
+            "RPC client does not expose the executor capabilities (network, account entry/summary, send, get-transaction-status); refusing to compose execution.",
+        });
+        return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, {}, [
+          "Seed aborted: RPC client lacks executor capabilities.",
+          ...diagLines(),
+        ]);
+      }
+      const requiredEvidencePath = parsed.evidenceStorePath;
+      if (requiredEvidencePath === undefined) {
+        // Unreachable given the pre-funding check; kept fail-closed.
+        liveDiagnostics.push({
+          severity: "error",
+          phase: "cli",
+          code: "EVIDENCE_STORE_PATH_REQUIRED",
+          message: "Live seed execution requires --evidence-store <path>.",
+        });
+        return emitLive(CLI_EXIT_CODES.USAGE_ERROR, false, {}, [...diagLines()]);
+      }
+
+      let composition: ExecutorComposition;
+      try {
+        composition = createExecutorComposition({
+          plan,
+          reconciliation: { network: remainingReport.network, steps: remainingReport.steps },
+          addresses,
+          rpcClient,
+          evidenceStore: createEvidenceStore(requiredEvidencePath, plan.network),
+          ...(rootSeed !== undefined ? { rootSeed } : {}),
+          policy: {
+            allowPayments: parsed.allowPayments,
+            deliberatePaymentReauthorization: parsed.allowPayments,
+            authorizedUnmatchedPaymentHistories: [],
+          },
+          ...(plan.manifest.accounts[0]?.alias !== undefined
+            ? { fallbackSacSourceAlias: plan.manifest.accounts[0].alias }
+            : {}),
+        });
+      } catch (error) {
+        const code =
+          error instanceof ExecutionRequestMappingError ||
+          error instanceof ExecutorTransactionAdapterError ||
+          error instanceof ExecutorCompositionError
+            ? error.code
+            : "EXECUTOR_COMPOSITION_FAILED";
+        const exitCode =
+          error instanceof ExecutionRequestMappingError
+            ? CLI_EXIT_CODES.VALIDATION_ERROR
+            : CLI_EXIT_CODES.RPC_OR_IO_ERROR;
+        liveDiagnostics.push({
+          severity: "error",
+          phase: "cli",
+          code,
+          message: sanitizeCliText(
+            error instanceof Error ? error.message : "Executor composition failed.",
+            capturedRootSeed,
+          ),
+        });
+        return emitLive(exitCode, false, {}, [
+          "Seed aborted: executor composition failed.",
+          ...diagLines(),
+        ]);
+      }
+
+      const runResult = await composition.run();
+
+      let attemptsAfter: readonly TransactionAttemptEvidence[] | undefined;
+      let evidenceReloadError: string | undefined;
+      try {
+        attemptsAfter = await composition.loadAttempts();
+      } catch (error) {
+        evidenceReloadError = sanitizeCliText(
+          error instanceof Error ? error.message : "Evidence reload failed.",
+          capturedRootSeed,
+        );
+      }
+      let postReport: ReconciliationReport | undefined;
+      try {
+        postReport = await reconcileExecutionPlan(plan, rpcClient, {
+          ...(rootSeed !== undefined ? { rootSeed } : {}),
+          ...(previousCheckpoint !== undefined ? { previousCheckpoint } : {}),
+        });
+      } catch {
+        postReport = undefined;
+      }
+
+      const discharge =
+        attemptsAfter !== undefined
+          ? evaluatePaymentDischarge({
+              plan,
+              paymentIdentities: composition.paymentIdentities,
+              attempts: attemptsAfter,
+            })
+          : undefined;
+      const nonPaymentPresent =
+        postReport !== undefined &&
+        postReport.steps
+          .filter((s) => s.step.kind !== "payment")
+          .every((s) => s.status === "present");
+      const unresolvedAttempts =
+        attemptsAfter?.some((a) => isUnresolvedAttemptStage(a.stage)) ?? false;
+      const ledgerConverged =
+        postReport !== undefined &&
+        postReport.summary.missing === 0 &&
+        postReport.summary.drifted === 0 &&
+        postReport.summary.unknown === 0;
+      const submittedAny =
+        runResult.stepResults.some(
+          (r) => r.submitOutcome !== undefined || r.execution === "succeeded",
+        ) ||
+        runResult.halt?.phase === "submit" ||
+        runResult.halt?.phase === "observe";
+
+      let exitCode: CliExitCode;
+      if (evidenceReloadError !== undefined || postReport === undefined) {
+        exitCode = CLI_EXIT_CODES.RPC_OR_IO_ERROR;
+      } else if (isResetBlockingStatus(postReport.resetDetection)) {
+        exitCode = CLI_EXIT_CODES.RESET_DETECTED;
+      } else if (runResult.status === "aborted") {
+        exitCode = CLI_EXIT_CODES.RECONCILIATION_MISMATCH;
+      } else if (runResult.halted) {
+        exitCode =
+          runResult.halt?.code === "UNSUPPORTED_OPERATION" ||
+          runResult.halt?.code === "MULTI_REQUEST_STEP"
+            ? CLI_EXIT_CODES.UNSUPPORTED_EXECUTION
+            : CLI_EXIT_CODES.RPC_OR_IO_ERROR;
+      } else if (
+        !nonPaymentPresent ||
+        unresolvedAttempts ||
+        (discharge?.applicable === true && !discharge.discharged)
+      ) {
+        exitCode = CLI_EXIT_CODES.RECONCILIATION_MISMATCH;
+      } else {
+        exitCode = CLI_EXIT_CODES.SUCCESS;
+      }
+
+      for (const d of runResult.diagnostics) {
+        liveDiagnostics.push({
+          severity: d.severity,
+          phase: d.phase,
+          code: d.code,
+          ...(d.path !== undefined ? { path: d.path } : {}),
+          message: d.message,
+        });
+      }
+      if (runResult.halt !== undefined) {
+        liveDiagnostics.push({
+          severity: "error",
+          phase: "executor",
+          code: runResult.halt.code,
+          message: runResult.halt.message,
+        });
+      }
+      if (evidenceReloadError !== undefined) {
+        liveDiagnostics.push({
+          severity: "error",
+          phase: "cli",
+          code: "EVIDENCE_RELOAD_FAILED",
+          message: evidenceReloadError,
+        });
+      }
+      if (postReport !== undefined) {
+        liveDiagnostics.push(...toStructuredDiagnostics(postReport.diagnostics));
+      }
+
+      let checkpointWrittenTo: string | undefined;
+      const writePath = parsed.writeCheckpointPath;
+      if (writePath !== undefined) {
+        if (
+          exitCode === CLI_EXIT_CODES.SUCCESS &&
+          postReport !== undefined &&
+          postReport.currentCheckpoint !== undefined &&
+          postReport.resetDetection?.status !== "inconclusive" &&
+          postReport.summary.unknown === 0 &&
+          !hasPaymentSteps
+        ) {
+          await writeCheckpointJsonFile(writePath, postReport.currentCheckpoint);
+          checkpointWrittenTo = writePath;
+        } else {
+          liveDiagnostics.push({
+            severity: "warning",
+            phase: "cli",
+            code: "CHECKPOINT_WRITE_SKIPPED",
+            message:
+              hasPaymentSteps && exitCode === CLI_EXIT_CODES.SUCCESS
+                ? "Skipped writing checkpoint: payment steps remain 'unknown' in canonical reconciliation; checkpoint promotion for payment manifests requires ADR-0007 D5.5/D6.4 discharge (separate unit)."
+                : "Skipped writing checkpoint because RPC observations, reconciliation state, or reset verification was incomplete or unknown.",
+          });
+        }
+      }
+
+      const reportForPayload = postReport ?? remainingReport;
+      return emitLive(
+        exitCode,
+        submittedAny,
+        {
+          summary: reportForPayload.summary,
+          execution: {
+            status: runResult.status,
+            halted: runResult.halted,
+            stepResults: runResult.stepResults,
+          },
+          ...(runResult.halt !== undefined ? { halt: runResult.halt } : {}),
+          verification: {
+            nonPaymentStepsPresent: nonPaymentPresent,
+            paymentEvidenceDischarge: discharge ?? {
+              applicable: hasPaymentSteps,
+              discharged: false,
+              payments: [],
+            },
+            ledgerConverged,
+          },
+          steps: reportForPayload.steps.map((s) => ({
+            id: s.step.id,
+            kind: s.step.kind,
+            path: s.step.path,
+            status: s.status,
+            action: s.action.kind,
+            reasons: s.reasons,
+            ...(s.resolvedTargetAddress !== undefined
+              ? { targetAddress: s.resolvedTargetAddress }
+              : {}),
+          })),
+          actions: reportForPayload.actions,
+          ...(postReport?.resetDetection !== undefined
+            ? { resetDetection: postReport.resetDetection }
+            : {}),
+          ...(checkpointWrittenTo !== undefined ? { checkpointWrittenTo } : {}),
+        },
+        [
+          `Seed (live, signed=${String(submittedAny)}, submitted=${String(submittedAny)}, network=${reportForPayload.network}): execution=${runResult.status}, present=${String(reportForPayload.summary.present)}, missing=${String(reportForPayload.summary.missing)}, drifted=${String(reportForPayload.summary.drifted)}, unknown=${String(reportForPayload.summary.unknown)}.`,
+          ...(exitCode === CLI_EXIT_CODES.SUCCESS && hasPaymentSteps
+            ? [
+                "Execution succeeded: non-payment resources verified present and payment evidence discharged. Payment steps remain unknown in canonical reconciliation (balance-unverifiable) — this is not ledger convergence, and no checkpoint was written for this payment manifest.",
+              ]
+            : []),
+          ...friendbotExecutions.map(
+            (f) =>
+              `  - Friendbot ${f.stepId}: ${f.status}${f.error !== undefined ? ` (${f.error})` : ""}`,
+          ),
+          ...diagLines(),
+        ],
+      );
+    }
 
     const failedUnsignedBuilds = unsignedTransactions.filter((u) => u.status === "failed");
     const blockingUnresolvedSteps = remainingReport.steps.filter(
@@ -782,39 +1214,24 @@ export async function runCli(
         code: "BLOCKING_UNRESOLVED_RESOURCES",
         message: `${String(blockingUnresolvedSteps.length)} resource(s) are unknown or unactionable (missing/drifted with action=none) and cannot be resolved safely.`,
       });
-    } else if (parsed.dryRun) {
-      exitCode = CLI_EXIT_CODES.SUCCESS;
-    } else if (nonFriendbotPendingCount > 0) {
-      exitCode = CLI_EXIT_CODES.UNSUPPORTED_EXECUTION;
-      allDiagnostics.push({
-        severity: "error",
-        phase: "cli",
-        code: "SIGNING_AND_SUBMISSION_UNSUPPORTED",
-        message: `${String(nonFriendbotPendingCount)} pending ledger action(s) require transaction signing and RPC submission (excluded from current Phase 1 @reseed/stellar boundary); built unsigned XDR envelopes instead.`,
-      });
-    } else if (
-      remainingReport.summary.missing > 0 ||
-      remainingReport.summary.drifted > 0 ||
-      remainingReport.summary.unknown > 0
-    ) {
-      exitCode = CLI_EXIT_CODES.RECONCILIATION_MISMATCH;
     } else {
+      // Dry-run tail: live execution returned earlier with its own exit
+      // semantics, so reaching here with no blocking condition is success.
       exitCode = CLI_EXIT_CODES.SUCCESS;
     }
 
-    let checkpointWrittenTo: string | undefined;
-    if (
-      !parsed.dryRun &&
-      exitCode === CLI_EXIT_CODES.SUCCESS &&
-      parsed.writeCheckpointPath !== undefined &&
-      remainingReport.currentCheckpoint !== undefined &&
-      remainingReport.resetDetection?.status !== "inconclusive"
-    ) {
-      await writeCheckpointJsonFile(
-        parsed.writeCheckpointPath,
-        remainingReport.currentCheckpoint,
-      );
-      checkpointWrittenTo = parsed.writeCheckpointPath;
+    // Dry-run never writes checkpoints; a requested write is explicitly skipped.
+    if (parsed.writeCheckpointPath !== undefined) {
+      const hasPaymentSteps = plan.steps.some((s) => s.kind === "payment");
+      allDiagnostics.push({
+        severity: "warning",
+        phase: "cli",
+        code: "CHECKPOINT_WRITE_SKIPPED",
+        message:
+          hasPaymentSteps && exitCode === CLI_EXIT_CODES.SUCCESS
+            ? "Skipped writing checkpoint: payment steps remain 'unknown' in canonical reconciliation; checkpoint promotion for payment manifests requires ADR-0007 D5.5/D6.4 discharge (separate unit)."
+            : "Skipped writing checkpoint because RPC observations, reconciliation state, or reset verification was incomplete or unknown.",
+      });
     }
 
     const payload = {
@@ -835,7 +1252,6 @@ export async function runCli(
       ...(remainingReport.resetDetection !== undefined
         ? { resetDetection: remainingReport.resetDetection }
         : {}),
-      ...(checkpointWrittenTo !== undefined ? { checkpointWrittenTo } : {}),
       diagnostics: allDiagnostics,
     };
 

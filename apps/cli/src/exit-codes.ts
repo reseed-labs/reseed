@@ -2,7 +2,13 @@
  * Stable, documented process exit codes for the `reseed` CLI.
  */
 export const CLI_EXIT_CODES = {
-  /** Command succeeded cleanly with verified state (zero unresolved drift or failures). */
+  /**
+   * Command completed successfully. For `verify`, verified converged state;
+   * for live `seed` execution, all scheduled steps succeeded with terminal
+   * evidence and post-run verification passed — payment steps may still be
+   * canonically `unknown` (exit 0 there means successful execution, not
+   * universal ledger convergence).
+   */
   SUCCESS: 0,
   /** Unexpected internal or unhandled runtime failure (message sanitized). */
   INTERNAL_ERROR: 1,
@@ -16,7 +22,7 @@ export const CLI_EXIT_CODES = {
   RECONCILIATION_MISMATCH: 5,
   /** Network reset conflict or suspected reset detected against the provided checkpoint baseline. */
   RESET_DETECTED: 6,
-  /** Execution requires signing or RPC transaction submission not implemented in Phase 1 @reseed/stellar. */
+  /** A scheduled step requires an operation the executor does not support (e.g. SAC deployment, multi-request steps). */
   UNSUPPORTED_EXECUTION: 7,
 } as const;
 

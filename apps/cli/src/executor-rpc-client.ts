@@ -1,0 +1,35 @@
+/**
+ * Neutral structural RPC client contract for executor composition
+ * (P2-3). This leaf module exists to avoid a type-level dependency cycle:
+ * `executor-composition.ts` imports the transaction adapter, so the
+ * shared client type must live in neither of them. It imports only
+ * public types from `@reseed/stellar`.
+ *
+ * The shape is the exact intersection the adapter and composition need:
+ * the adapter's `rpcClient` dependency (network/passphrase verification,
+ * ledger authorization reads, exactly-once submission, read-only
+ * observation) plus `RpcSourceAccountProvider`'s `getAccountSummary`
+ * for live source-sequence resolution. `config` is narrowed to the one
+ * field actually read (`name`); production `StellarRpcClient` satisfies
+ * this interface structurally with no casts.
+ */
+import type {
+  DecodedAccountEntry,
+  RpcAccountSummary,
+  RpcNetworkInfo,
+  SubmitSignedTransactionInput,
+  SupportedNetwork,
+  TransactionExecutionResult,
+  TransactionObservationResult,
+} from "@reseed/stellar";
+
+export interface ExecutorRpcClient {
+  readonly config: { readonly name: SupportedNetwork };
+  getNetwork(): Promise<RpcNetworkInfo>;
+  getAccountEntry(accountId: string): Promise<DecodedAccountEntry | null>;
+  getAccountSummary(accountId: string): Promise<RpcAccountSummary | null>;
+  sendSignedTransaction(
+    input: SubmitSignedTransactionInput,
+  ): Promise<TransactionExecutionResult>;
+  getTransactionStatus(txHash: string): Promise<TransactionObservationResult>;
+}

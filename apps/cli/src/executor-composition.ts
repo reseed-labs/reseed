@@ -32,13 +32,16 @@
  *   eligibility, or payment discharge.
  */
 import {
+  evaluateNewPaymentAttempt,
+  findPaymentIdentityConflicts,
   type ExecutionPlan,
   type ExecutorReconciliationView,
   type ExecutorSchedulingPolicy,
   type PaymentIdentity,
   type TransactionAttemptEvidence,
 } from "@reseed/core";
-import { sanitizeErrorMessage, type StellarRpcClient } from "@reseed/stellar";
+import { sanitizeErrorMessage } from "@reseed/stellar";
+import type { ExecutorRpcClient } from "./executor-rpc-client.js";
 import {
   createExecutorTransactionPortAdapter,
   type ExecutorTransactionAdapterDeps,
@@ -77,7 +80,7 @@ export interface ExecutorCompositionInput {
    * observation. Its configured network must match `plan.network`
    * (enforced again by adapter construction).
    */
-  readonly rpcClient: StellarRpcClient;
+  readonly rpcClient: ExecutorRpcClient;
   readonly evidenceStore: ExecutorEvidenceStore;
   /**
    * Root seed from the caller's seed-resolution boundary. Optional here:
@@ -177,4 +180,105 @@ export function createExecutorComposition(
     });
 
   return Object.freeze({ transactionPort, paymentIdentities, loadAttempts, run });
+}
+
+export interface PaymentStepDischarge {
+  readonly stepId: string;
+  readonly discharged: boolean;
+  /** Attempt that proved terminal success, when discharged. */
+  readonly attemptId?: string;
+}
+
+export interface PaymentDischargeReport {
+  /** True when the manifest contains at least one payment step. */
+  readonly applicable: boolean;
+  /** True only when every payment step is discharged. */
+  readonly discharged: boolean;
+  readonly payments: readonly PaymentStepDischarge[];
+}
+
+/**
+ * ADR-0007 D6.4 payment discharge check over freshly reloaded, validated
+ * attempt history. A payment step is discharged only when the latest
+ * matching attempt for its exact current identity is a verified terminal
+ * success (stage/outcome/getStatus/resultCode all agree, fingerprint
+ * exact) **and** the authoritative core policy
+ * (`evaluateNewPaymentAttempt`, with `allowPayments: true` and
+ * `deliberateReauthorization: false` so discharge can never authorize a
+ * new attempt) reports `prior_attempt_succeeded` for that exact attempt.
+ * Global identity conflicts (`findPaymentIdentityConflicts`) and
+ * unauthorized unmatched histories therefore also block discharge.
+ * Balances, memos, runner status, and hash-only matches never discharge.
+ */
+function isPaymentStepDischarged(
+  stepId: string,
+  identity: PaymentIdentity,
+  attempts: readonly TransactionAttemptEvidence[],
+  currentIdentities: readonly PaymentIdentity[],
+): PaymentStepDischarge {
+  const matching = attempts.filter(
+    (attempt) =>
+      attempt.stepKind === "payment" &&
+      attempt.logicalIntentId === identity.logicalIntentId &&
+      attempt.occurrenceId === identity.occurrenceId,
+  );
+  if (matching.length === 0) {
+    return { stepId, discharged: false };
+  }
+  if (matching.some((attempt) => attempt.payloadFingerprint !== identity.payloadFingerprint)) {
+    return { stepId, discharged: false };
+  }
+  const latest = matching.reduce((max, attempt) =>
+    attempt.attemptNumber > max.attemptNumber ? attempt : max,
+  );
+  if (
+    latest.stage !== "success" ||
+    latest.outcome !== "success" ||
+    latest.getStatus !== "SUCCESS" ||
+    latest.resultCode !== "txSuccess"
+  ) {
+    return { stepId, discharged: false };
+  }
+  const decision = evaluateNewPaymentAttempt({
+    identity,
+    attempts,
+    allowPayments: true,
+    deliberateReauthorization: false,
+    currentIdentities,
+    authorizedUnmatchedPaymentHistories: [],
+  });
+  if (
+    decision.allowed ||
+    decision.basis !== "prior_attempt_succeeded" ||
+    decision.blockingAttemptId !== latest.attemptId
+  ) {
+    return { stepId, discharged: false };
+  }
+  return { stepId, discharged: true, attemptId: latest.attemptId };
+}
+
+export function evaluatePaymentDischarge(input: {
+  readonly plan: ExecutionPlan;
+  readonly paymentIdentities: ReadonlyMap<string, PaymentIdentity>;
+  readonly attempts: readonly TransactionAttemptEvidence[];
+}): PaymentDischargeReport {
+  const currentIdentities = [...input.paymentIdentities.values()];
+  const paymentSteps = input.plan.steps.filter((step) => step.kind === "payment");
+  if (paymentSteps.length === 0) {
+    return { applicable: false, discharged: false, payments: [] };
+  }
+  const hasGlobalConflict =
+    findPaymentIdentityConflicts(input.attempts, currentIdentities).length > 0;
+  const payments: PaymentStepDischarge[] = paymentSteps.map((step) => {
+    const identity = input.paymentIdentities.get(step.id);
+    if (identity === undefined || hasGlobalConflict) {
+      return { stepId: step.id, discharged: false };
+    }
+    return isPaymentStepDischarged(step.id, identity, input.attempts, currentIdentities);
+  });
+  return {
+    applicable: true,
+    discharged: payments.every((payment) => payment.discharged),
+    payments,
+  };
 }

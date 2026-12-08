@@ -65,7 +65,6 @@ import {
   sanitizeErrorMessage,
   signTransactionInMemory,
   type RpcSourceAccountProvider,
-  type StellarRpcClient,
   type SupportedNetwork,
   type TransactionExecutionResult,
   type TransactionObservationResult,
@@ -73,6 +72,7 @@ import {
   type UnsignedTransactionResult,
 } from "@reseed/stellar";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
+import type { ExecutorRpcClient } from "./executor-rpc-client.js";
 import { evaluateLedgerAuthorization } from "./ledger-authorization.js";
 import {
   mapExecutionStepsToRequests,
@@ -207,10 +207,7 @@ export interface ExecutorTransactionAdapterDeps {
    * (`sendSignedTransaction`), and read-only observation
    * (`getTransactionStatus`). Required for `submit()`/`observe()`.
    */
-  readonly rpcClient?: Pick<
-    StellarRpcClient,
-    "config" | "getNetwork" | "getAccountEntry" | "sendSignedTransaction" | "getTransactionStatus"
-  >;
+  readonly rpcClient?: ExecutorRpcClient;
   /** ISO-8601 UTC timestamp source for evidence records (injectable for tests). */
   readonly now?: () => string;
   /** ADR-0007 D6.3: explicit later re-authorization after proven terminal payment failure. */

@@ -44,6 +44,8 @@ Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print `0.1.0`.
 | `--checkpoint <path>` | `plan`, `seed`, `verify` | Path to a prior `LedgerCheckpoint` JSON file for reset detection. |
 | `--write-checkpoint <path>` | `seed`, `verify` | Atomically saves the observed non-sensitive `LedgerCheckpoint` JSON after clean verification/seeding. |
 | `--dry-run` | `seed` only | Reconciles and builds unsigned Base64 `TransactionEnvelope` XDRs without calling Friendbot or writing files. |
+| `--allow-payments` | `seed` only | Explicitly authorizes payment execution (ADR-0007 D3.1). Without it, payment steps are blocked by scheduler policy and never prepared or submitted (exit `5`). |
+| `--evidence-store <path>` | `seed` only | Durable executor evidence-store file. **Required for live execution** (exit `2` if absent); no implicit default. The parent directory must already exist; a missing file is valid first-run empty history. Corrupt, inaccessible, or locked stores fail closed (exit `4`) before any mutation. |
 
 Incompatible flags (for example `--dry-run` on `validate`/`verify`, or `--rpc-url` without `--checkpoint` on `plan`) fail immediately with exit `2` (`USAGE_ERROR`).
 
@@ -95,18 +97,21 @@ node apps/cli/dist/bin.js verify manifest.json \
    - Precursor-blocked builds (`SourceAccountNotFoundError` when an upstream `fund`/`create` step is still pending) are recorded cleanly as `status: "deferred"`.
    - Validation, RPC, or unexpected builder failures are recorded as `status: "failed"`, emit `UNSIGNED_TX_BUILD_FAILED`, and exit non-zero (`3` or `4`).
 4. **In `--dry-run` mode:** Never executes Friendbot HTTP calls and never writes checkpoint files. Exits `0` only if there are no reset conflicts, RPC/seed errors, builder failures, `unknown` resources, or unactionable non-asset `missing`/`drifted` resources (`action === "none"`).
-5. **In live mode:**
+5. **In live mode** (requires `--evidence-store <path>`; exit `2` before any funding if absent):
    - Executes `FriendbotClient.fundAccount` for each `missing` account with `funding.method === "friendbot"` (automatically handling Quickstart HTTP `502`/`503` warmup retries).
-   - Verifies both `FriendbotFundingResult.accountId` and post-funding on-ledger `AccountEntry.accountId` via RPC `getAccountEntry` (mismatch or RPC error yields `funded_unverified` and exits `4`).
-   - Re-reconciles ledger state cleanly; already-funded accounts produce `friendbotExecutions: []` (idempotent).
-   - If non-Friendbot on-chain transactions remain pending (`createAccount`, `setOptions`, `changeTrust`, `deploySac`), outputs the unsigned XDR envelopes and exits with `7` (`UNSUPPORTED_EXECUTION` / `SIGNING_AND_SUBMISSION_UNSUPPORTED`).
+   - Verifies both `FriendbotFundingResult.accountId` and post-funding on-ledger `AccountEntry.accountId` via RPC `getAccountEntry`. **Every** Friendbot operation must reach `funded_and_verified`; any `failed`/`funded_unverified` result halts before execution composition (exit `4`).
+   - Re-reconciles ledger state cleanly and re-applies the reset/RPC/seed/blocking gates to the refreshed report. Payment steps reconciling `unknown` (balance-unverifiable by design) pass this gate to scheduler policy; unknown non-payment steps and unactionable `missing`/`drifted` steps still block.
+   - Executes scheduled steps sequentially through the executor composition (sign in memory, persist intent, submit exactly once, observe once when needed, halt on the first non-success). Payment steps additionally require `--allow-payments`; SAC deployment and multi-request steps halt as unsupported (exit `7`).
+   - Re-verifies against live RPC after execution and reloads validated evidence. Exit `0` means every scheduled step succeeded with terminal evidence, non-payment resources verify `present`, and every payment has exact terminal-success evidence for its current identity — it does **not** mean universal ledger convergence: payment steps remain canonically `unknown`, and `ledgerConverged` stays `false` for payment manifests. `--write-checkpoint` therefore never writes for payment manifests (`CHECKPOINT_WRITE_SKIPPED`); checkpoint promotion/discharge is a separate, later unit (ADR-0007 D5.5/D6.4).
+   - **Friendbot evidence boundary:** Friendbot funding transactions are submitted by the Friendbot service, not by Reseed; the API returns no source account or sequence, so funding is **not** recorded as executor attempt evidence (no records are fabricated). Any returned `transactionHash`/`ledger` is surfaced in `friendbotExecutions`, and ledger usability is proven by the post-funding `getAccountEntry` verification. Durable Friendbot funding evidence remains an open ADR-0007 D3.4 gap.
 
 ```bash
 # Dry-run unsigned preview
 node apps/cli/dist/bin.js seed manifest.json --dry-run --rpc-url http://127.0.0.1:18000/rpc --json
 
-# Live Friendbot funding + checkpoint save
+# Live execution (evidence store required; payments need --allow-payments)
 node apps/cli/dist/bin.js seed manifest.json \
+  --evidence-store ./evidence.json \
   --rpc-url http://127.0.0.1:18000/rpc \
   --friendbot-url http://127.0.0.1:18000/friendbot \
   --write-checkpoint baseline.json \

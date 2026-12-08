@@ -20,6 +20,8 @@ export type ParsedCliAction =
       readonly checkpointPath?: string;
       readonly writeCheckpointPath?: string;
       readonly dryRun: boolean;
+      readonly allowPayments: boolean;
+      readonly evidenceStorePath?: string;
     };
 
 export const CLI_USAGE_TEXT = `Reseed CLI (${CLI_VERSION}) — Deterministic, RPC-only Stellar/Soroban fixture seeder
@@ -42,6 +44,8 @@ Options:
       --checkpoint <path>        Prior LedgerCheckpoint JSON file for reset detection
       --write-checkpoint <path>  Save observed LedgerCheckpoint JSON (seed/verify)
       --dry-run                  Preview seed reconciliation & unsigned XDR without Friendbot calls
+      --allow-payments           Explicitly authorize payment execution (seed only; ADR-0007 D3.1)
+      --evidence-store <path>    Durable executor evidence store file (seed only; required for live execution)
   -h, --help                     Show this help message
   -v, --version                  Show CLI version
 
@@ -79,6 +83,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
         checkpoint: { type: "string" },
         "write-checkpoint": { type: "string" },
         "dry-run": { type: "boolean", default: false },
+        "allow-payments": { type: "boolean", default: false },
+        "evidence-store": { type: "string" },
         help: { type: "boolean", short: "h", default: false },
         version: { type: "boolean", short: "v", default: false },
       },
@@ -157,6 +163,11 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       : undefined;
   const dryRun = parsed.values["dry-run"] === true;
   const json = parsed.values["json"] === true;
+  const allowPayments = parsed.values["allow-payments"] === true;
+  const evidenceStorePath =
+    typeof parsed.values["evidence-store"] === "string"
+      ? parsed.values["evidence-store"]
+      : undefined;
 
   if (rawCommand === "validate") {
     if (
@@ -164,7 +175,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       friendbotUrl !== undefined ||
       checkpointPath !== undefined ||
       writeCheckpointPath !== undefined ||
-      dryRun
+      dryRun ||
+      allowPayments ||
+      evidenceStorePath !== undefined
     ) {
       throw new CliOperationError(
         CLI_EXIT_CODES.USAGE_ERROR,
@@ -173,11 +186,17 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       );
     }
   } else if (rawCommand === "plan") {
-    if (friendbotUrl !== undefined || writeCheckpointPath !== undefined || dryRun) {
+    if (
+      friendbotUrl !== undefined ||
+      writeCheckpointPath !== undefined ||
+      dryRun ||
+      allowPayments ||
+      evidenceStorePath !== undefined
+    ) {
       throw new CliOperationError(
         CLI_EXIT_CODES.USAGE_ERROR,
         "UNSUPPORTED_FLAG_FOR_COMMAND",
-        'Command "plan" does not accept --friendbot-url, --write-checkpoint, or --dry-run.',
+        'Command "plan" does not accept --friendbot-url, --write-checkpoint, --dry-run, --allow-payments, or --evidence-store.',
       );
     }
     if (rpcUrl !== undefined && checkpointPath === undefined) {
@@ -188,11 +207,11 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       );
     }
   } else if (rawCommand === "verify") {
-    if (friendbotUrl !== undefined || dryRun) {
+    if (friendbotUrl !== undefined || dryRun || allowPayments || evidenceStorePath !== undefined) {
       throw new CliOperationError(
         CLI_EXIT_CODES.USAGE_ERROR,
         "UNSUPPORTED_FLAG_FOR_COMMAND",
-        'Command "verify" is read-only and does not accept --friendbot-url or --dry-run.',
+        'Command "verify" is read-only and does not accept --friendbot-url, --dry-run, --allow-payments, or --evidence-store.',
       );
     }
   }
@@ -207,5 +226,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
     ...(checkpointPath !== undefined ? { checkpointPath } : {}),
     ...(writeCheckpointPath !== undefined ? { writeCheckpointPath } : {}),
     dryRun,
+    allowPayments,
+    ...(evidenceStorePath !== undefined ? { evidenceStorePath } : {}),
   };
 }

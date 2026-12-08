@@ -39,20 +39,19 @@ reseed verify manifest.json --rpc-url http://localhost:8000/rpc --checkpoint bas
 ### `reseed seed <manifest.json>`
 
 1. Validates, resolves, plans, and reconciles ledger state (aborting cleanly on reset signals or RPC/seed failures).
-2. Builds unsigned, unsubmitted Base64 `TransactionEnvelope` XDRs (`signed: false`, `submitted: false`) via `@reseed/stellar` for pending non-Friendbot operations (`createAccount`, `setOptions`, `changeTrust`, `deploySac`), distinguishing legitimate precursor-pending deferrals from explicit builder failures (`UNSIGNED_TX_BUILD_FAILED`).
-3. With `--dry-run`, exits `0` only when no blocking unresolved/unknown states, reset signals, RPC/seed errors, or builder failures exist (without calling Friendbot or writing files).
-4. Without `--dry-run`, funds missing Friendbot accounts (`FriendbotClient` with Quickstart 502/503 warmup retry) and verifies both the Friendbot response and returned on-ledger `AccountEntry.accountId` match the requested public key via RPC `getAccountEntry`. If non-Friendbot on-chain transactions remain pending, exits with code `7` (`UNSUPPORTED_EXECUTION`) because signing and RPC `sendTransaction`/`pollTransaction` remain excluded from Phase 1 `@reseed/stellar`.
+2. With `--dry-run`, builds unsigned, unsubmitted Base64 `TransactionEnvelope` XDRs (`signed: false`, `submitted: false`) via `@reseed/stellar` for pending non-Friendbot operations, distinguishing legitimate precursor-pending deferrals from explicit builder failures (`UNSIGNED_TX_BUILD_FAILED`). Dry-run never opens the evidence store. Exits `0` only when no blocking unresolved/unknown states, reset signals, RPC/seed errors, or builder failures exist.
+3. Without `--dry-run` (live mode; requires `--evidence-store <path>`), funds missing Friendbot accounts (`FriendbotClient` with Quickstart 502/503 warmup retry) and verifies both the Friendbot response and returned on-ledger `AccountEntry.accountId` match the requested public key via RPC `getAccountEntry`. Every funding must reach `funded_and_verified` or execution halts before composing. After re-reconciling, scheduled steps execute sequentially through the executor composition (in-memory signing, durable intent-first evidence, exactly-once submit, one observation when needed, halt on first non-success), then fresh post-run reconciliation verifies non-payment resources. Payment steps require `--allow-payments` and remain canonically `unknown` — exit `0` means successful execution with terminal payment evidence, not ledger convergence, and checkpoints are never written for payment manifests. SAC deployment and multi-request steps halt as unsupported (exit `7`). Friendbot funding is not recorded as executor attempt evidence (the service returns no source/sequence; see the CLI Usage Guide boundary note).
 
 ```bash
 reseed seed manifest.json --dry-run --json
-reseed seed manifest.json --friendbot-url http://localhost:8000/friendbot --write-checkpoint baseline.json --json
+reseed seed manifest.json --evidence-store ./evidence.json --friendbot-url http://localhost:8000/friendbot --write-checkpoint baseline.json --json
 ```
 
 ## Stable Exit Codes
 
 | Code | Name | Meaning |
 |---|---|---|
-| `0` | `SUCCESS` | Validation/plan/dry-run/verification/Friendbot seed succeeded with converged state |
+| `0` | `SUCCESS` | Validation/plan/dry-run/verification succeeded; for live seed execution, all scheduled steps succeeded with terminal evidence and post-run verification passed (payment steps remain canonically `unknown`) |
 | `1` | `INTERNAL_ERROR` | Unexpected runtime error (sanitized) |
 | `2` | `USAGE_ERROR` | Invalid CLI syntax, unknown command/flag, or missing manifest path |
 | `3` | `VALIDATION_ERROR` | Invalid JSON syntax, manifest schema/reference error, mainnet refusal, or DAG cycle |
