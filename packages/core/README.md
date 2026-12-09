@@ -70,7 +70,7 @@ Produces deterministic `ManifestDiagnostic` entries for `[schema:UNSUPPORTED_VER
 - **Ledger-as-Truth reconciler (`reconciler.ts`):** Consumes a read-only `LedgerStateReader` (satisfied structurally by `@reseed/stellar`'s `StellarRpcClient`) and classifies each plan step as `present`, `missing`, `drifted`, or `unknown` without ever signing or submitting transactions (`signed: false`, `submitted: false`).
   - Missing `env` root seeds or failing/incomplete RPC lookups (including `getNetwork`, `getLatestLedger`, or `getHealth`) always produce `unknown` rather than `missing`.
   - Both native XLM and issued-asset `payments[]` are classified as `unknown` with `PAYMENT_UNVERIFIABLE` and never emit automatic `payment` actions, because current ledger entry balances cannot prove whether specific transfers occurred without transaction history or a durable idempotency mechanism.
-  - `account.options.inflationDest` is reported as `unknown` with diagnostic `UNOBSERVABLE_INFLATION_DEST` because `DecodedAccountEntry` in `@reseed/stellar` does not currently decode `inflationDest`.
+  - `account.options.inflationDest` is reported as `unknown` with diagnostic `UNOBSERVABLE_INFLATION_DEST` because drift comparison for `inflationDest` is not yet implemented in the reconciler (see backlog item 023), even though the `@reseed/stellar` DTO decodes the field.
 - **Network reset detection (`reset-detector.ts`):** Compares optional `previousCheckpoint` against current `getNetwork`, `getLatestLedger`, and `getHealth` observations (`detectNetworkReset` / `inspectNetworkForReset`).
   - Returns `conflicting_history_detected` on same-sequence ledger hash divergence (`LEDGER_HASH_DIVERGENCE`) and `suspected_reset` on sequence regression with forward `closeTime` (`SEQUENCE_REGRESSION_FORWARD_TIME`), while keeping absent baselines, minor lag regressions without forward `closeTime`, failed essential RPC observations (`RPC_OBSERVATION_INCOMPLETE`), and missing accounts/contracts `inconclusive` / `not_detected`.
   - Optional `getHealth` failures do not discard usable `getNetwork` and `getLatestLedger` observations (`RPC_HEALTH_UNAVAILABLE` warning).
@@ -80,7 +80,7 @@ Produces deterministic `ManifestDiagnostic` entries for `[schema:UNSUPPORTED_VER
 
 - Custom smart contracts / `.wasm` deployment and initialization
 - Mainnet support and Horizon APIs
-- Transaction signing and RPC transaction submission (not yet implemented in `@reseed/stellar` or `@reseed/cli`)
+- Signing and transaction submission **inside `@reseed/core` itself**: this package stays pure (schema, planning, reconciliation, reset detection, scheduling/policy). In-memory signing and RPC submission live in `@reseed/stellar` and are executed by the CLI's executor composition in `apps/cli` (canonical `reseed apply`, deprecated `seed` alias), under ADR-0007 opt-in, evidence, and no-auto-retry rules. SAC deployment and multi-request steps are unsupported there and halt safely (exit `7`).
 
 ## Detailed Documentation
 

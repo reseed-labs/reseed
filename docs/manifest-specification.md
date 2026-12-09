@@ -205,7 +205,7 @@ Produces deterministic schema diagnostics (`UNSUPPORTED_VERSION`, `MAINNET_REFUS
 
 - **Secret hygiene:** Diagnostics and error constructors sanitize all output with `sanitizeErrorMessage`, stripping Stellar `S...` keys, Bearer tokens, URL credentials, and URL query strings.
 - **No floating-point money math:** Amounts and limits validate exact base-10 decimals and convert using `BigInt` stroops inside `@reseed/core` and `@reseed/stellar`.
-- **Execution limitations in Phase 1:**
-  - `payments[]` cannot be verified from Ledger-as-Truth `getAccountEntry` / `getTrustlineEntry` balances alone and are classified conservatively as `unknown` (`PAYMENT_UNVERIFIABLE`) during reconciliation.
-  - `account.options.inflationDest` is classified `unknown` (`UNOBSERVABLE_INFLATION_DEST`) because `@reseed/stellar`'s `DecodedAccountEntry` does not yet decode `inflationDest`.
-  - Custom smart contract (`.wasm`) deployment, Horizon APIs, transaction signing, and RPC transaction submission are excluded or unimplemented in the current Phase 1 codebase.
+- **Execution limitations (current Phase 2 boundary):**
+  - `payments[]` cannot be verified from Ledger-as-Truth `getAccountEntry` / `getTrustlineEntry` balances alone and are classified conservatively as `unknown` (`PAYMENT_UNVERIFIABLE`) during reconciliation. Live payment execution additionally requires explicit `--allow-payments`; payment steps remain canonically `unknown` even after execution, with ADR-0007 D6.4 evidence-based discharge applying only to checkpoint promotion.
+  - `account.options.inflationDest` is classified `unknown` (`UNOBSERVABLE_INFLATION_DEST`) because drift comparison for `inflationDest` is not yet implemented in the reconciler (backlog item 023), even though the `@reseed/stellar` DTO decodes the field.
+  - Transaction signing and RPC submission are implemented in `@reseed/stellar` and executed by the CLI (`reseed apply`, canonical; `reseed seed`, deprecated alias) under ADR-0007 safety rules (intent-first durable evidence, at-most-once submission, no automatic resubmission). `@reseed/core` itself remains pure and never signs or submits. SAC deployment and multi-request steps are unsupported in live execution (exit `7`); custom smart contract (`.wasm`) deployment, Horizon APIs, and mainnet support remain excluded.

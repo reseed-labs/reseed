@@ -118,16 +118,48 @@ incomplete. Checkpoints assist recovery but never replace live RPC queries.
 
 ## Current execution limits
 
-The `@reseed/stellar` library implements in-memory signing and bounded RPC
-submission (`sendTransaction` at most once, then bounded `getTransaction`
-polling). However, the CLI does not yet wire those capabilities into `seed`
-execution. Live `seed` still exits with `UNSUPPORTED_EXECUTION` (`7`) when
-non-Friendbot on-ledger actions are required.
+Phase 2 live execution is implemented. `reseed apply` is the canonical
+execution command and `reseed seed` remains a deprecated alias delegating to
+the exact same pipeline, safety controls, and exit codes (with a
+`SEED_DEPRECATED` warning). Live execution signs in memory, persists durable
+transaction-attempt evidence before submission, submits each transaction at
+most once, performs read-only recovery observation for unresolved attempts,
+and re-verifies against live RPC after execution. Ambiguous or timed-out
+submissions are never automatically resubmitted; they remain unresolved until
+transaction-specific evidence proves a terminal outcome.
 
-The CLI `apply`, `heal`, and `export` commands are not implemented. The canonical
-`apply` command and deprecated `seed` alias are described in ADR-0007 as Phase 2
-work, not current behavior. Custom `.wasm` contract deployment and invocation
-are non-goals; only protocol-native Stellar Asset Contracts (SACs) are in scope.
+Payments require explicit `--allow-payments` opt-in. Payment completion is
+never inferred from account/trustline balances or memo equality. Payment
+steps remain canonically `unknown` in reconciliation; under ADR-0007 D6.4
+their `unknown` state is discharged **for checkpoint promotion only** when
+every payment step has verified terminal-success evidence for its exact
+current identity (current run or prior recorded lineage) and all non-payment
+resources verify `present`. Verified `verify` cannot discharge payments
+because it does not use the executor evidence store.
+
+Network-reset recovery is explicit: the safe-abort default applies unless
+`--accept-reset` (live `apply`/`seed` with `--checkpoint`) accepts a blocking
+reset detection. Checkpoint promotion requires an explicit
+`--write-checkpoint` plus successful post-execution verification; a failed or
+incomplete run preserves the previous checkpoint bytes.
+
+SAC deployment and multi-request steps remain unsupported in live execution
+and halt safely with `UNSUPPORTED_EXECUTION` (`7`). The `heal` and `export`
+commands are not implemented. Custom `.wasm` contract deployment and
+invocation remain non-goals and out of scope.
+
+Two limitations are explicitly disclosed:
+
+- **Friendbot evidence:** Friendbot funding is submitted by the external
+  faucet service, not by Reseed's executor, and is **not** recorded as durable
+  transaction-attempt evidence. Funding is proven by returned account ID plus
+  post-funding on-ledger `getAccountEntry` verification only.
+- **Checkpoint durability:** checkpoint writes use a restrictive (`0600`)
+  temporary file in the destination directory, file `fsync`, and atomic
+  rename, but the checkpoint writer does **not** guarantee parent-directory
+  metadata durability after power loss (directory synchronization is a
+  separate hardening task). Atomic rename alone is not a power-loss
+  durability guarantee.
 
 ## Pre-1.0 status
 

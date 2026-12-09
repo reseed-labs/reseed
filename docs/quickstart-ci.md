@@ -10,8 +10,8 @@ Reseed intentionally isolates fast unit/governance tests from live Docker contai
 
 | Command | Config | Requires Docker | Scope |
 |---|---|---|---|
-| `npm run check` | [vitest.config.ts](../vitest.config.ts) | **No** | Runs `tsc -b tsconfig.json`, `tsc -p tsconfig.test.json --noEmit`, `eslint .`, and unit/governance suites (`14` test files / `112` tests). |
-| `npm run test:e2e` | [vitest.e2e.config.ts](../vitest.e2e.config.ts) | **Yes** | Runs `test/e2e/**/*.e2e.ts` against real disposable Stellar Quickstart containers (`1` test file / `4` tests). |
+| `npm run check` | [vitest.config.ts](../vitest.config.ts) | **No** | Runs `tsc -b tsconfig.json`, `tsc -p tsconfig.test.json --noEmit`, `eslint .`, and the unit/governance suites (22 test files under `apps/cli/test`, `packages/core/test`, `packages/stellar/test`, and `test/`). |
+| `npm run test:e2e` | [vitest.e2e.config.ts](../vitest.e2e.config.ts) | **Yes** | Runs `test/e2e/**/*.e2e.ts` against real disposable Stellar Quickstart containers (1 test file, 5 scenario tests). |
 
 Ordinary `npm run check` verifies strict TypeScript and ESLint boundaries across `test/e2e/**/*.ts` without starting containers, and unit-tests Quickstart image pinning rules via [quickstart-image-pinning.test.ts](../test/quickstart-image-pinning.test.ts).
 
