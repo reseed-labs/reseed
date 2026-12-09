@@ -122,8 +122,14 @@ function createFakeRpc(overrides: Partial<CliRpcClient> = {}): CliRpcClient {
   };
 }
 
-function sha256Hex(text: string): string {
-  return createHash("sha256").update(text, "utf8").digest("hex");
+// Hashes raw checkpoint file bytes for before/after equality checks only;
+// this is a file-integrity digest, never password hashing.
+function sha256Hex(data: Buffer): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+async function checkpointSha256(filePath: string): Promise<string> {
+  return sha256Hex(await readFile(filePath));
 }
 
 async function expectNoCheckpointTmpFiles(dir: string): Promise<void> {
@@ -1948,6 +1954,7 @@ describe("@reseed/cli commands, exit codes, and security", () => {
       const baselinePath = join(shapeDir, "checkpoint.json");
       const baselineText = `${JSON.stringify(shape.baseline, null, 2)}\n`;
       await writeFile(baselinePath, baselineText, "utf8");
+      const baselineHash = await checkpointSha256(baselinePath);
 
       const makeHarness = () => {
         const state = { fbFunded: false, created: false };
@@ -2015,7 +2022,7 @@ describe("@reseed/cli commands, exit codes, and security", () => {
       expect(abortOut.resetDetection.status).toBe(shape.status);
       expect(abortOut.resetDetection.reasonCode).toBe(shape.reasonCode);
       expect(abortOut.diagnostics.some((d) => d.code === "RESET_ACCEPTED")).toBe(false);
-      expect(sha256Hex(await readFile(baselinePath, "utf8"))).toBe(sha256Hex(baselineText));
+      expect(await checkpointSha256(baselinePath)).toBe(baselineHash);
 
       // With the flag: live reconciliation funds/creates only what is missing.
       const harness = makeHarness();
@@ -2111,6 +2118,7 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     const noWriteCpPath = join(noWriteDir, "checkpoint.json");
     const noWriteBaselineText = `${JSON.stringify(shapes[0]?.baseline, null, 2)}\n`;
     await writeFile(noWriteCpPath, noWriteBaselineText, "utf8");
+    const noWriteHash = await checkpointSha256(noWriteCpPath);
     const noWriteState = { fbFunded: false, created: false };
     const noWriteCap = captureIo();
     expect(
@@ -2165,7 +2173,7 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     };
     expect(noWriteOut.resetAccepted).toBe(true);
     expect(noWriteOut.checkpointWrittenTo).toBeUndefined();
-    expect(sha256Hex(await readFile(noWriteCpPath, "utf8"))).toBe(sha256Hex(noWriteBaselineText));
+    expect(await checkpointSha256(noWriteCpPath)).toBe(noWriteHash);
   });
 
   it("--accept-reset does not convert not_detected or inconclusive, and RPC failures still abort first", async () => {
@@ -2196,7 +2204,7 @@ describe("@reseed/cli commands, exit codes, and security", () => {
         2,
       )}\n`;
       await writeFile(path, text, "utf8");
-      return { path, text };
+      return { path, hash: await checkpointSha256(path) };
     };
 
     // not_detected + flag: normal execution, checkpoint writable, no RESET_ACCEPTED.
@@ -2263,7 +2271,7 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     expect(lagOut.resetDetection?.status).toBe("inconclusive");
     expect(lagOut.checkpointWrittenTo).toBeUndefined();
     expect(lagOut.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(true);
-    expect(sha256Hex(await readFile(lagBaseline.path, "utf8"))).toBe(sha256Hex(lagBaseline.text));
+    expect(await checkpointSha256(lagBaseline.path)).toBe(lagBaseline.hash);
 
     // RPC observation failure + flag: existing RPC-error gate aborts (exit 4)
     // before any funding/submission; the flag converts nothing.
@@ -2306,7 +2314,7 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     expect(rpcOut.resetAccepted).toBe(false);
     expect(rpcOut.diagnostics.some((d) => d.code === "RESET_ACCEPTED")).toBe(false);
     expect(rpcCap.stdoutLines.join("\n")).not.toContain(TEST_ONLY_FAKE_SECRET);
-    expect(sha256Hex(await readFile(rpcBaseline.path, "utf8"))).toBe(sha256Hex(rpcBaseline.text));
+    expect(await checkpointSha256(rpcBaseline.path)).toBe(rpcBaseline.hash);
   });
 
   it("--accept-reset failure injection preserves the checkpoint byte-for-byte with no temp leftovers", async () => {
@@ -2415,9 +2423,10 @@ describe("@reseed/cli commands, exit codes, and security", () => {
         2,
       )}\n`;
       await writeFile(cpPath, baselineText, "utf8");
+      const baselineHash = await checkpointSha256(cpPath);
       const evidencePath = join(caseDir, "evidence.json");
       const expectPreserved = async () => {
-        expect(sha256Hex(await readFile(cpPath, "utf8"))).toBe(sha256Hex(baselineText));
+        expect(await checkpointSha256(cpPath)).toBe(baselineHash);
         await expectNoCheckpointTmpFiles(caseDir);
       };
       const acceptArgs = (manifest: string, writePath: string = cpPath) => [
