@@ -2763,6 +2763,177 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     }
   });
 
+  it("--accept-reset preserves the full initial reset evidence on preflight and post-run failure paths", async () => {
+    const dir = await makeTempDir();
+    const pkA = getTestnetPk("ext-a");
+    const manifestPath = join(dir, "present-evidence.json");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        accounts: [{ alias: "ext-a", source: "external", publicKey: pkA }],
+      }),
+    );
+    const baselinePath = join(dir, "checkpoint.json");
+    await writeFile(
+      baselinePath,
+      `${JSON.stringify(
+        {
+          network: "testnet",
+          networkPassphrase: TESTNET_PASSPHRASE,
+          ledgerSequence: 999999,
+          ledgerId: "old-hash",
+          closeTime: "1699000000",
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+    const presentRpc = () =>
+      createFakeRpc({ getAccountEntry: (id) => Promise.resolve(accountEntry(id)) });
+
+    // Probe: the complete initial reset evidence object, captured via the
+    // read-only verify path against the same baseline and fake RPC.
+    const probeCap = captureIo();
+    expect(
+      await runCli(
+        ["verify", manifestPath, "--checkpoint", baselinePath, "--json"],
+        probeCap.io,
+        { createRpcClient: presentRpc },
+      ),
+    ).toBe(CLI_EXIT_CODES.RESET_DETECTED);
+    const probeOut = JSON.parse(probeCap.stdoutLines.join("\n")) as {
+      resetDetection: {
+        status: string;
+        reasonCode: string;
+        evidence: { currentCheckpoint?: { oldestLedger?: number } };
+      };
+    };
+    expect(probeOut.resetDetection.status).toBe("suspected_reset");
+    expect(probeOut.resetDetection.evidence.currentCheckpoint?.oldestLedger).toBe(100);
+    const expectedReset = probeOut.resetDetection;
+
+    // 1. Accepted reset followed by corrupt evidence-store preflight failure:
+    // the full initial evidence survives verbatim (not just status/reason).
+    const corruptPath = join(dir, "corrupt-evidence.json");
+    await writeFile(corruptPath, "{corrupt", "utf8");
+    const corruptCap = captureIo();
+    expect(
+      await runCli(
+        [
+          "apply",
+          manifestPath,
+          "--accept-reset",
+          "--checkpoint",
+          baselinePath,
+          "--evidence-store",
+          corruptPath,
+          "--json",
+        ],
+        corruptCap.io,
+        { createRpcClient: presentRpc },
+      ),
+    ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+    const corruptOut = JSON.parse(corruptCap.stdoutLines.join("\n")) as {
+      resetAccepted: boolean;
+      resetDetection?: unknown;
+      postExecutionResetDetection?: unknown;
+      diagnostics: { code: string }[];
+    };
+    expect(corruptOut.resetAccepted).toBe(true);
+    expect(corruptOut.diagnostics.some((d) => d.code === "RESET_ACCEPTED")).toBe(true);
+    expect(corruptOut.diagnostics.some((d) => d.code === "STORE_CORRUPT")).toBe(true);
+    expect(corruptOut.resetDetection).toEqual(expectedReset);
+    expect(corruptOut.postExecutionResetDetection).toBeUndefined();
+
+    // 1b. Same preservation when the evidence-store path is missing entirely.
+    const missingCap = captureIo();
+    expect(
+      await runCli(
+        ["apply", manifestPath, "--accept-reset", "--checkpoint", baselinePath, "--json"],
+        missingCap.io,
+        { createRpcClient: presentRpc },
+      ),
+    ).toBe(CLI_EXIT_CODES.USAGE_ERROR);
+    const missingOut = JSON.parse(missingCap.stdoutLines.join("\n")) as {
+      resetAccepted: boolean;
+      resetDetection?: unknown;
+      diagnostics: { code: string }[];
+    };
+    expect(missingOut.resetAccepted).toBe(true);
+    expect(missingOut.diagnostics.some((d) => d.code === "EVIDENCE_STORE_PATH_REQUIRED")).toBe(
+      true,
+    );
+    expect(missingOut.resetDetection).toEqual(expectedReset);
+
+    // 2. Accepted reset followed by post-run RPC failure (getHealth fails only
+    // on the post-execution reconciliation): exit 4, initial evidence kept
+    // under `resetDetection`, later observation additive-only and distinct.
+    const healthy = {
+      status: "healthy" as const,
+      latestLedger: 1200,
+      oldestLedger: 100,
+      ledgerRetentionWindow: 1000,
+    };
+    let healthCalls = 0;
+    const postCap = captureIo();
+    expect(
+      await runCli(
+        [
+          "apply",
+          manifestPath,
+          "--accept-reset",
+          "--checkpoint",
+          baselinePath,
+          "--write-checkpoint",
+          baselinePath,
+          "--evidence-store",
+          join(dir, "evidence-post.json"),
+          "--json",
+        ],
+        postCap.io,
+        {
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              getHealth: () => {
+                healthCalls += 1;
+                return healthCalls === 1
+                  ? Promise.resolve(healthy)
+                  : Promise.reject(new Error("health unavailable"));
+              },
+            }),
+        },
+      ),
+    ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+    const postOut = JSON.parse(postCap.stdoutLines.join("\n")) as {
+      resetAccepted: boolean;
+      resetDetection?: {
+        status: string;
+        evidence: { currentCheckpoint?: { oldestLedger?: number } };
+      };
+      postExecutionResetDetection?: {
+        status: string;
+        evidence: { currentCheckpoint?: { oldestLedger?: number } };
+      };
+      diagnostics: { code: string }[];
+    };
+    expect(postOut.resetAccepted).toBe(true);
+    expect(postOut.diagnostics.some((d) => d.code === "RESET_ACCEPTED")).toBe(true);
+    expect(postOut.diagnostics.some((d) => d.code === "RPC_OBSERVATION_FAILED")).toBe(true);
+    expect(postOut.resetDetection).toEqual(expectedReset);
+    // The later observation differs (no health data) and must not replace the
+    // initial evidence: initial keeps oldestLedger from the first reconcile.
+    expect(postOut.resetDetection?.evidence.currentCheckpoint?.oldestLedger).toBe(100);
+    expect(postOut.postExecutionResetDetection?.status).toBe("suspected_reset");
+    expect(postOut.postExecutionResetDetection?.evidence.currentCheckpoint?.oldestLedger).toBe(
+      undefined,
+    );
+    expect(postOut.postExecutionResetDetection).not.toEqual(postOut.resetDetection);
+  });
+
   it("seed parser-level failures carry SEED_DEPRECATED (JSON and human); apply and unrelated commands do not", async () => {
     const dir = await makeTempDir();
     const manifestPath = join(dir, "parser-fail.json");

@@ -673,6 +673,10 @@ export async function runCli(
             },
           ]
         : [];
+    // The complete initial reset evidence is preserved verbatim on every
+    // accepted-reset output path below. Later observations (Gate F refresh,
+    // post-execution) are exposed separately and never replace it.
+    const acceptedResetDetection = acceptedReset ? report.resetDetection : undefined;
 
     // Safe abort on blocking reset or RPC/seed errors before any Friendbot calls or unsigned tx builds.
     const blockingReset = report.resetDetection;
@@ -727,6 +731,9 @@ export async function runCli(
         exitCode: CLI_EXIT_CODES.RPC_OR_IO_ERROR,
         network: report.network,
         resetAccepted: acceptedReset,
+        ...(acceptedResetDetection !== undefined
+          ? { resetDetection: acceptedResetDetection }
+          : {}),
         ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
         summary: report.summary,
         diagnostics,
@@ -771,6 +778,9 @@ export async function runCli(
           exitCode: CLI_EXIT_CODES.USAGE_ERROR,
           network: report.network,
           resetAccepted: acceptedReset,
+          ...(acceptedResetDetection !== undefined
+            ? { resetDetection: acceptedResetDetection }
+            : {}),
           ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
           summary: report.summary,
           diagnostics,
@@ -835,6 +845,9 @@ export async function runCli(
               exitCode: CLI_EXIT_CODES.RPC_OR_IO_ERROR,
               network: report.network,
               resetAccepted: acceptedReset,
+              ...(acceptedResetDetection !== undefined
+                ? { resetDetection: acceptedResetDetection }
+                : {}),
               ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
               summary: report.summary,
               friendbotExecutions: [],
@@ -999,6 +1012,9 @@ export async function runCli(
             exitCode,
             network: remainingReport.network,
             resetAccepted: acceptedReset,
+            ...(acceptedResetDetection !== undefined
+              ? { resetDetection: acceptedResetDetection }
+              : {}),
             ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
             summary: remainingReport.summary,
             friendbotExecutions,
@@ -1321,9 +1337,16 @@ export async function runCli(
               : {}),
           })),
           actions: reportForPayload.actions,
-          ...(postReport?.resetDetection !== undefined
-            ? { resetDetection: postReport.resetDetection }
-            : {}),
+          // Accepted resets keep the initial evidence under `resetDetection`
+          // (from the emitLive base payload); the later observation, when
+          // present, is additive-only under its own field name.
+          ...(acceptedResetDetection !== undefined
+            ? postReport?.resetDetection !== undefined
+              ? { postExecutionResetDetection: postReport.resetDetection }
+              : {}
+            : postReport?.resetDetection !== undefined
+              ? { resetDetection: postReport.resetDetection }
+              : {}),
           ...(checkpointWrittenTo !== undefined ? { checkpointWrittenTo } : {}),
         },
         [
