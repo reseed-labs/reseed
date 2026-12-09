@@ -42,7 +42,7 @@ When you are done:
 docker stop reseed-quickstart
 ```
 
-### 3. Try the example manifest (offline + dry-run)
+### 3. Validate, verify & preview the example manifest
 
 [`examples/quickstart.manifest.json`](./examples/quickstart.manifest.json) uses an inline **test-only** seed — never reuse it for funded accounts or production keys. It also declares a native SAC deployment step and a Friendbot-funded deployer account. Do **not** run live `apply` against this fixture: live execution would Friendbot-fund and verify the deployer account first, then halt with exit `7` at the unsupported SAC step — leaving a half-applied fixture behind. Restrict this example to `validate`, `plan`, `verify`, and `apply --dry-run`:
 
@@ -85,7 +85,7 @@ Reseed treats the ledger — not local files — as the source of truth:
 - **Payments are opt-in.** Live payment execution requires `--allow-payments`; payment completion is never inferred from balances or memos, and payment steps remain canonically `unknown` in reconciliation.
 - **Evidence before submission.** Each executor transaction's intent is durably recorded before it is sent. Submission is single-shot per attempt; ambiguous outcomes are never automatically resubmitted and block further mutation until resolved read-only.
 - **Reset recovery is explicit.** Reset detection aborts safely by default; `--accept-reset` is the deliberate opt-in to recover against live state after a blocking detection (`inconclusive` results are never accepted).
-- **Checkpoints promote last.** A checkpoint is written only after successful execution and fresh post-execution verification. For payment manifests, ADR-0007 D6.4 additionally requires verified terminal-success evidence for every payment identity before promotion. A failed or incomplete run preserves the previous checkpoint bytes.
+- **Checkpoints promote last.** For live `apply`, a checkpoint is written only after successful execution and fresh post-execution verification; the read-only `verify` command can also write one after clean reconciliation when given `--write-checkpoint` explicitly. For payment manifests, ADR-0007 D6.4 additionally requires verified terminal-success evidence for every payment identity before promotion through live execution (`verify` itself cannot discharge payments). A failed or incomplete run preserves the previous checkpoint bytes.
 
 See [ADR-0007](./docs/adr/0007-ledger-as-source-of-truth.md) and the [Security Model](./docs/security-model.md) for details and disclosed limitations.
 
