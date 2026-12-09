@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { CLI_EXIT_CODES } from "@reseed/cli";
-import { detectNetworkReset, type LedgerCheckpoint } from "@reseed/core";
+import { detectNetworkReset, validateAttemptHistory, type LedgerCheckpoint } from "@reseed/core";
 import {
   StellarRpcClient,
   deriveAccountPublicKey,
@@ -650,5 +651,352 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     const jsonRedact = await runCliSubprocess(["validate", inlineSecretManifestPath, "--json"]);
     expect(jsonRedact.exitCode).toBe(CLI_EXIT_CODES.VALIDATION_ERROR);
     expect(jsonRedact.stdout).not.toContain(TEST_ONLY_E2E_FAKE_SECRET);
+  });
+
+  it("Scenario 6: payment executes on Quickstart, discharges by prior lineage across a real reset, and preserves checkpoint on unresolved evidence", async () => {
+    const env = { RESEED_TEST_SEED: TEST_ONLY_E2E_ROOT_SEED };
+    // Scenario-dedicated evidence store + checkpoint: isolated from the
+    // store shared by Scenarios 1–5, inside the suite temp workspace.
+    const paymentEvidencePath = join(workDir, "payment-evidence.json");
+    const paymentCheckpointPath = join(workDir, "payment-checkpoint.json");
+
+    interface PaymentRunOut {
+      signed: boolean;
+      submitted: boolean;
+      resetAccepted?: boolean;
+      checkpointWrittenTo?: string;
+      resetDetection?: {
+        status: string;
+        reasonCode: string;
+        evidence: {
+          previousCheckpoint?: { ledgerSequence: number; ledgerId: string };
+          currentCheckpoint?: { ledgerSequence: number; ledgerId: string };
+        };
+      };
+      postExecutionResetDetection?: { status: string };
+      verification?: {
+        nonPaymentStepsPresent: boolean;
+        ledgerConverged: boolean;
+        paymentEvidenceDischarge: {
+          applicable: boolean;
+          discharged: boolean;
+          payments: { stepId: string; discharged: boolean; attemptId?: string }[];
+        };
+      };
+      steps?: { id: string; status: string }[];
+      friendbotExecutions?: { alias: string; status: string }[];
+      diagnostics: { code: string }[];
+    }
+    interface PaymentAttemptRecord {
+      stepKind: string;
+      stage: string;
+      attemptId: string;
+      txHash: string;
+      ledger?: number;
+      outcome?: string;
+      getStatus?: string;
+      resultCode?: string;
+      [key: string]: unknown;
+    }
+    const parseRunOut = (stdout: string): PaymentRunOut | undefined => {
+      try {
+        return JSON.parse(stdout) as PaymentRunOut;
+      } catch {
+        return undefined;
+      }
+    };
+    const readPaymentAttempts = async (): Promise<PaymentAttemptRecord[]> => {
+      try {
+        const history = JSON.parse(await readFile(paymentEvidencePath, "utf8")) as {
+          attempts: PaymentAttemptRecord[];
+        };
+        return history.attempts.filter((a) => a.stepKind === "payment");
+      } catch {
+        return [];
+      }
+    };
+    const sha256OfFile = async (path: string): Promise<string> =>
+      createHash("sha256").update(await readFile(path)).digest("hex");
+    const accountSnapshot = async (rpc: StellarRpcClient, accountId: string) => {
+      const entry = await rpc.getAccountEntry(accountId);
+      if (entry === null) throw new Error(`account ${accountId} missing at snapshot time`);
+      return { sequence: entry.sequence, balanceStroops: entry.balanceStroops };
+    };
+
+    const rpcBefore = new StellarRpcClient("quickstart", { rpcUrl: qsOne.rpcUrl });
+
+    // Ensure the pre-reset ledger is at least 20 so a genesis container's
+    // sequence stays strictly below the promoted baseline (cf. Scenario 3).
+    let latestBefore = await rpcBefore.getLatestLedger();
+    if (latestBefore.sequence < 20) {
+      latestBefore = await qsOne.waitForNextLedgers(20, 60_000);
+    }
+    expect(latestBefore.sequence).toBeGreaterThanOrEqual(20);
+
+    // --- First invocation(s): execute the payment and promote (D6.4). ---
+    // A live send may halt on a pending single observation before ledger
+    // inclusion; re-invoking recovers via read-only observation of the same
+    // recorded attempt — it never permits a second payment submission.
+    let run1Out: PaymentRunOut | undefined;
+    let lastExit = -1;
+    let lastStdout = "";
+    let lastSequence = latestBefore.sequence;
+    for (let attemptNo = 0; attemptNo < 8 && run1Out === undefined; attemptNo += 1) {
+      const res = await runCliSubprocess(
+        [
+          "apply",
+          paymentManifestPath,
+          "--evidence-store",
+          paymentEvidencePath,
+          "--allow-payments",
+          "--write-checkpoint",
+          paymentCheckpointPath,
+          "--rpc-url",
+          qsOne.rpcUrl,
+          "--friendbot-url",
+          qsOne.friendbotUrl,
+          "--json",
+        ],
+        env,
+      );
+      lastExit = res.exitCode;
+      lastStdout = res.stdout;
+      lastSequence = (await rpcBefore.getLatestLedger()).sequence;
+      const paymentAttemptsSoFar = await readPaymentAttempts();
+      expect(
+        paymentAttemptsSoFar.length,
+        `payment attempts=${String(paymentAttemptsSoFar.length)} lastSeq=${String(lastSequence)} exit=${String(lastExit)} stdout=${res.stdout}`,
+      ).toBeLessThanOrEqual(1);
+      if (res.exitCode === CLI_EXIT_CODES.SUCCESS) {
+        run1Out = parseRunOut(res.stdout);
+        break;
+      }
+      expect(
+        res.exitCode,
+        `non-pending halt: lastSeq=${String(lastSequence)} exit=${String(lastExit)} stdout=${res.stdout}`,
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      const latestNow = await rpcBefore.getLatestLedger();
+      await qsOne.waitForNextLedgers(latestNow.sequence + 2, 60_000);
+    }
+    if (run1Out === undefined) {
+      throw new Error(
+        `payment did not reach SUCCESS within bounded loop: lastSeq=${String(lastSequence)} exit=${String(lastExit)} stdout=${lastStdout}`,
+      );
+    }
+    expect(run1Out.verification?.paymentEvidenceDischarge.applicable).toBe(true);
+    expect(run1Out.verification?.paymentEvidenceDischarge.discharged).toBe(true);
+    expect(run1Out.steps?.find((s) => s.id === "payment:0")?.status).toBe("unknown");
+    expect(run1Out.verification?.ledgerConverged).toBe(false);
+    expect(run1Out.checkpointWrittenTo).toBe(paymentCheckpointPath);
+    expect(run1Out.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(false);
+
+    const attemptsAfterRun1 = await readPaymentAttempts();
+    expect(attemptsAfterRun1).toHaveLength(1);
+    expect(attemptsAfterRun1[0]?.stage).toBe("success");
+    const paymentAttemptId = attemptsAfterRun1[0]?.attemptId;
+    const paymentTxHash = attemptsAfterRun1[0]?.txHash;
+    expect(paymentAttemptId).toBeDefined();
+    expect(paymentTxHash).toBeDefined();
+    expect(run1Out.verification?.paymentEvidenceDischarge.payments).toEqual([
+      { stepId: "payment:0", discharged: true, attemptId: paymentAttemptId },
+    ]);
+
+    // Wait for ledger inclusion to be visible before account snapshots.
+    const settleTarget =
+      attemptsAfterRun1[0]?.ledger ?? (await rpcBefore.getLatestLedger()).sequence;
+    await qsOne.waitForNextLedgers(settleTarget + 1, 60_000);
+    const deployerAfterRun1 = await accountSnapshot(rpcBefore, preResetDeployerPk);
+    const recipientAfterRun1 = await accountSnapshot(rpcBefore, preResetUserPk);
+    expect(deployerAfterRun1.sequence).toBeDefined();
+
+    const baselineRaw = await readFile(paymentCheckpointPath, "utf8");
+    const baselineHash = await sha256OfFile(paymentCheckpointPath);
+    const baselineParsed = JSON.parse(baselineRaw) as LedgerCheckpoint;
+    expect(baselineParsed.ledgerSequence).toBeGreaterThanOrEqual(20);
+
+    // --- Real reset: destroy the container, launch a fresh genesis one. ---
+    // Checkpoint and evidence files are not touched during replacement.
+    await destroyTrackedQuickstart(qsOne);
+    const qsThree = await launchTrackedQuickstart("payment-reset");
+    qsOne = qsThree;
+    await qsThree.waitForReady({ minLedgerSequence: 1, timeoutMs: 60_000 });
+    const rpcAfterReset = new StellarRpcClient("quickstart", { rpcUrl: qsThree.rpcUrl });
+    expect(await sha256OfFile(paymentCheckpointPath)).toBe(baselineHash);
+    const evidenceRawBeforeAbort = await readFile(paymentEvidencePath, "utf8");
+
+    const paymentApplyArgs = (extra: readonly string[]) => [
+      "apply",
+      paymentManifestPath,
+      "--evidence-store",
+      paymentEvidencePath,
+      "--allow-payments",
+      "--checkpoint",
+      paymentCheckpointPath,
+      "--write-checkpoint",
+      paymentCheckpointPath,
+      "--rpc-url",
+      qsThree.rpcUrl,
+      "--friendbot-url",
+      qsThree.friendbotUrl,
+      ...extra,
+      "--json",
+    ];
+
+    // --- Second invocation without --accept-reset: safe abort. ---
+    const abortRes = await runCliSubprocess(paymentApplyArgs([]), env);
+    expect(abortRes.exitCode).toBe(CLI_EXIT_CODES.RESET_DETECTED);
+    const abortOut = parseRunOut(abortRes.stdout);
+    expect(["suspected_reset", "conflicting_history_detected"]).toContain(
+      abortOut?.resetDetection?.status,
+    );
+    expect(abortOut?.submitted).toBe(false);
+    expect(abortOut?.resetAccepted).toBe(false);
+    expect(await readFile(paymentCheckpointPath, "utf8")).toBe(baselineRaw);
+    expect(await sha256OfFile(paymentCheckpointPath)).toBe(baselineHash);
+    expect(await readFile(paymentEvidencePath, "utf8")).toBe(evidenceRawBeforeAbort);
+
+    // --- Third invocation with --accept-reset: prior-lineage recovery. ---
+    const preRecoveryLatest = await rpcAfterReset.getLatestLedger();
+    const recoveryRes = await runCliSubprocess(paymentApplyArgs(["--accept-reset"]), env);
+    expect(recoveryRes.exitCode, `recovery stdout: ${recoveryRes.stdout}`).toBe(
+      CLI_EXIT_CODES.SUCCESS,
+    );
+    const recoveryOut = parseRunOut(recoveryRes.stdout);
+    expect(recoveryOut?.resetAccepted).toBe(true);
+    expect(recoveryOut?.diagnostics.some((d) => d.code === "RESET_ACCEPTED")).toBe(true);
+    expect(["suspected_reset", "conflicting_history_detected"]).toContain(
+      recoveryOut?.resetDetection?.status,
+    );
+    expect(recoveryOut?.resetDetection?.evidence.previousCheckpoint?.ledgerSequence).toBe(
+      baselineParsed.ledgerSequence,
+    );
+    expect(recoveryOut?.resetDetection?.evidence.previousCheckpoint?.ledgerId).toBe(
+      baselineParsed.ledgerId,
+    );
+    expect(recoveryOut?.postExecutionResetDetection?.status).toBe(
+      recoveryOut?.resetDetection?.status,
+    );
+    expect(recoveryOut?.verification?.nonPaymentStepsPresent).toBe(true);
+    expect(recoveryOut?.verification?.paymentEvidenceDischarge.discharged).toBe(true);
+    expect(recoveryOut?.verification?.paymentEvidenceDischarge.payments).toEqual([
+      { stepId: "payment:0", discharged: true, attemptId: paymentAttemptId },
+    ]);
+    expect(recoveryOut?.steps?.find((s) => s.id === "payment:0")?.status).toBe("unknown");
+    expect(recoveryOut?.steps?.find((s) => s.id === "account:deployer")?.status).toBe("present");
+    expect(recoveryOut?.steps?.find((s) => s.id === "account:faucet-user")?.status).toBe(
+      "present",
+    );
+    expect(recoveryOut?.verification?.ledgerConverged).toBe(false);
+    expect(recoveryOut?.submitted).toBe(false);
+    expect(recoveryOut?.checkpointWrittenTo).toBe(paymentCheckpointPath);
+    expect(recoveryOut?.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(
+      false,
+    );
+
+    // No second payment submission: durable evidence is unchanged in count,
+    // attempt identity, and transaction hash.
+    const attemptsAfterRecovery = await readPaymentAttempts();
+    expect(attemptsAfterRecovery).toHaveLength(1);
+    expect(attemptsAfterRecovery[0]?.attemptId).toBe(paymentAttemptId);
+    expect(attemptsAfterRecovery[0]?.txHash).toBe(paymentTxHash);
+    expect(attemptsAfterRecovery[0]?.stage).toBe("success");
+
+    // Freshness: the promoted checkpoint was produced from the post-recovery
+    // observation on the new chain — its sequence is at least the latest
+    // ledger sampled immediately before the recovery invocation, its ledger
+    // ID differs from the pre-reset baseline, and (when the chain has not
+    // advanced past it since) it equals the RPC-observed ledger ID.
+    const promotedRaw = await readFile(paymentCheckpointPath, "utf8");
+    expect(promotedRaw).not.toBe(baselineRaw);
+    const promoted = JSON.parse(promotedRaw) as LedgerCheckpoint;
+    expect(promoted.ledgerSequence).toBeGreaterThanOrEqual(preRecoveryLatest.sequence);
+    expect(promoted.ledgerId).not.toBe(baselineParsed.ledgerId);
+    const postRecoveryLatest = await rpcAfterReset.getLatestLedger();
+    expect(postRecoveryLatest.sequence).toBeGreaterThanOrEqual(promoted.ledgerSequence);
+    if (postRecoveryLatest.sequence === promoted.ledgerSequence) {
+      expect(postRecoveryLatest.id).toBe(promoted.ledgerId);
+    }
+
+    // --- Post-recovery: verify (non-payment) + idempotent payment repeat. ---
+    const verifyRes = await runCliSubprocess(
+      [
+        "verify",
+        friendbotManifestPath,
+        "--rpc-url",
+        qsThree.rpcUrl,
+        "--checkpoint",
+        paymentCheckpointPath,
+        "--json",
+      ],
+      env,
+    );
+    expect(verifyRes.exitCode).toBe(CLI_EXIT_CODES.SUCCESS);
+    const verifyOut = parseRunOut(verifyRes.stdout);
+    expect(verifyOut?.resetDetection?.status).toBe("not_detected");
+
+    const settleLatest = await rpcAfterReset.getLatestLedger();
+    await qsThree.waitForNextLedgers(settleLatest.sequence + 1, 60_000);
+    const deployerBeforeRepeat = await accountSnapshot(rpcAfterReset, preResetDeployerPk);
+    const recipientBeforeRepeat = await accountSnapshot(rpcAfterReset, preResetUserPk);
+    expect(recipientAfterRun1.balanceStroops).toBeDefined();
+
+    const repeatRes = await runCliSubprocess(paymentApplyArgs([]), env);
+    expect(repeatRes.exitCode, `repeat stdout: ${repeatRes.stdout}`).toBe(
+      CLI_EXIT_CODES.SUCCESS,
+    );
+    const repeatOut = parseRunOut(repeatRes.stdout);
+    expect(repeatOut?.friendbotExecutions).toEqual([]);
+    expect(repeatOut?.submitted).toBe(false);
+    expect(repeatOut?.verification?.paymentEvidenceDischarge.discharged).toBe(true);
+    expect(await readPaymentAttempts()).toHaveLength(1);
+
+    const settleLatest2 = await rpcAfterReset.getLatestLedger();
+    await qsThree.waitForNextLedgers(settleLatest2.sequence + 1, 60_000);
+    expect(await accountSnapshot(rpcAfterReset, preResetDeployerPk)).toEqual(
+      deployerBeforeRepeat,
+    );
+    expect(await accountSnapshot(rpcAfterReset, preResetUserPk)).toEqual(
+      recipientBeforeRepeat,
+    );
+
+    // --- Negative: unresolved (ambiguous) payment evidence preserves bytes. ---
+    const checkpointHashBeforeNegative = await sha256OfFile(paymentCheckpointPath);
+    const originalEvidenceRaw = await readFile(paymentEvidencePath, "utf8");
+    const mutatedHistory = JSON.parse(originalEvidenceRaw) as {
+      attempts: PaymentAttemptRecord[];
+    };
+    const mutatedAttempt = mutatedHistory.attempts.find((a) => a.stepKind === "payment");
+    if (mutatedAttempt === undefined) throw new Error("no payment attempt to mutate");
+    const realTxHash = mutatedAttempt.txHash;
+    const inventedTxHash = `${realTxHash.slice(0, 63)}${realTxHash.endsWith("0") ? "1" : "0"}`;
+    mutatedAttempt.txHash = inventedTxHash;
+    mutatedAttempt.stage = "ambiguous";
+    mutatedAttempt.outcome = "unknown";
+    mutatedAttempt.getStatus = "NOT_FOUND";
+    delete mutatedAttempt.resultCode;
+    const validated = validateAttemptHistory(mutatedHistory, "quickstart");
+    if (!validated.ok) {
+      throw new Error(`mutated history failed validation: ${JSON.stringify(validated.issues)}`);
+    }
+    const inventedObs = await rpcAfterReset.getTransactionStatus(inventedTxHash);
+    expect(inventedObs.outcome).toBe("pending");
+    expect(inventedObs.ambiguous).toBe(true);
+
+    try {
+      await writeFile(paymentEvidencePath, `${JSON.stringify(mutatedHistory, null, 2)}\n`, "utf8");
+      const negativeRes = await runCliSubprocess(paymentApplyArgs([]), env);
+      expect(negativeRes.exitCode, `negative stdout: ${negativeRes.stdout}`).toBe(
+        CLI_EXIT_CODES.RPC_OR_IO_ERROR,
+      );
+      const negativeOut = parseRunOut(negativeRes.stdout);
+      expect(negativeOut?.submitted).toBe(false);
+      expect(negativeOut?.verification?.paymentEvidenceDischarge.discharged).toBe(false);
+      expect(negativeRes.stdout).toContain("RECOVERY_UNRESOLVED");
+      expect(await sha256OfFile(paymentCheckpointPath)).toBe(checkpointHashBeforeNegative);
+      const workDirEntries = await readdir(workDir);
+      expect(workDirEntries.filter((name) => name.includes(".tmp-"))).toEqual([]);
+    } finally {
+      await writeFile(paymentEvidencePath, originalEvidenceRaw, "utf8");
+    }
   });
 });
