@@ -723,13 +723,54 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
       return { sequence: entry.sequence, balanceStroops: entry.balanceStroops };
     };
 
+    // Cumulative Scenario 6 deadline: comfortably inside the suite's 180s
+    // Vitest test timeout, leaving headroom for assertions and afterAll
+    // cleanup. Every ledger wait and recovery-loop iteration below is
+    // bounded by the remaining budget, so exhaustion fails here with
+    // diagnostics instead of surfacing as an opaque outer-timeout kill.
+    const scenarioDeadlineMs = Date.now() + 150_000;
+    let lastExit = -1;
+    let lastStdout = "";
+    let lastSequence = 0;
+    let lastAttemptNo = 0;
+    const assertWithinDeadline = (phase: string, minRemainingMs = 0): void => {
+      if (scenarioDeadlineMs - Date.now() <= minRemainingMs) {
+        throw new Error(
+          `Scenario 6 deadline exhausted during ${phase}: attempt=${String(lastAttemptNo)} lastSeq=${String(lastSequence)} exit=${String(lastExit)} stdout=${lastStdout.slice(0, 2000)}`,
+        );
+      }
+    };
+    const boundedWaitForLedgers = async (
+      instance: DisposableQuickstartInstance,
+      targetSequence: number,
+      capMs = 30_000,
+    ) => {
+      assertWithinDeadline(`waiting for ledger ${String(targetSequence)}`);
+      const remainingMs = scenarioDeadlineMs - Date.now();
+      try {
+        const latest = await instance.waitForNextLedgers(
+          targetSequence,
+          Math.min(capMs, remainingMs),
+        );
+        lastSequence = latest.sequence;
+        return latest;
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Scenario 6 ledger wait failed (target=${String(targetSequence)}, attempt=${String(lastAttemptNo)}, lastSeq=${String(lastSequence)}, exit=${String(lastExit)}): ${detail.slice(0, 500)} stdout=${lastStdout.slice(0, 2000)}`,
+          { cause: err },
+        );
+      }
+    };
+
     const rpcBefore = new StellarRpcClient("quickstart", { rpcUrl: qsOne.rpcUrl });
 
     // Ensure the pre-reset ledger is at least 20 so a genesis container's
     // sequence stays strictly below the promoted baseline (cf. Scenario 3).
     let latestBefore = await rpcBefore.getLatestLedger();
+    lastSequence = latestBefore.sequence;
     if (latestBefore.sequence < 20) {
-      latestBefore = await qsOne.waitForNextLedgers(20, 60_000);
+      latestBefore = await boundedWaitForLedgers(qsOne, 20, 60_000);
     }
     expect(latestBefore.sequence).toBeGreaterThanOrEqual(20);
 
@@ -738,10 +779,11 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     // inclusion; re-invoking recovers via read-only observation of the same
     // recorded attempt — it never permits a second payment submission.
     let run1Out: PaymentRunOut | undefined;
-    let lastExit = -1;
-    let lastStdout = "";
-    let lastSequence = latestBefore.sequence;
     for (let attemptNo = 0; attemptNo < 8 && run1Out === undefined; attemptNo += 1) {
+      lastAttemptNo = attemptNo + 1;
+      // Require enough remaining budget for one subprocess invocation (its
+      // own internal timeout is 60s) so the deadline error fires first.
+      assertWithinDeadline("payment recovery loop", 65_000);
       const res = await runCliSubprocess(
         [
           "apply",
@@ -776,11 +818,11 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
         `non-pending halt: lastSeq=${String(lastSequence)} exit=${String(lastExit)} stdout=${res.stdout}`,
       ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
       const latestNow = await rpcBefore.getLatestLedger();
-      await qsOne.waitForNextLedgers(latestNow.sequence + 2, 60_000);
+      await boundedWaitForLedgers(qsOne, latestNow.sequence + 2);
     }
     if (run1Out === undefined) {
       throw new Error(
-        `payment did not reach SUCCESS within bounded loop: lastSeq=${String(lastSequence)} exit=${String(lastExit)} stdout=${lastStdout}`,
+        `payment did not reach SUCCESS within bounded loop: attempt=${String(lastAttemptNo)} lastSeq=${String(lastSequence)} exit=${String(lastExit)} stdout=${lastStdout.slice(0, 2000)}`,
       );
     }
     expect(run1Out.verification?.paymentEvidenceDischarge.applicable).toBe(true);
@@ -804,7 +846,7 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     // Wait for ledger inclusion to be visible before account snapshots.
     const settleTarget =
       attemptsAfterRun1[0]?.ledger ?? (await rpcBefore.getLatestLedger()).sequence;
-    await qsOne.waitForNextLedgers(settleTarget + 1, 60_000);
+    await boundedWaitForLedgers(qsOne, settleTarget + 1);
     const deployerAfterRun1 = await accountSnapshot(rpcBefore, preResetDeployerPk);
     const recipientAfterRun1 = await accountSnapshot(rpcBefore, preResetUserPk);
     expect(deployerAfterRun1.sequence).toBeDefined();
@@ -819,7 +861,12 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     await destroyTrackedQuickstart(qsOne);
     const qsThree = await launchTrackedQuickstart("payment-reset");
     qsOne = qsThree;
-    await qsThree.waitForReady({ minLedgerSequence: 1, timeoutMs: 60_000 });
+    assertWithinDeadline("genesis container readiness");
+    const ready = await qsThree.waitForReady({
+      minLedgerSequence: 1,
+      timeoutMs: Math.min(60_000, scenarioDeadlineMs - Date.now()),
+    });
+    lastSequence = ready.latestLedger.sequence;
     const rpcAfterReset = new StellarRpcClient("quickstart", { rpcUrl: qsThree.rpcUrl });
     expect(await sha256OfFile(paymentCheckpointPath)).toBe(baselineHash);
     const evidenceRawBeforeAbort = await readFile(paymentEvidencePath, "utf8");
@@ -843,13 +890,17 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     ];
 
     // --- Second invocation without --accept-reset: safe abort. ---
+    assertWithinDeadline("reset-abort invocation");
     const abortRes = await runCliSubprocess(paymentApplyArgs([]), env);
+    lastExit = abortRes.exitCode;
+    lastStdout = abortRes.stdout;
     expect(abortRes.exitCode).toBe(CLI_EXIT_CODES.RESET_DETECTED);
     const abortOut = parseRunOut(abortRes.stdout);
     expect(["suspected_reset", "conflicting_history_detected"]).toContain(
       abortOut?.resetDetection?.status,
     );
     expect(abortOut?.submitted).toBe(false);
+    expect(abortOut?.friendbotExecutions ?? []).toEqual([]);
     expect(abortOut?.resetAccepted).toBe(false);
     expect(await readFile(paymentCheckpointPath, "utf8")).toBe(baselineRaw);
     expect(await sha256OfFile(paymentCheckpointPath)).toBe(baselineHash);
@@ -857,7 +908,11 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
 
     // --- Third invocation with --accept-reset: prior-lineage recovery. ---
     const preRecoveryLatest = await rpcAfterReset.getLatestLedger();
+    lastSequence = preRecoveryLatest.sequence;
+    assertWithinDeadline("accepted-reset invocation");
     const recoveryRes = await runCliSubprocess(paymentApplyArgs(["--accept-reset"]), env);
+    lastExit = recoveryRes.exitCode;
+    lastStdout = recoveryRes.stdout;
     expect(recoveryRes.exitCode, `recovery stdout: ${recoveryRes.stdout}`).toBe(
       CLI_EXIT_CODES.SUCCESS,
     );
@@ -935,12 +990,15 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     expect(verifyOut?.resetDetection?.status).toBe("not_detected");
 
     const settleLatest = await rpcAfterReset.getLatestLedger();
-    await qsThree.waitForNextLedgers(settleLatest.sequence + 1, 60_000);
+    await boundedWaitForLedgers(qsOne, settleLatest.sequence + 1);
     const deployerBeforeRepeat = await accountSnapshot(rpcAfterReset, preResetDeployerPk);
     const recipientBeforeRepeat = await accountSnapshot(rpcAfterReset, preResetUserPk);
     expect(recipientAfterRun1.balanceStroops).toBeDefined();
 
+    assertWithinDeadline("idempotent repeat invocation");
     const repeatRes = await runCliSubprocess(paymentApplyArgs([]), env);
+    lastExit = repeatRes.exitCode;
+    lastStdout = repeatRes.stdout;
     expect(repeatRes.exitCode, `repeat stdout: ${repeatRes.stdout}`).toBe(
       CLI_EXIT_CODES.SUCCESS,
     );
@@ -951,7 +1009,7 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     expect(await readPaymentAttempts()).toHaveLength(1);
 
     const settleLatest2 = await rpcAfterReset.getLatestLedger();
-    await qsThree.waitForNextLedgers(settleLatest2.sequence + 1, 60_000);
+    await boundedWaitForLedgers(qsOne, settleLatest2.sequence + 1);
     expect(await accountSnapshot(rpcAfterReset, preResetDeployerPk)).toEqual(
       deployerBeforeRepeat,
     );
@@ -984,7 +1042,10 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
 
     try {
       await writeFile(paymentEvidencePath, `${JSON.stringify(mutatedHistory, null, 2)}\n`, "utf8");
+      assertWithinDeadline("unresolved-evidence invocation");
       const negativeRes = await runCliSubprocess(paymentApplyArgs([]), env);
+      lastExit = negativeRes.exitCode;
+      lastStdout = negativeRes.stdout;
       expect(negativeRes.exitCode, `negative stdout: ${negativeRes.stdout}`).toBe(
         CLI_EXIT_CODES.RPC_OR_IO_ERROR,
       );
