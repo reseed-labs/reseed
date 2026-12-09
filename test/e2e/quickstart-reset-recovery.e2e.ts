@@ -39,16 +39,17 @@ interface CliExecResult {
 async function runCliSubprocess(
   args: readonly string[],
   envOverrides: Readonly<Record<string, string | undefined>> = {},
+  timeoutMs = 60_000,
 ): Promise<CliExecResult> {
   try {
     const { stdout, stderr } = await execFileAsync(process.execPath, [CLI_BIN_PATH, ...args], {
       cwd: ROOT,
       env: { ...process.env, ...envOverrides },
-      timeout: 60_000,
+      timeout: timeoutMs,
     });
     return { exitCode: 0, stdout, stderr };
   } catch (err) {
-    const execErr = err as { code?: unknown; stdout?: unknown; stderr?: unknown };
+    const execErr = err as { code?: unknown; stdout?: unknown; stderr?: unknown; killed?: unknown };
     if (typeof execErr.code === "number") {
       return {
         exitCode: execErr.code,
@@ -56,7 +57,14 @@ async function runCliSubprocess(
         stderr: typeof execErr.stderr === "string" ? execErr.stderr : "",
       };
     }
-    throw err;
+    // Non-exit-code failures (e.g. subprocess timeout kill): preserve any
+    // captured stdout on the thrown error so callers can diagnose them.
+    const failure = err instanceof Error ? err : new Error(String(err));
+    Object.assign(failure, {
+      stdout: typeof execErr.stdout === "string" ? execErr.stdout : "",
+      killed: execErr.killed === true,
+    });
+    throw failure;
   }
 }
 
@@ -763,6 +771,44 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
       }
     };
 
+    // Deadline-aware CLI subprocess wrapper for every Scenario 6 invocation:
+    // refuses to start when the budget is exhausted, bounds the subprocess
+    // by min(60s, remaining budget), and converts a subprocess timeout kill
+    // into a Scenario 6 deadline error carrying phase/attempt/sequence/exit
+    // and sanitized stdout instead of an opaque outer-timeout failure.
+    const runScenarioCli = async (
+      phase: string,
+      args: readonly string[],
+    ): Promise<CliExecResult> => {
+      assertWithinDeadline(phase);
+      const timeoutMs = Math.min(60_000, scenarioDeadlineMs - Date.now());
+      const startedAt = Date.now();
+      try {
+        const res = await runCliSubprocess(args, env, timeoutMs);
+        lastExit = res.exitCode;
+        lastStdout = res.stdout;
+        return res;
+      } catch (err) {
+        const capturedRaw =
+          err !== null && typeof err === "object" && "stdout" in err
+            ? (err as { stdout?: unknown }).stdout
+            : undefined;
+        const captured = typeof capturedRaw === "string" ? capturedRaw : "";
+        const killed =
+          err !== null && typeof err === "object" && "killed" in err
+            ? (err as { killed?: unknown }).killed === true
+            : false;
+        const elapsedMs = Date.now() - startedAt;
+        if (killed || elapsedMs >= timeoutMs - 250) {
+          throw new Error(
+            `Scenario 6 subprocess timed out during ${phase}: attempt=${String(lastAttemptNo)} lastSeq=${String(lastSequence)} exit=${String(lastExit)} timeoutMs=${String(timeoutMs)} stdout=${captured.slice(0, 2000)}`,
+            { cause: err },
+          );
+        }
+        throw err;
+      }
+    };
+
     const rpcBefore = new StellarRpcClient("quickstart", { rpcUrl: qsOne.rpcUrl });
 
     // Ensure the pre-reset ledger is at least 20 so a genesis container's
@@ -781,28 +827,20 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     let run1Out: PaymentRunOut | undefined;
     for (let attemptNo = 0; attemptNo < 8 && run1Out === undefined; attemptNo += 1) {
       lastAttemptNo = attemptNo + 1;
-      // Require enough remaining budget for one subprocess invocation (its
-      // own internal timeout is 60s) so the deadline error fires first.
-      assertWithinDeadline("payment recovery loop", 65_000);
-      const res = await runCliSubprocess(
-        [
-          "apply",
-          paymentManifestPath,
-          "--evidence-store",
-          paymentEvidencePath,
-          "--allow-payments",
-          "--write-checkpoint",
-          paymentCheckpointPath,
-          "--rpc-url",
-          qsOne.rpcUrl,
-          "--friendbot-url",
-          qsOne.friendbotUrl,
-          "--json",
-        ],
-        env,
-      );
-      lastExit = res.exitCode;
-      lastStdout = res.stdout;
+      const res = await runScenarioCli("payment recovery loop", [
+        "apply",
+        paymentManifestPath,
+        "--evidence-store",
+        paymentEvidencePath,
+        "--allow-payments",
+        "--write-checkpoint",
+        paymentCheckpointPath,
+        "--rpc-url",
+        qsOne.rpcUrl,
+        "--friendbot-url",
+        qsOne.friendbotUrl,
+        "--json",
+      ]);
       lastSequence = (await rpcBefore.getLatestLedger()).sequence;
       const paymentAttemptsSoFar = await readPaymentAttempts();
       expect(
@@ -890,10 +928,7 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     ];
 
     // --- Second invocation without --accept-reset: safe abort. ---
-    assertWithinDeadline("reset-abort invocation");
-    const abortRes = await runCliSubprocess(paymentApplyArgs([]), env);
-    lastExit = abortRes.exitCode;
-    lastStdout = abortRes.stdout;
+    const abortRes = await runScenarioCli("reset-abort invocation", paymentApplyArgs([]));
     expect(abortRes.exitCode).toBe(CLI_EXIT_CODES.RESET_DETECTED);
     const abortOut = parseRunOut(abortRes.stdout);
     expect(["suspected_reset", "conflicting_history_detected"]).toContain(
@@ -909,10 +944,10 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     // --- Third invocation with --accept-reset: prior-lineage recovery. ---
     const preRecoveryLatest = await rpcAfterReset.getLatestLedger();
     lastSequence = preRecoveryLatest.sequence;
-    assertWithinDeadline("accepted-reset invocation");
-    const recoveryRes = await runCliSubprocess(paymentApplyArgs(["--accept-reset"]), env);
-    lastExit = recoveryRes.exitCode;
-    lastStdout = recoveryRes.stdout;
+    const recoveryRes = await runScenarioCli(
+      "accepted-reset invocation",
+      paymentApplyArgs(["--accept-reset"]),
+    );
     expect(recoveryRes.exitCode, `recovery stdout: ${recoveryRes.stdout}`).toBe(
       CLI_EXIT_CODES.SUCCESS,
     );
@@ -973,18 +1008,15 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     }
 
     // --- Post-recovery: verify (non-payment) + idempotent payment repeat. ---
-    const verifyRes = await runCliSubprocess(
-      [
-        "verify",
-        friendbotManifestPath,
-        "--rpc-url",
-        qsThree.rpcUrl,
-        "--checkpoint",
-        paymentCheckpointPath,
-        "--json",
-      ],
-      env,
-    );
+    const verifyRes = await runScenarioCli("post-recovery verify invocation", [
+      "verify",
+      friendbotManifestPath,
+      "--rpc-url",
+      qsThree.rpcUrl,
+      "--checkpoint",
+      paymentCheckpointPath,
+      "--json",
+    ]);
     expect(verifyRes.exitCode).toBe(CLI_EXIT_CODES.SUCCESS);
     const verifyOut = parseRunOut(verifyRes.stdout);
     expect(verifyOut?.resetDetection?.status).toBe("not_detected");
@@ -995,10 +1027,7 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     const recipientBeforeRepeat = await accountSnapshot(rpcAfterReset, preResetUserPk);
     expect(recipientAfterRun1.balanceStroops).toBeDefined();
 
-    assertWithinDeadline("idempotent repeat invocation");
-    const repeatRes = await runCliSubprocess(paymentApplyArgs([]), env);
-    lastExit = repeatRes.exitCode;
-    lastStdout = repeatRes.stdout;
+    const repeatRes = await runScenarioCli("idempotent repeat invocation", paymentApplyArgs([]));
     expect(repeatRes.exitCode, `repeat stdout: ${repeatRes.stdout}`).toBe(
       CLI_EXIT_CODES.SUCCESS,
     );
@@ -1042,10 +1071,10 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
 
     try {
       await writeFile(paymentEvidencePath, `${JSON.stringify(mutatedHistory, null, 2)}\n`, "utf8");
-      assertWithinDeadline("unresolved-evidence invocation");
-      const negativeRes = await runCliSubprocess(paymentApplyArgs([]), env);
-      lastExit = negativeRes.exitCode;
-      lastStdout = negativeRes.stdout;
+      const negativeRes = await runScenarioCli(
+        "unresolved-evidence invocation",
+        paymentApplyArgs([]),
+      );
       expect(negativeRes.exitCode, `negative stdout: ${negativeRes.stdout}`).toBe(
         CLI_EXIT_CODES.RPC_OR_IO_ERROR,
       );
