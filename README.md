@@ -1,87 +1,134 @@
 # Reseed
 
-Reseed is an open-source Stellar and Soroban developer tool built for `quickstart`, `testnet`, and `futurenet` networks using Stellar RPC.
+Reseed is an open-source developer tool for deterministic Stellar test-environment fixtures. It declares desired state in a manifest, reconciles that state against live Stellar RPC ledger entries, executes supported classic operations safely, and recovers explicitly from network resets — without trusting local files as ledger truth.
 
-Reseed is an independent community project and is not affiliated with the Stellar Development Foundation.
+Reseed is RPC-only (plus Friendbot funding on supported test networks), supports `quickstart`, `testnet`, and `futurenet` only, and refuses mainnet everywhere. It is an independent community project, not affiliated with the Stellar Development Foundation, and remains pre-1.0.
 
-Status: Phase 2 in progress — library signing and RPC submission are implemented; CLI execution wiring is pending.
-
-## Supported Networks & Scope
-
-- **Supported networks:** `quickstart`, `testnet`, and `futurenet` only.
-- **Mainnet refusal:** Mainnet passphrases are refused across validation, planning, RPC guards, and CLI execution.
-- **RPC only:** Reseed communicates exclusively over Stellar RPC (plus Friendbot HTTP funding for supported test networks) and introduces no Horizon dependency.
-
-## Architecture Overview
-
-Reseed is structured as a strict three-layer TypeScript monorepo:
-
-- [`apps/cli`](./apps/cli/README.md) (`@reseed/cli`) — Parses CLI arguments, loads manifests and checkpoints, prints human-readable or `--json` diagnostics, enforces stable exit codes (`0`–`7`), and orchestrates `@reseed/core` and `@reseed/stellar` without direct Stellar SDK imports.
-- [`packages/core`](./packages/core/README.md) (`@reseed/core`) — Validates Manifest v1 files, resolves aliases and deterministic identities, compiles deterministic DAG execution plans, reconciles desired state against RPC ledger observations, and detects network resets.
-- [`packages/stellar`](./packages/stellar/README.md) (`@reseed/stellar`) — Encapsulates `@stellar/stellar-sdk` for network profiles, `reseed-kdf-v1` deterministic account derivation, canonical asset/SAC IDs, Stellar RPC calls, Friendbot funding, unsigned transaction envelope construction, in-memory signing, and bounded RPC submission.
-
-## Documentation
-
-- [Manifest Specification](./docs/manifest-specification.md) — Manifest v1 schema, validation rules, alias resolution, deterministic identity, and examples.
-- [CLI Usage Guide](./docs/cli-usage.md) — `validate`, `plan`, `verify`, and `seed` command reference, flags, `--json` output, checkpointing, and exit codes.
-- [Quickstart & CI Guide](./docs/quickstart-ci.md) — Local pinned Quickstart Docker setup, E2E test execution, reset detection/recovery, and GitHub Actions CI workflows.
-- [Example Quickstart Manifest](./examples/quickstart.manifest.json) — A runnable, quickstart-only manifest using an inline test-only seed.
-- [Security Model](./docs/security-model.md) — Trust boundaries, key handling, redaction, and honest security limits.
-- [Phase 1 Implementation Plan ADR](./docs/adr/0001-phase1-plan.md) — Architectural decisions, task breakdown, and dependency pins.
-- [ADR-0006: Deterministic Identity and In-Memory Signing](./docs/adr/0006-deterministic-identity.md) — Key encapsulation, in-memory signing, and best-effort zeroing limits.
-- [ADR-0007: Ledger as Source of Truth and Safe Execution](./docs/adr/0007-ledger-as-source-of-truth.md) — Payment safety, reset recovery, and execution boundaries.
+**Status:** Phase 2 execution is complete — the execution engine and CLI scope are merged. `reseed apply` is the canonical command; `reseed seed` remains supported as a deprecated alias. The project is pre-1.0, and not all backlog work is complete.
 
 ## Quick Start
 
 ### Prerequisites
 
 - Node.js `>= 22.12.0`
-- Running Docker daemon (required only for `npm run test:e2e`)
+- Docker (only for the local Quickstart container and the E2E suite)
 
-### Install, Check & Build
+### 1. Install and build
 
 ```bash
 npm ci
-npm run check
 npm run build
 ```
 
-### Validate, Plan, Verify & Seed
+### 2. Start a local Quickstart network
 
-The example manifest is quickstart-only and uses an inline **test-only** seed.
-Never reuse it for funded accounts or production keys.
+```bash
+docker run -d --rm \
+  -p 127.0.0.1:8000:8000 \
+  --name reseed-quickstart \
+  docker.io/stellar/quickstart@sha256:d44068b0032099bb3722c95f5ded46b715393a1a977edc56512aea79b44e3f8b \
+  --local --enable rpc
+```
+
+Wait until the RPC endpoint responds before running live RPC commands:
+
+```bash
+curl -s http://127.0.0.1:8000/rpc -d '{"jsonrpc":"2.0","id":1,"method":"getHealth","params":[]}'
+```
+
+When you are done:
+
+```bash
+docker stop reseed-quickstart
+```
+
+### 3. Try the example manifest (offline + dry-run)
+
+[`examples/quickstart.manifest.json`](./examples/quickstart.manifest.json) uses an inline **test-only** seed — never reuse it for funded accounts or production keys. It also declares a native SAC deployment step, which live execution does not support (it halts safely with exit `7`). The fixture is therefore suitable for `validate`, `plan`, `verify`, and `apply --dry-run` — not for a successful live `apply`:
 
 ```bash
 node ./apps/cli/dist/bin.js validate --manifest ./examples/quickstart.manifest.json
 node ./apps/cli/dist/bin.js plan --manifest ./examples/quickstart.manifest.json
-node ./apps/cli/dist/bin.js verify --manifest ./examples/quickstart.manifest.json --rpc-url http://localhost:8000/rpc
-node ./apps/cli/dist/bin.js seed --manifest ./examples/quickstart.manifest.json --rpc-url http://localhost:8000/rpc --dry-run
+node ./apps/cli/dist/bin.js verify --manifest ./examples/quickstart.manifest.json --rpc-url http://127.0.0.1:8000/rpc
+node ./apps/cli/dist/bin.js apply --manifest ./examples/quickstart.manifest.json --rpc-url http://127.0.0.1:8000/rpc --dry-run
 ```
 
-## Verification & Local Testing
+`--dry-run` previews reconciliation and unsigned transactions without calling Friendbot or submitting anything.
 
-### Unit Tests, Typecheck, and Governance Checks (No Docker Required)
+For a manifest whose operations are all supported live (no SAC deployment or multi-request steps), live execution additionally requires a durable evidence store:
 
 ```bash
+node ./apps/cli/dist/bin.js apply \
+  --manifest ./your-manifest.json \
+  --evidence-store ./evidence.json \
+  --rpc-url http://127.0.0.1:8000/rpc
+# Add --allow-payments only if the manifest deliberately contains payments.
+```
+
+## Commands at a glance
+
+| Command | Purpose |
+|---|---|
+| `validate` | Offline schema and cross-reference validation |
+| `plan` | Deterministic execution planning; optionally checks a checkpoint against live RPC |
+| `verify` | Read-only reconciliation of the manifest against live RPC state |
+| `apply` | Canonical execution pipeline: reconcile, fund, execute, re-verify |
+| `seed` | Deprecated alias for `apply` (identical behavior, plus a deprecation warning) |
+
+See the [CLI Usage Guide](./docs/cli-usage.md) for the full flag matrix, checkpoint and reset-recovery behavior, JSON output, and exit codes.
+
+## Safety model
+
+Reseed treats the ledger — not local files — as the source of truth:
+
+- **Mainnet is refused** in validation, planning, RPC configuration, signing, and execution.
+- **Payments are opt-in.** Live payment execution requires `--allow-payments`; payment completion is never inferred from balances or memos, and payment steps remain canonically `unknown` in reconciliation.
+- **Evidence before submission.** Each executor transaction's intent is durably recorded before it is sent. Submission is single-shot per attempt; ambiguous outcomes are never automatically resubmitted and block further mutation until resolved read-only.
+- **Reset recovery is explicit.** Reset detection aborts safely by default; `--accept-reset` is the deliberate opt-in to recover against live state after a blocking detection (`inconclusive` results are never accepted).
+- **Checkpoints promote last.** A checkpoint is written only after successful execution and fresh post-execution verification. For payment manifests, ADR-0007 D6.4 additionally requires verified terminal-success evidence for every payment identity before promotion. A failed or incomplete run preserves the previous checkpoint bytes.
+
+See [ADR-0007](./docs/adr/0007-ledger-as-source-of-truth.md) and the [Security Model](./docs/security-model.md) for details and disclosed limitations.
+
+## Architecture
+
+Reseed is a strict three-layer TypeScript monorepo:
+
+- [`apps/cli`](./apps/cli/README.md) (`@reseed/cli`) — argument parsing, manifest/checkpoint I/O, orchestration, executor composition, evidence persistence, and human/JSON output with stable exit codes.
+- [`packages/core`](./packages/core/README.md) (`@reseed/core`) — SDK-independent manifest validation, deterministic DAG planning, ledger reconciliation, reset detection, and scheduler/executor policy including three-part payment identity and discharge logic.
+- [`packages/stellar`](./packages/stellar/README.md) (`@reseed/stellar`) — the sole Stellar SDK boundary: networks and RPC, deterministic derivation, base64 XDR codecs/builders, Friendbot funding, in-memory signing, and bounded transaction submission.
+
+## Documentation
+
+- [Manifest Specification](./docs/manifest-specification.md) — Manifest v1 schema, validation rules, and resource types.
+- [CLI Usage Guide](./docs/cli-usage.md) — canonical `apply` (and deprecated `seed` alias) reference: flags, dry-run vs live execution, evidence store, checkpoints, reset recovery, and exit codes.
+- [Quickstart & CI Guide](./docs/quickstart-ci.md) — pinned Quickstart Docker setup, E2E execution, cleanup, and CI workflows.
+- [Security Model](./docs/security-model.md) — trust boundaries, key handling, redaction, and honest limitations.
+- [Example Quickstart Manifest](./examples/quickstart.manifest.json) — quickstart-only fixture for validate/plan/verify/dry-run (see the SAC caveat above).
+- [Contributing](./CONTRIBUTING.md) — setup, checks, pull-request and test-quality expectations.
+- [Security Policy](./SECURITY.md) — how to report vulnerabilities.
+- [Backlog Index](./docs/wave-backlog/INDEX.md) — planned work, dependencies, and file ownership.
+- [ADR-0006: Deterministic Identity and In-Memory Signing](./docs/adr/0006-deterministic-identity.md)
+- [ADR-0007: Ledger as Source of Truth and Safe Execution](./docs/adr/0007-ledger-as-source-of-truth.md)
+- Historical records: [ADR-0000 gap memo](./docs/adr/0000-gap-memo.md) and [ADR-0001 Phase 1 plan](./docs/adr/0001-phase1-plan.md) describe the project's origins and are not current-status documents.
+
+## Testing
+
+```bash
+# Typecheck, lint, and offline unit/governance tests (no Docker required)
 npm run check
+
+# TypeScript build
 npm run build
-```
 
-### Disposable Quickstart E2E Suite (Requires Docker)
-
-The E2E suite ([quickstart-reset-recovery.e2e.ts](./test/e2e/quickstart-reset-recovery.e2e.ts)) exercises the compiled CLI against disposable local `docker.io/stellar/quickstart` containers pinned by SHA-256 digest (`sha256:d44068b0032099bb3722c95f5ded46b715393a1a977edc56512aea79b44e3f8b`):
-
-```bash
-npm run build
+# Disposable Docker Quickstart E2E suite (Docker required)
 npm run test:e2e
 ```
 
-## Current Limitations & Explicit Non-Goals
+## Current limitations & non-goals
 
-Current execution covers Friendbot funding, RPC ledger verification, idempotent re-seeding, reset detection/recovery, secret redaction, unsigned `TransactionEnvelope` generation for dry-runs (`createAccount`, `setOptions`, `changeTrust`, `deploySac`), and live execution through the executor composition (in-memory signing, durable intent-first evidence, exactly-once submission) via canonical `reseed apply` (`reseed seed` remains as a deprecated alias).
-
-Explicit current limitations and non-goals:
-
-- **Live `apply` execution is wired through the executor composition:** `reseed apply` (canonical; `reseed seed` is a deprecated alias emitting `SEED_DEPRECATED`; live mode requires `--evidence-store <path>`) funds via Friendbot when needed, then executes scheduled steps through the composition/runner/adapter stack and re-verifies against live RPC. Unsupported operations (SAC deployment, multi-request steps) halt safely with exit `7`. The CLI `heal` and `export` commands are not implemented, `--accept-reset` provides explicit live recovery after a blocking reset detection (safe-abort remains the default without it; `inconclusive` results are never accepted), and payment-manifest checkpoint promotion requires ADR-0007 D6.4 discharge: every payment step must have verified terminal-success evidence for its exact current identity (current run or prior recorded lineage in the same evidence store) with all non-payment resources verified `present`, while payment steps themselves remain canonically `unknown`.
-- **No automatic payment verification:** Payments are classified conservatively as `unknown` during ledger-as-truth reconciliation because current ledger balances cannot prove individual payment transfers occurred.
-- **Non-goals:** Custom `.wasm` smart contract deployment or invocation, chain indexers, dashboards, contract upgrade history, Horizon support, and mainnet support.
+- Live SAC deployment and multi-request steps are unsupported and halt safely (exit `7`); custom `.wasm` deployment/invocation is out of scope.
+- The `heal` and `export` commands are not implemented.
+- Payments remain `unknown` in ordinary reconciliation: balances cannot prove individual payment completion. The `verify` command likewise cannot discharge payments, because it does not use the executor evidence store.
+- Friendbot funding is performed by the external faucet and does not create durable executor-attempt evidence; accounts are proven usable by post-funding ledger verification instead.
+- Checkpoint writes use a restrictive temporary file, file fsync, and atomic rename, but do not guarantee parent-directory metadata durability after power loss.
+- Non-goals: mainnet support, Horizon, custom smart contracts, chain indexers, dashboards, and contract upgrade history.
