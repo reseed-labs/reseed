@@ -44,7 +44,7 @@ docker stop reseed-quickstart
 
 ### 3. Try the example manifest (offline + dry-run)
 
-[`examples/quickstart.manifest.json`](./examples/quickstart.manifest.json) uses an inline **test-only** seed — never reuse it for funded accounts or production keys. It also declares a native SAC deployment step, which live execution does not support (it halts safely with exit `7`). The fixture is therefore suitable for `validate`, `plan`, `verify`, and `apply --dry-run` — not for a successful live `apply`:
+[`examples/quickstart.manifest.json`](./examples/quickstart.manifest.json) uses an inline **test-only** seed — never reuse it for funded accounts or production keys. It also declares a native SAC deployment step and a Friendbot-funded deployer account. Do **not** run live `apply` against this fixture: live execution would Friendbot-fund and verify the deployer account first, then halt with exit `7` at the unsupported SAC step — leaving a half-applied fixture behind. Restrict this example to `validate`, `plan`, `verify`, and `apply --dry-run`:
 
 ```bash
 node ./apps/cli/dist/bin.js validate --manifest ./examples/quickstart.manifest.json
