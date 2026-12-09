@@ -1280,25 +1280,64 @@ export async function runCli(
       let checkpointWrittenTo: string | undefined;
       const writePath = parsed.writeCheckpointPath;
       if (writePath !== undefined) {
-        if (
+        // ADR-0007 D6.4 checkpoint-promotion eligibility. Payment steps stay
+        // canonically `unknown` in reconciliation; for promotion only, that
+        // status is discharged when every payment step has verified terminal
+        // success evidence for its exact current identity (this run or prior
+        // recorded lineage, via evaluatePaymentDischarge over reloaded
+        // validated attempts) and every non-payment step verifies present.
+        // Exit SUCCESS already implies most conditions; each is re-checked
+        // explicitly (defense in depth) before any file is touched.
+        const allUnknownStepsArePayments =
+          postReport !== undefined &&
+          postReport.steps.every((s) => s.status !== "unknown" || s.step.kind === "payment");
+        const everyPaymentStepUnknown =
+          postReport !== undefined &&
+          hasPaymentSteps &&
+          postReport.steps
+            .filter((s) => s.step.kind === "payment")
+            .every((s) => s.status === "unknown");
+        const paymentDischargeSatisfied =
+          !hasPaymentSteps ||
+          (everyPaymentStepUnknown && discharge?.applicable === true && discharge.discharged);
+        const checkpointEligible =
           exitCode === CLI_EXIT_CODES.SUCCESS &&
           postReport !== undefined &&
           postReport.currentCheckpoint !== undefined &&
+          !hasRpcOrSeedError(postReport) &&
+          !(isResetBlockingStatus(postReport.resetDetection) && !acceptedReset) &&
           postReport.resetDetection?.status !== "inconclusive" &&
-          postReport.summary.unknown === 0 &&
-          !hasPaymentSteps
-        ) {
+          nonPaymentPresent &&
+          allUnknownStepsArePayments &&
+          paymentDischargeSatisfied &&
+          !unresolvedAttempts;
+        if (checkpointEligible && postReport?.currentCheckpoint !== undefined) {
           await writeCheckpointJsonFile(writePath, postReport.currentCheckpoint);
           checkpointWrittenTo = writePath;
         } else {
+          const checkpointSkipReason =
+            hasPaymentSteps && discharge?.applicable === true && !discharge.discharged
+              ? "payment evidence discharge is incomplete: every payment step requires verified terminal-success evidence for its exact current identity (from this run or prior recorded lineage), while canonical payment status remains 'unknown'"
+              : unresolvedAttempts
+                ? "unresolved transaction attempts remain after evidence reload"
+                : evidenceReloadError !== undefined ||
+                    postReport === undefined ||
+                    postReport.currentCheckpoint === undefined
+                  ? "post-execution verification or evidence reload was incomplete"
+                  : postReport.resetDetection?.status === "inconclusive"
+                    ? "reset verification is inconclusive"
+                    : hasRpcOrSeedError(postReport)
+                      ? "RPC or root-seed errors occurred during post-execution verification"
+                      : isResetBlockingStatus(postReport.resetDetection) && !acceptedReset
+                        ? "a blocking network reset remains unaccepted"
+                        : !nonPaymentPresent || !allUnknownStepsArePayments
+                          ? "non-payment resources did not all verify present after execution"
+                          : "RPC observations, reconciliation state, or reset verification was incomplete or unknown";
           liveDiagnostics.push({
             severity: "warning",
             phase: "cli",
             code: "CHECKPOINT_WRITE_SKIPPED",
-            message:
-              hasPaymentSteps && exitCode === CLI_EXIT_CODES.SUCCESS
-                ? "Skipped writing checkpoint: payment steps remain 'unknown' in canonical reconciliation; checkpoint promotion for payment manifests requires ADR-0007 D5.5/D6.4 discharge (separate unit)."
-                : "Skipped writing checkpoint because RPC observations, reconciliation state, or reset verification was incomplete or unknown.",
+            message: `Skipped writing checkpoint: ${checkpointSkipReason}.`,
           });
         }
       }
@@ -1353,7 +1392,7 @@ export async function runCli(
           `${executionNoun} (live, signed=${String(signedAny)}, submitted=${String(submittedAny)}, network=${reportForPayload.network}): execution=${runResult.status}, present=${String(reportForPayload.summary.present)}, missing=${String(reportForPayload.summary.missing)}, drifted=${String(reportForPayload.summary.drifted)}, unknown=${String(reportForPayload.summary.unknown)}.`,
           ...(exitCode === CLI_EXIT_CODES.SUCCESS && hasPaymentSteps
             ? [
-                "Execution succeeded: non-payment resources verified present and payment evidence discharged. Payment steps remain unknown in canonical reconciliation (balance-unverifiable) — this is not ledger convergence, and no checkpoint was written for this payment manifest.",
+                "Execution succeeded: non-payment resources verified present and payment evidence discharged for checkpoint promotion only. Payment steps remain unknown in canonical reconciliation (balance-unverifiable) — exact transaction evidence discharges the promotion requirement, not ledger convergence.",
               ]
             : []),
           ...friendbotExecutions.map(
@@ -1422,7 +1461,7 @@ export async function runCli(
         code: "CHECKPOINT_WRITE_SKIPPED",
         message:
           hasPaymentSteps && exitCode === CLI_EXIT_CODES.SUCCESS
-            ? "Skipped writing checkpoint: payment steps remain 'unknown' in canonical reconciliation; checkpoint promotion for payment manifests requires ADR-0007 D5.5/D6.4 discharge (separate unit)."
+            ? "Skipped writing checkpoint: dry-run mode never writes checkpoints; payment checkpoint promotion additionally requires ADR-0007 D6.4 discharge in a live run, and canonical payment status remains 'unknown'."
             : "Skipped writing checkpoint because RPC observations, reconciliation state, or reset verification was incomplete or unknown.",
       });
     }

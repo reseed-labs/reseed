@@ -1077,7 +1077,7 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     expect(out.diagnostics.some((d) => d.code === "EXECUTOR_PAYMENT_OPT_IN_REQUIRED")).toBe(true);
   });
 
-  it("live seed with opt-in executes the payment, exits 0 without convergence claim, and leaves checkpoint bytes unchanged", async () => {
+  it("live seed with opt-in executes the payment, exits 0 without convergence claim, and promotes the checkpoint on D6.4 discharge", async () => {
     const dir = await makeTempDir();
     const manifestPath = join(dir, "pay-optin.json");
     const cpPath = join(dir, "checkpoint.json");
@@ -1137,9 +1137,633 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     expect(out.verification.ledgerConverged).toBe(false);
     expect(out.verification.paymentEvidenceDischarge.discharged).toBe(true);
     expect(out.steps.find((s) => s.id === "payment:0")?.status).toBe("unknown");
-    expect(out.checkpointWrittenTo).toBeUndefined();
-    expect(out.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(true);
-    expect(await readFile(cpPath, "utf8")).toBe(sentinel);
+    expect(out.checkpointWrittenTo).toBe(cpPath);
+    expect(out.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(false);
+    const promoted = JSON.parse(await readFile(cpPath, "utf8")) as {
+      network: string;
+      ledgerSequence: number;
+      ledgerId: string;
+    };
+    expect(promoted.network).toBe("testnet");
+    expect(promoted.ledgerSequence).toBe(1200);
+    expect(promoted.ledgerId).toBe("ledger-1200");
+    expect(await readFile(cpPath, "utf8")).not.toBe(sentinel);
+    await expectNoCheckpointTmpFiles(dir);
+  });
+
+  it("prior payment lineage discharges across an accepted reset without resubmission and promotes", async () => {
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "pay-lineage.json");
+    const evidencePath = join(dir, "evidence.json");
+    const run1CpPath = join(dir, "run1-checkpoint.json");
+    const baselinePath = join(dir, "baseline-checkpoint.json");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+        accounts: [
+          { alias: "a", source: "derived" },
+          { alias: "b", source: "derived" },
+        ],
+        payments: [{ from: "a", to: "b", asset: "native", amount: "5" }],
+      }),
+    );
+    // Pre-reset baseline: blocking (suspected) against the fake live RPC
+    // (latest ledger 1200 at closeTime 1700001000).
+    await writeFile(
+      baselinePath,
+      `${JSON.stringify(
+        {
+          network: "testnet",
+          networkPassphrase: TESTNET_PASSPHRASE,
+          ledgerSequence: 999999,
+          ledgerId: "old-hash",
+          closeTime: "1699000000",
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+    const paymentAttempts = async () => {
+      const history = JSON.parse(await readFile(evidencePath, "utf8")) as {
+        attempts: { stepKind: string; stage: string; attemptId: string }[];
+      };
+      return history.attempts.filter((a) => a.stepKind === "payment");
+    };
+
+    // Invocation 1: payment executes and persists validated success evidence.
+    const sendSpy1 = vi.fn(() => Promise.reject(new Error("transport after send")));
+    const cap1 = captureIo();
+    expect(
+      await runCli(
+        [
+          "apply",
+          manifestPath,
+          "--evidence-store",
+          evidencePath,
+          "--allow-payments",
+          "--write-checkpoint",
+          run1CpPath,
+          "--json",
+        ],
+        cap1.io,
+        {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy1,
+            }),
+        },
+      ),
+    ).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(sendSpy1).toHaveBeenCalledTimes(1);
+    const out1 = JSON.parse(cap1.stdoutLines.join("\n")) as {
+      checkpointWrittenTo?: string;
+      verification: {
+        paymentEvidenceDischarge: {
+          discharged: boolean;
+          payments: { attemptId?: string }[];
+        };
+      };
+    };
+    expect(out1.checkpointWrittenTo).toBe(run1CpPath);
+    expect(out1.verification.paymentEvidenceDischarge.discharged).toBe(true);
+    const firstAttemptId = out1.verification.paymentEvidenceDischarge.payments[0]?.attemptId;
+    expect(firstAttemptId).toBeDefined();
+    expect(await paymentAttempts()).toHaveLength(1);
+
+    // Invocation 2: accepted reset, same evidence store, same payment.
+    const sendSpy2 = vi.fn(() => Promise.reject(new Error("must not resubmit")));
+    const cap2 = captureIo();
+    expect(
+      await runCli(
+        [
+          "apply",
+          manifestPath,
+          "--accept-reset",
+          "--checkpoint",
+          baselinePath,
+          "--write-checkpoint",
+          baselinePath,
+          "--evidence-store",
+          evidencePath,
+          "--allow-payments",
+          "--json",
+        ],
+        cap2.io,
+        {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy2,
+            }),
+        },
+      ),
+    ).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(sendSpy2).not.toHaveBeenCalled();
+    const out2 = JSON.parse(cap2.stdoutLines.join("\n")) as {
+      resetAccepted: boolean;
+      submitted: boolean;
+      checkpointWrittenTo?: string;
+      resetDetection: { status: string; evidence: { previousCheckpoint?: { ledgerSequence: number } } };
+      postExecutionResetDetection?: { status: string };
+      verification: {
+        nonPaymentStepsPresent: boolean;
+        ledgerConverged: boolean;
+        paymentEvidenceDischarge: {
+          discharged: boolean;
+          payments: { stepId: string; discharged: boolean; attemptId?: string }[];
+        };
+      };
+      steps: { id: string; status: string }[];
+      diagnostics: { code: string }[];
+    };
+    expect(out2.resetAccepted).toBe(true);
+    expect(out2.resetDetection.status).toBe("suspected_reset");
+    expect(out2.resetDetection.evidence.previousCheckpoint?.ledgerSequence).toBe(999999);
+    expect(out2.postExecutionResetDetection?.status).toBe("suspected_reset");
+    expect(out2.submitted).toBe(false);
+    expect(out2.verification.nonPaymentStepsPresent).toBe(true);
+    expect(out2.verification.paymentEvidenceDischarge.discharged).toBe(true);
+    expect(out2.verification.paymentEvidenceDischarge.payments).toEqual([
+      { stepId: "payment:0", discharged: true, attemptId: firstAttemptId },
+    ]);
+    expect(out2.verification.ledgerConverged).toBe(false);
+    expect(out2.steps.find((s) => s.id === "payment:0")?.status).toBe("unknown");
+    expect(out2.diagnostics.some((d) => d.code === "RESET_ACCEPTED")).toBe(true);
+    expect(out2.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(false);
+    expect(out2.checkpointWrittenTo).toBe(baselinePath);
+    const promoted = JSON.parse(await readFile(baselinePath, "utf8")) as {
+      ledgerSequence: number;
+      ledgerId: string;
+    };
+    expect(promoted.ledgerSequence).toBe(1200);
+    expect(promoted.ledgerId).toBe("ledger-1200");
+    // Still exactly one payment attempt in durable evidence: no resubmission.
+    expect(await paymentAttempts()).toHaveLength(1);
+    expect((await paymentAttempts())[0]?.attemptId).toBe(firstAttemptId);
+    await expectNoCheckpointTmpFiles(dir);
+  });
+
+  it("payment promotion preserves the checkpoint byte-for-byte on every ineligible outcome", async () => {
+    const root = await makeTempDir();
+    const bPk = getTestnetPk("b");
+
+    const writeManifest = async (name: string, value: unknown) => {
+      const path = join(root, name);
+      await writeFile(path, JSON.stringify(value));
+      return path;
+    };
+    const payManifestPath = await writeManifest("pay.json", {
+      version: 1,
+      network: "testnet",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [
+        { alias: "a", source: "derived" },
+        { alias: "b", source: "derived" },
+      ],
+      payments: [{ from: "a", to: "b", asset: "native", amount: "5" }],
+    });
+    const pay6ManifestPath = await writeManifest("pay6.json", {
+      version: 1,
+      network: "testnet",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [
+        { alias: "a", source: "derived" },
+        { alias: "b", source: "derived" },
+      ],
+      payments: [{ from: "a", to: "b", asset: "native", amount: "6" }],
+    });
+    const payCBManifestPath = await writeManifest("pay-cb.json", {
+      version: 1,
+      network: "testnet",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [
+        { alias: "a", source: "derived" },
+        { alias: "b", source: "derived" },
+        { alias: "c", source: "derived" },
+      ],
+      payments: [{ from: "c", to: "b", asset: "native", amount: "5" }],
+    });
+    const twoPayManifestPath = await writeManifest("pay-two.json", {
+      version: 1,
+      network: "testnet",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [
+        { alias: "a", source: "derived" },
+        { alias: "b", source: "derived" },
+        { alias: "c", source: "derived" },
+      ],
+      payments: [
+        { from: "a", to: "b", asset: "native", amount: "5" },
+        { from: "a", to: "c", asset: "native", amount: "5" },
+      ],
+    });
+
+    const env = { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED };
+    const pendingObs = (txHash: string): TransactionObservationResult => ({
+      outcome: "unknown",
+      ambiguous: true,
+      network: "testnet",
+      txHash,
+      getStatus: "NOT_FOUND",
+      diagnostic: "not found yet",
+    });
+    const failedObs = (txHash: string): TransactionObservationResult => ({
+      outcome: "failed",
+      ambiguous: false,
+      network: "testnet",
+      txHash,
+      getStatus: "FAILED",
+      resultCode: "txFailed",
+      ledger: 1200,
+      diagnostic: "terminal failure",
+    });
+
+    const makeCase = async (name: string) => {
+      const caseDir = join(root, name);
+      await mkdir(caseDir, { recursive: true });
+      const cpPath = join(caseDir, "checkpoint.json");
+      await writeFile(
+        cpPath,
+        `${JSON.stringify(
+          {
+            network: "testnet",
+            networkPassphrase: TESTNET_PASSPHRASE,
+            ledgerSequence: 1000,
+            ledgerId: "hash-1000",
+            closeTime: "1700000000",
+          },
+          null,
+          2,
+        )}\n`,
+        "utf8",
+      );
+      const beforeHash = await checkpointSha256(cpPath);
+      const evidencePath = join(caseDir, "evidence.json");
+      const expectPreserved = async () => {
+        expect(await checkpointSha256(cpPath)).toBe(beforeHash);
+        await expectNoCheckpointTmpFiles(caseDir);
+      };
+      const args = (manifest: string, extra: readonly string[] = []) => [
+        "apply",
+        manifest,
+        "--evidence-store",
+        evidencePath,
+        "--allow-payments",
+        "--write-checkpoint",
+        cpPath,
+        ...extra,
+        "--json",
+      ];
+      return { caseDir, cpPath, evidencePath, expectPreserved, args };
+    };
+
+    const presentDeps = (sendSpy: CliRpcClient["sendSignedTransaction"]) => ({
+      env,
+      createRpcClient: () =>
+        createFakeRpc({
+          getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+          sendSignedTransaction: sendSpy,
+        }),
+    });
+
+    // Establishes a successful payment in the case evidence store (run 1).
+    // Deliberately no --write-checkpoint here: the case sentinel must remain
+    // the byte-for-byte reference for the run-under-test that follows.
+    const seedSuccess = async (
+      c: Awaited<ReturnType<typeof makeCase>>,
+      manifest: string = payManifestPath,
+    ) => {
+      const sendSpy = vi.fn(() => Promise.reject(new Error("transport after send")));
+      const cap = captureIo();
+      expect(
+        await runCli(
+          ["apply", manifest, "--evidence-store", c.evidencePath, "--allow-payments", "--json"],
+          cap.io,
+          presentDeps(sendSpy),
+        ),
+      ).toBe(CLI_EXIT_CODES.SUCCESS);
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+    };
+
+    // 1. Ambiguous/pending payment observation.
+    {
+      const c = await makeCase("ambiguous");
+      const sendSpy = vi.fn(() => Promise.reject(new Error("transport after send")));
+      const cap = captureIo();
+      expect(
+        await runCli(c.args(payManifestPath), cap.io, {
+          env,
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy,
+              getTransactionStatus: (txHash) => Promise.resolve(pendingObs(txHash)),
+            }),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      expect(cap.stdoutLines.join("\n")).toContain("CHECKPOINT_WRITE_SKIPPED");
+      await c.expectPreserved();
+    }
+
+    // 2. Terminal failure observation.
+    {
+      const c = await makeCase("terminal-failure");
+      const sendSpy = vi.fn(() => Promise.reject(new Error("transport after send")));
+      const cap = captureIo();
+      expect(
+        await runCli(c.args(payManifestPath), cap.io, {
+          env,
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy,
+              getTransactionStatus: (txHash) => Promise.resolve(failedObs(txHash)),
+            }),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      await c.expectPreserved();
+    }
+
+    // 3. Incomplete success evidence (SUCCESS status but wrong result code):
+    // discharge must refuse; checkpoint bytes unchanged either way.
+    {
+      const c = await makeCase("incomplete-success");
+      const sendSpy = vi.fn(() => Promise.reject(new Error("transport after send")));
+      const cap = captureIo();
+      const exit = await runCli(c.args(payManifestPath), cap.io, {
+        env,
+        createRpcClient: () =>
+          createFakeRpc({
+            getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+            sendSignedTransaction: sendSpy,
+            getTransactionStatus: (txHash) =>
+              Promise.resolve({
+                outcome: "success" as const,
+                ambiguous: false,
+                network: "testnet" as const,
+                txHash,
+                getStatus: "SUCCESS" as const,
+                resultCode: "txFailed",
+                ledger: 1200,
+                diagnostic: "contradictory evidence",
+              }),
+          }),
+      });
+      expect(exit).not.toBe(CLI_EXIT_CODES.SUCCESS);
+      await c.expectPreserved();
+    }
+
+    // 4. Mismatched fingerprint: same payment slot, changed amount in run 2.
+    {
+      const c = await makeCase("fingerprint-mismatch");
+      await seedSuccess(c);
+      const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+      const cap = captureIo();
+      expect(await runCli(c.args(pay6ManifestPath), cap.io, presentDeps(sendSpy))).toBe(
+        CLI_EXIT_CODES.RECONCILIATION_MISMATCH,
+      );
+      expect(sendSpy).not.toHaveBeenCalled();
+      expect(cap.stdoutLines.join("\n")).toContain("CHECKPOINT_WRITE_SKIPPED");
+      await c.expectPreserved();
+    }
+
+    // 5. Unmatched prior history: recorded a->b payment absent from run 2 (c->b).
+    {
+      const c = await makeCase("unmatched-history");
+      await seedSuccess(c);
+      const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+      const cap = captureIo();
+      expect(await runCli(c.args(payCBManifestPath), cap.io, presentDeps(sendSpy))).toBe(
+        CLI_EXIT_CODES.RECONCILIATION_MISMATCH,
+      );
+      expect(sendSpy).not.toHaveBeenCalled();
+      await c.expectPreserved();
+    }
+
+    // 6. Multi-payment: second payment stays pending -> nothing promotes.
+    {
+      const c = await makeCase("multi-payment");
+      let observations = 0;
+      const sendSpy = vi.fn(() => Promise.reject(new Error("transport after send")));
+      const cap = captureIo();
+      expect(
+        await runCli(c.args(twoPayManifestPath), cap.io, {
+          env,
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy,
+              getTransactionStatus: (txHash) => {
+                observations += 1;
+                return Promise.resolve(observations === 1 ? {
+                  outcome: "success" as const,
+                  ambiguous: false,
+                  network: "testnet" as const,
+                  txHash,
+                  getStatus: "SUCCESS" as const,
+                  resultCode: "txSuccess",
+                  ledger: 1200,
+                  diagnostic: "",
+                } : pendingObs(txHash));
+              },
+            }),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      expect(sendSpy).toHaveBeenCalledTimes(2);
+      await c.expectPreserved();
+    }
+
+    // 7. Non-payment resource missing in the post-execution report.
+    {
+      const c = await makeCase("nonpayment-missing-post");
+      let sent = false;
+      const sendSpy = vi.fn(() => {
+        sent = true;
+        return Promise.reject(new Error("transport after send"));
+      });
+      const cap = captureIo();
+      const exit = await runCli(c.args(payManifestPath), cap.io, {
+        env,
+        createRpcClient: () =>
+          createFakeRpc({
+            getAccountEntry: (id) =>
+              Promise.resolve(id === bPk && sent ? null : accountEntry(id)),
+            sendSignedTransaction: sendSpy,
+          }),
+      });
+      expect(exit).toBe(CLI_EXIT_CODES.RECONCILIATION_MISMATCH);
+      const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+        verification: { paymentEvidenceDischarge: { discharged: boolean } };
+        diagnostics: { code: string; message: string }[];
+      };
+      expect(out.verification.paymentEvidenceDischarge.discharged).toBe(true);
+      expect(out.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(true);
+      await c.expectPreserved();
+    }
+
+    // 8. Inconclusive reset verification blocks promotion even when discharged.
+    {
+      const c = await makeCase("inconclusive");
+      const lagCpPath = join(c.caseDir, "lag-checkpoint.json");
+      await writeFile(
+        lagCpPath,
+        `${JSON.stringify(
+          {
+            network: "testnet",
+            networkPassphrase: TESTNET_PASSPHRASE,
+            ledgerSequence: 1300,
+            ledgerId: "lag-hash",
+            closeTime: "1700002000",
+          },
+          null,
+          2,
+        )}\n`,
+        "utf8",
+      );
+      const sendSpy = vi.fn(() => Promise.reject(new Error("transport after send")));
+      const cap = captureIo();
+      expect(
+        await runCli(
+          c.args(payManifestPath, ["--checkpoint", lagCpPath]),
+          cap.io,
+          presentDeps(sendSpy),
+        ),
+      ).toBe(CLI_EXIT_CODES.SUCCESS);
+      const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+        checkpointWrittenTo?: string;
+        diagnostics: { code: string }[];
+      };
+      expect(out.checkpointWrittenTo).toBeUndefined();
+      expect(out.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(true);
+      await c.expectPreserved();
+    }
+
+    // 9. Post-run RPC failure (getHealth fails only after execution).
+    {
+      const c = await makeCase("post-run-rpc");
+      const healthy = {
+        status: "healthy" as const,
+        latestLedger: 1200,
+        oldestLedger: 100,
+        ledgerRetentionWindow: 1000,
+      };
+      let healthCalls = 0;
+      const sendSpy = vi.fn(() => Promise.reject(new Error("transport after send")));
+      const cap = captureIo();
+      expect(
+        await runCli(c.args(payManifestPath), cap.io, {
+          env,
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              getHealth: () => {
+                healthCalls += 1;
+                return healthCalls === 1
+                  ? Promise.resolve(healthy)
+                  : Promise.reject(new Error("health unavailable"));
+              },
+              sendSignedTransaction: sendSpy,
+            }),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      await c.expectPreserved();
+    }
+
+    // 10. Post-run evidence reload failure.
+    {
+      const c = await makeCase("evidence-reload");
+      const sendSpy = vi.fn(() => Promise.reject(new Error("transport after send")));
+      const cap = captureIo();
+      expect(
+        await runCli(c.args(payManifestPath), cap.io, {
+          env,
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy,
+            }),
+          createEvidenceStore: (path, network) => {
+            const real = createFilesystemExecutorEvidenceStore({ path, network });
+            let loads = 0;
+            const failing: ExecutorEvidenceStore = {
+              load: () => {
+                loads += 1;
+                return loads >= 3
+                  ? Promise.reject(
+                      new ExecutorEvidenceStoreError(
+                        "STORE_CORRUPT",
+                        "Evidence store is corrupt or mismatched.",
+                      ),
+                    )
+                  : real.load();
+              },
+              persist: (attempt) => real.persist(attempt),
+              withHistory: (fn) => real.withHistory(fn),
+            };
+            return failing;
+          },
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      await c.expectPreserved();
+    }
+
+    // 11. Corrupt and locked evidence stores fail at preflight.
+    {
+      const corrupt = await makeCase("corrupt-store");
+      await writeFile(corrupt.evidencePath, "{corrupt", "utf8");
+      const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+      const cap1 = captureIo();
+      expect(await runCli(corrupt.args(payManifestPath), cap1.io, presentDeps(sendSpy))).toBe(
+        CLI_EXIT_CODES.RPC_OR_IO_ERROR,
+      );
+      expect(sendSpy).not.toHaveBeenCalled();
+      await corrupt.expectPreserved();
+
+      const locked = await makeCase("locked-store");
+      await writeFile(`${locked.evidencePath}.lock`, "", "utf8");
+      const cap2 = captureIo();
+      expect(await runCli(locked.args(payManifestPath), cap2.io, presentDeps(sendSpy))).toBe(
+        CLI_EXIT_CODES.RPC_OR_IO_ERROR,
+      );
+      expect(cap2.stdoutLines.join("\n")).toContain("LOCK_CONTENDED");
+      await locked.expectPreserved();
+      await rm(`${locked.evidencePath}.lock`, { force: true });
+    }
+
+    // 12. No --write-checkpoint: discharged payment still writes nothing.
+    {
+      const c = await makeCase("no-write-path");
+      const sendSpy = vi.fn(() => Promise.reject(new Error("transport after send")));
+      const cap = captureIo();
+      expect(
+        await runCli(
+          [
+            "apply",
+            payManifestPath,
+            "--evidence-store",
+            c.evidencePath,
+            "--allow-payments",
+            "--json",
+          ],
+          cap.io,
+          presentDeps(sendSpy),
+        ),
+      ).toBe(CLI_EXIT_CODES.SUCCESS);
+      const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+        checkpointWrittenTo?: string;
+        diagnostics: { code: string }[];
+      };
+      expect(out.checkpointWrittenTo).toBeUndefined();
+      expect(out.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(false);
+      await c.expectPreserved();
+    }
   });
 
   it("live seed halts before composition when Friendbot funding is unverified", async () => {
