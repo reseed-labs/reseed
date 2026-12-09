@@ -21,6 +21,7 @@ export type ParsedCliAction =
       readonly writeCheckpointPath?: string;
       readonly dryRun: boolean;
       readonly allowPayments: boolean;
+      readonly acceptReset: boolean;
       readonly evidenceStorePath?: string;
     };
 
@@ -46,6 +47,7 @@ Options:
       --write-checkpoint <path>  Save observed LedgerCheckpoint JSON (apply/seed/verify)
       --dry-run                  Preview execution reconciliation & unsigned XDR without Friendbot calls (apply/seed)
       --allow-payments           Explicitly authorize payment execution (apply/seed only; ADR-0007 D3.1)
+      --accept-reset             Accept a detected network reset and recover against live RPC (apply/seed live only; requires --checkpoint; ADR-0007 D5.2)
       --evidence-store <path>    Durable executor evidence store file (apply/seed only; required for live execution)
   -h, --help                     Show this help message
   -v, --version                  Show CLI version
@@ -85,6 +87,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
         "write-checkpoint": { type: "string" },
         "dry-run": { type: "boolean", default: false },
         "allow-payments": { type: "boolean", default: false },
+        "accept-reset": { type: "boolean", default: false },
         "evidence-store": { type: "string" },
         help: { type: "boolean", short: "h", default: false },
         version: { type: "boolean", short: "v", default: false },
@@ -165,6 +168,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
   const dryRun = parsed.values["dry-run"] === true;
   const json = parsed.values["json"] === true;
   const allowPayments = parsed.values["allow-payments"] === true;
+  const acceptReset = parsed.values["accept-reset"] === true;
   const evidenceStorePath =
     typeof parsed.values["evidence-store"] === "string"
       ? parsed.values["evidence-store"]
@@ -178,6 +182,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       writeCheckpointPath !== undefined ||
       dryRun ||
       allowPayments ||
+      acceptReset ||
       evidenceStorePath !== undefined
     ) {
       throw new CliOperationError(
@@ -192,12 +197,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       writeCheckpointPath !== undefined ||
       dryRun ||
       allowPayments ||
+      acceptReset ||
       evidenceStorePath !== undefined
     ) {
       throw new CliOperationError(
         CLI_EXIT_CODES.USAGE_ERROR,
         "UNSUPPORTED_FLAG_FOR_COMMAND",
-        'Command "plan" does not accept --friendbot-url, --write-checkpoint, --dry-run, --allow-payments, or --evidence-store.',
+        'Command "plan" does not accept --friendbot-url, --write-checkpoint, --dry-run, --allow-payments, --accept-reset, or --evidence-store.',
       );
     }
     if (rpcUrl !== undefined && checkpointPath === undefined) {
@@ -208,11 +214,38 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       );
     }
   } else if (rawCommand === "verify") {
-    if (friendbotUrl !== undefined || dryRun || allowPayments || evidenceStorePath !== undefined) {
+    if (
+      friendbotUrl !== undefined ||
+      dryRun ||
+      allowPayments ||
+      acceptReset ||
+      evidenceStorePath !== undefined
+    ) {
       throw new CliOperationError(
         CLI_EXIT_CODES.USAGE_ERROR,
         "UNSUPPORTED_FLAG_FOR_COMMAND",
-        'Command "verify" is read-only and does not accept --friendbot-url, --dry-run, --allow-payments, or --evidence-store.',
+        'Command "verify" is read-only and does not accept --friendbot-url, --dry-run, --allow-payments, --accept-reset, or --evidence-store.',
+      );
+    }
+  } else if (acceptReset) {
+    // `apply`/`seed` only (other commands rejected above): live recovery
+    // requires a baseline checkpoint to accept against and cannot be previewed.
+    if (dryRun) {
+      throw new CliOperationError(
+        CLI_EXIT_CODES.USAGE_ERROR,
+        "UNSUPPORTED_FLAG_FOR_COMMAND",
+        'Command "' +
+          rawCommand +
+          '" does not accept --accept-reset together with --dry-run; reset recovery is a live-only operation.',
+      );
+    }
+    if (checkpointPath === undefined) {
+      throw new CliOperationError(
+        CLI_EXIT_CODES.USAGE_ERROR,
+        "UNSUPPORTED_FLAG_FOR_COMMAND",
+        'Command "' +
+          rawCommand +
+          '" requires --checkpoint <path> together with --accept-reset so the detected reset is evaluated against the prior baseline.',
       );
     }
   }
@@ -228,6 +261,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
     ...(writeCheckpointPath !== undefined ? { writeCheckpointPath } : {}),
     dryRun,
     allowPayments,
+    acceptReset,
     ...(evidenceStorePath !== undefined ? { evidenceStorePath } : {}),
   };
 }

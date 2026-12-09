@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -10,6 +11,7 @@ import {
   getExpectedPassphrase,
   type DecodedAccountEntry,
   type FriendbotFundingResult,
+  type TransactionObservationResult,
 } from "@reseed/stellar";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -118,6 +120,15 @@ function createFakeRpc(overrides: Partial<CliRpcClient> = {}): CliRpcClient {
       }),
     ...overrides,
   };
+}
+
+function sha256Hex(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+async function expectNoCheckpointTmpFiles(dir: string): Promise<void> {
+  const entries = await readdir(dir);
+  expect(entries.filter((name) => name.includes(".tmp-"))).toEqual([]);
 }
 
 function accountEntry(accountId: string): DecodedAccountEntry {
@@ -1822,17 +1833,18 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     }
   });
 
-  it("help lists apply as canonical and seed as deprecated; --accept-reset remains rejected for both", async () => {
+  it("help lists apply as canonical and seed as deprecated; --accept-reset is scoped to apply/seed live recovery", async () => {
     const helpCap = captureIo();
     expect(await runCli(["--help"], helpCap.io)).toBe(CLI_EXIT_CODES.SUCCESS);
     const help = helpCap.stdoutLines.join("\n");
     expect(help).toContain("apply");
     expect(help).toContain("seed");
     expect(help).toContain("Deprecated alias");
-    expect(help).not.toContain("--accept-reset");
+    expect(help).toContain("--accept-reset");
 
     const dir = await makeTempDir();
     const manifestPath = join(dir, "accept-reset.json");
+    const cpPath = join(dir, "checkpoint.json");
     const pkA = getTestnetPk("ext-a");
     await writeFile(
       manifestPath,
@@ -1842,11 +1854,903 @@ describe("@reseed/cli commands, exit codes, and security", () => {
         accounts: [{ alias: "ext-a", source: "external", publicKey: pkA }],
       }),
     );
+
+    // apply/seed accept the flag only with --checkpoint and never with --dry-run.
     for (const command of ["apply", "seed"] as const) {
+      const noCheckpointCap = captureIo();
+      expect(
+        await runCli([command, manifestPath, "--accept-reset", "--json"], noCheckpointCap.io, {}),
+      ).toBe(CLI_EXIT_CODES.USAGE_ERROR);
+
+      const dryRunCap = captureIo();
+      expect(
+        await runCli(
+          [command, manifestPath, "--accept-reset", "--dry-run", "--checkpoint", cpPath, "--json"],
+          dryRunCap.io,
+          {},
+        ),
+      ).toBe(CLI_EXIT_CODES.USAGE_ERROR);
+      const dryRunOut = JSON.parse(dryRunCap.stdoutLines.join("\n")) as {
+        diagnostics: { code: string }[];
+      };
+      expect(dryRunOut.diagnostics.some((d) => d.code === "SEED_DEPRECATED")).toBe(
+        command === "seed",
+      );
+    }
+
+    // validate / plan / verify reject the flag outright.
+    for (const args of [
+      ["validate", manifestPath, "--accept-reset", "--json"],
+      ["plan", manifestPath, "--checkpoint", cpPath, "--accept-reset", "--json"],
+      ["verify", manifestPath, "--checkpoint", cpPath, "--accept-reset", "--json"],
+    ]) {
+      const cap = captureIo();
+      expect(await runCli(args, cap.io, {})).toBe(CLI_EXIT_CODES.USAGE_ERROR);
+    }
+  });
+
+  it("--accept-reset recovers both blocking reset shapes against live state and promotes only with --write-checkpoint", async () => {
+    const dir = await makeTempDir();
+    const manifestPath = join(dir, "accept-reset-recovery.json");
+    const presentPk = getTestnetPk("present-acct");
+    const fbPk = getTestnetPk("fb-acct");
+    const createdPk = getTestnetPk("created-acct");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+        accounts: [
+          { alias: "present-acct", source: "derived", funding: { method: "friendbot" } },
+          { alias: "fb-acct", source: "derived", funding: { method: "friendbot" } },
+          {
+            alias: "created-acct",
+            source: "derived",
+            funding: { method: "createAccount", from: "present-acct", startingBalance: "20" },
+          },
+        ],
+      }),
+    );
+
+    const shapes = [
+      {
+        label: "suspected",
+        command: "apply" as const,
+        status: "suspected_reset",
+        reasonCode: "SEQUENCE_REGRESSION_FORWARD_TIME",
+        baseline: {
+          network: "testnet",
+          networkPassphrase: TESTNET_PASSPHRASE,
+          ledgerSequence: 999999,
+          ledgerId: "old-hash",
+          closeTime: "1699000000",
+        },
+      },
+      {
+        label: "conflicting",
+        command: "seed" as const,
+        status: "conflicting_history_detected",
+        reasonCode: "LEDGER_HASH_DIVERGENCE",
+        baseline: {
+          network: "testnet",
+          networkPassphrase: TESTNET_PASSPHRASE,
+          ledgerSequence: 1200,
+          ledgerId: "different-hash-1200",
+          closeTime: "1700001000",
+        },
+      },
+    ];
+
+    for (const shape of shapes) {
+      const shapeDir = join(dir, shape.label);
+      await mkdir(shapeDir, { recursive: true });
+      const baselinePath = join(shapeDir, "checkpoint.json");
+      const baselineText = `${JSON.stringify(shape.baseline, null, 2)}\n`;
+      await writeFile(baselinePath, baselineText, "utf8");
+
+      const makeHarness = () => {
+        const state = { fbFunded: false, created: false };
+        const fundSpy = vi.fn((accountId: string) => {
+          state.fbFunded = true;
+          return Promise.resolve({
+            status: "funded",
+            network: "testnet",
+            accountId,
+            endpointUrl: "https://friendbot.stellar.org/",
+            attempts: 1,
+            transactionHash: "a".repeat(64),
+            accountVerifiedOnLedger: false,
+          } as FriendbotFundingResult);
+        });
+        const sendSpy = vi.fn(() => {
+          state.created = true;
+          return Promise.reject(new Error("transport after send"));
+        });
+        const rpc = () =>
+          createFakeRpc({
+            getAccountEntry: (id) =>
+              Promise.resolve(
+                id === presentPk ||
+                  (id === fbPk && state.fbFunded) ||
+                  (id === createdPk && state.created)
+                  ? accountEntry(id)
+                  : null,
+              ),
+            sendSignedTransaction: sendSpy,
+          });
+        return { state, fundSpy, sendSpy, rpc };
+      };
+
+      // Without the flag: safe abort before Friendbot/submit, bytes unchanged.
+      const abortHarness = makeHarness();
+      const abortCap = captureIo();
+      expect(
+        await runCli(
+          [
+            "apply",
+            manifestPath,
+            "--checkpoint",
+            baselinePath,
+            "--evidence-store",
+            join(shapeDir, "evidence-abort.json"),
+            "--json",
+          ],
+          abortCap.io,
+          {
+            env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+            createRpcClient: abortHarness.rpc,
+            createFriendbotClient: () => ({ fundAccount: abortHarness.fundSpy }),
+          },
+        ),
+      ).toBe(CLI_EXIT_CODES.RESET_DETECTED);
+      expect(abortHarness.fundSpy).not.toHaveBeenCalled();
+      expect(abortHarness.sendSpy).not.toHaveBeenCalled();
+      const abortOut = JSON.parse(abortCap.stdoutLines.join("\n")) as {
+        resetAccepted: boolean;
+        resetDetection: { status: string; reasonCode: string };
+        diagnostics: { code: string }[];
+      };
+      expect(abortOut.resetAccepted).toBe(false);
+      expect(abortOut.resetDetection.status).toBe(shape.status);
+      expect(abortOut.resetDetection.reasonCode).toBe(shape.reasonCode);
+      expect(abortOut.diagnostics.some((d) => d.code === "RESET_ACCEPTED")).toBe(false);
+      expect(sha256Hex(await readFile(baselinePath, "utf8"))).toBe(sha256Hex(baselineText));
+
+      // With the flag: live reconciliation funds/creates only what is missing.
+      const harness = makeHarness();
       const cap = captureIo();
       expect(
-        await runCli([command, manifestPath, "--accept-reset", "--json"], cap.io, {}),
-      ).toBe(CLI_EXIT_CODES.USAGE_ERROR);
+        await runCli(
+          [
+            shape.command,
+            manifestPath,
+            "--accept-reset",
+            "--checkpoint",
+            baselinePath,
+            "--write-checkpoint",
+            baselinePath,
+            "--evidence-store",
+            join(shapeDir, "evidence.json"),
+            "--json",
+          ],
+          cap.io,
+          {
+            env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+            createRpcClient: harness.rpc,
+            createFriendbotClient: () => ({ fundAccount: harness.fundSpy }),
+          },
+        ),
+      ).toBe(CLI_EXIT_CODES.SUCCESS);
+      expect(harness.fundSpy.mock.calls).toEqual([[fbPk]]);
+      expect(harness.sendSpy).toHaveBeenCalledTimes(1);
+      const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+        resetAccepted: boolean;
+        checkpointWrittenTo?: string;
+        resetDetection: {
+          status: string;
+          reasonCode: string;
+          evidence: { previousCheckpoint?: { ledgerSequence: number; ledgerId: string } };
+        };
+        friendbotExecutions: { alias: string; status: string }[];
+        steps: { id: string; status: string }[];
+        diagnostics: { code: string; message: string; severity: string }[];
+      };
+      expect(out.resetAccepted).toBe(true);
+      const acceptedDiag = out.diagnostics.find((d) => d.code === "RESET_ACCEPTED");
+      expect(acceptedDiag?.severity).toBe("warning");
+      expect(acceptedDiag?.message).toContain(shape.status);
+      expect(acceptedDiag?.message).toContain(shape.reasonCode);
+      expect(cap.stdoutLines.join("\n")).not.toContain(TEST_ONLY_ROOT_SEED);
+      expect(out.diagnostics.some((d) => d.code === "SEED_DEPRECATED")).toBe(
+        shape.command === "seed",
+      );
+      expect(out.resetDetection.status).toBe(shape.status);
+      expect(out.resetDetection.evidence.previousCheckpoint?.ledgerSequence).toBe(
+        shape.baseline.ledgerSequence,
+      );
+      expect(out.resetDetection.evidence.previousCheckpoint?.ledgerId).toBe(
+        shape.baseline.ledgerId,
+      );
+      expect(out.friendbotExecutions).toEqual([
+        expect.objectContaining({ alias: "fb-acct", status: "funded_and_verified" }),
+      ]);
+      expect(out.steps.every((s) => s.status === "present")).toBe(true);
+      expect(out.checkpointWrittenTo).toBe(baselinePath);
+      const promoted = JSON.parse(await readFile(baselinePath, "utf8")) as {
+        ledgerSequence: number;
+        ledgerId: string;
+      };
+      expect(promoted.ledgerSequence).toBe(1200);
+      expect(promoted.ledgerId).toBe("ledger-1200");
+      await expectNoCheckpointTmpFiles(shapeDir);
+
+      // Follow-up against the promoted checkpoint: no reset detected.
+      const followCap = captureIo();
+      expect(
+        await runCli(
+          ["verify", manifestPath, "--checkpoint", baselinePath, "--json"],
+          followCap.io,
+          {
+            env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+            createRpcClient: harness.rpc,
+          },
+        ),
+      ).toBe(CLI_EXIT_CODES.SUCCESS);
+      const followOut = JSON.parse(followCap.stdoutLines.join("\n")) as {
+        resetDetection: { status: string };
+        diagnostics: { code: string }[];
+      };
+      expect(followOut.resetDetection.status).toBe("not_detected");
+      expect(followOut.diagnostics.some((d) => d.code === "RESET_ACCEPTED")).toBe(false);
+    }
+
+    // The flag alone never writes: without --write-checkpoint the baseline stays put.
+    const noWriteDir = join(dir, "no-write");
+    await mkdir(noWriteDir, { recursive: true });
+    const noWriteCpPath = join(noWriteDir, "checkpoint.json");
+    const noWriteBaselineText = `${JSON.stringify(shapes[0]?.baseline, null, 2)}\n`;
+    await writeFile(noWriteCpPath, noWriteBaselineText, "utf8");
+    const noWriteState = { fbFunded: false, created: false };
+    const noWriteCap = captureIo();
+    expect(
+      await runCli(
+        [
+          "apply",
+          manifestPath,
+          "--accept-reset",
+          "--checkpoint",
+          noWriteCpPath,
+          "--evidence-store",
+          join(noWriteDir, "evidence.json"),
+          "--json",
+        ],
+        noWriteCap.io,
+        {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) =>
+                Promise.resolve(
+                  id === presentPk ||
+                    (id === fbPk && noWriteState.fbFunded) ||
+                    (id === createdPk && noWriteState.created)
+                    ? accountEntry(id)
+                    : null,
+                ),
+              sendSignedTransaction: () => {
+                noWriteState.created = true;
+                return Promise.reject(new Error("transport after send"));
+              },
+            }),
+          createFriendbotClient: () => ({
+            fundAccount: (accountId: string) => {
+              noWriteState.fbFunded = true;
+              return Promise.resolve({
+                status: "funded",
+                network: "testnet",
+                accountId,
+                endpointUrl: "https://friendbot.stellar.org/",
+                attempts: 1,
+                accountVerifiedOnLedger: false,
+              } as FriendbotFundingResult);
+            },
+          }),
+        },
+      ),
+    ).toBe(CLI_EXIT_CODES.SUCCESS);
+    const noWriteOut = JSON.parse(noWriteCap.stdoutLines.join("\n")) as {
+      resetAccepted: boolean;
+      checkpointWrittenTo?: string;
+    };
+    expect(noWriteOut.resetAccepted).toBe(true);
+    expect(noWriteOut.checkpointWrittenTo).toBeUndefined();
+    expect(sha256Hex(await readFile(noWriteCpPath, "utf8"))).toBe(sha256Hex(noWriteBaselineText));
+  });
+
+  it("--accept-reset does not convert not_detected or inconclusive, and RPC failures still abort first", async () => {
+    const dir = await makeTempDir();
+    const pkA = getTestnetPk("ext-a");
+    const manifestPath = join(dir, "present-only.json");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        accounts: [{ alias: "ext-a", source: "external", publicKey: pkA }],
+      }),
+    );
+    const presentRpc = () =>
+      createFakeRpc({ getAccountEntry: (id) => Promise.resolve(accountEntry(id)) });
+    const writeBaseline = async (name: string, ledgerId: string, ledgerSequence: number, closeTime: string) => {
+      const path = join(dir, name);
+      const text = `${JSON.stringify(
+        {
+          network: "testnet",
+          networkPassphrase: TESTNET_PASSPHRASE,
+          ledgerSequence,
+          ledgerId,
+          closeTime,
+        },
+        null,
+        2,
+      )}\n`;
+      await writeFile(path, text, "utf8");
+      return { path, text };
+    };
+
+    // not_detected + flag: normal execution, checkpoint writable, no RESET_ACCEPTED.
+    const okBaseline = await writeBaseline("ok-cp.json", "hash-1000", 1000, "1700000000");
+    const okOutPath = join(dir, "ok-out-cp.json");
+    const okCap = captureIo();
+    expect(
+      await runCli(
+        [
+          "apply",
+          manifestPath,
+          "--accept-reset",
+          "--checkpoint",
+          okBaseline.path,
+          "--write-checkpoint",
+          okOutPath,
+          "--evidence-store",
+          join(dir, "evidence-ok.json"),
+          "--json",
+        ],
+        okCap.io,
+        { createRpcClient: presentRpc },
+      ),
+    ).toBe(CLI_EXIT_CODES.SUCCESS);
+    const okOut = JSON.parse(okCap.stdoutLines.join("\n")) as {
+      resetAccepted: boolean;
+      checkpointWrittenTo?: string;
+      diagnostics: { code: string }[];
+    };
+    expect(okOut.resetAccepted).toBe(false);
+    expect(okOut.diagnostics.some((d) => d.code === "RESET_ACCEPTED")).toBe(false);
+    expect(okOut.checkpointWrittenTo).toBe(okOutPath);
+
+    // inconclusive (lag regression) + flag: current behavior preserved —
+    // execution proceeds, promotion stays blocked, sentinel bytes unchanged.
+    const lagBaseline = await writeBaseline("lag-cp.json", "lag-hash", 1300, "1700002000");
+    const lagCap = captureIo();
+    expect(
+      await runCli(
+        [
+          "apply",
+          manifestPath,
+          "--accept-reset",
+          "--checkpoint",
+          lagBaseline.path,
+          "--write-checkpoint",
+          lagBaseline.path,
+          "--evidence-store",
+          join(dir, "evidence-lag.json"),
+          "--json",
+        ],
+        lagCap.io,
+        { createRpcClient: presentRpc },
+      ),
+    ).toBe(CLI_EXIT_CODES.SUCCESS);
+    const lagOut = JSON.parse(lagCap.stdoutLines.join("\n")) as {
+      resetAccepted: boolean;
+      checkpointWrittenTo?: string;
+      resetDetection?: { status: string };
+      diagnostics: { code: string }[];
+    };
+    expect(lagOut.resetAccepted).toBe(false);
+    expect(lagOut.diagnostics.some((d) => d.code === "RESET_ACCEPTED")).toBe(false);
+    expect(lagOut.resetDetection?.status).toBe("inconclusive");
+    expect(lagOut.checkpointWrittenTo).toBeUndefined();
+    expect(lagOut.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(true);
+    expect(sha256Hex(await readFile(lagBaseline.path, "utf8"))).toBe(sha256Hex(lagBaseline.text));
+
+    // RPC observation failure + flag: existing RPC-error gate aborts (exit 4)
+    // before any funding/submission; the flag converts nothing.
+    const rpcBaseline = await writeBaseline("rpc-cp.json", "old-hash", 999999, "1699000000");
+    const fundSpy = vi.fn();
+    const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+    const rpcCap = captureIo();
+    expect(
+      await runCli(
+        [
+          "apply",
+          manifestPath,
+          "--accept-reset",
+          "--checkpoint",
+          rpcBaseline.path,
+          "--write-checkpoint",
+          rpcBaseline.path,
+          "--evidence-store",
+          join(dir, "evidence-rpc.json"),
+          "--json",
+        ],
+        rpcCap.io,
+        {
+          createRpcClient: () =>
+            createFakeRpc({
+              getNetwork: () =>
+                Promise.reject(new Error("rpc down " + TEST_ONLY_FAKE_SECRET)),
+              sendSignedTransaction: sendSpy,
+            }),
+          createFriendbotClient: () => ({ fundAccount: fundSpy }),
+        },
+      ),
+    ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+    expect(fundSpy).not.toHaveBeenCalled();
+    expect(sendSpy).not.toHaveBeenCalled();
+    const rpcOut = JSON.parse(rpcCap.stdoutLines.join("\n")) as {
+      resetAccepted: boolean;
+      diagnostics: { code: string }[];
+    };
+    expect(rpcOut.resetAccepted).toBe(false);
+    expect(rpcOut.diagnostics.some((d) => d.code === "RESET_ACCEPTED")).toBe(false);
+    expect(rpcCap.stdoutLines.join("\n")).not.toContain(TEST_ONLY_FAKE_SECRET);
+    expect(sha256Hex(await readFile(rpcBaseline.path, "utf8"))).toBe(sha256Hex(rpcBaseline.text));
+  });
+
+  it("--accept-reset failure injection preserves the checkpoint byte-for-byte with no temp leftovers", async () => {
+    const root = await makeTempDir();
+    const presentPk = getTestnetPk("present-acct");
+    const extPk = getTestnetPk("ext-a");
+
+    const writeManifest = async (name: string, value: unknown) => {
+      const path = join(root, name);
+      await writeFile(path, JSON.stringify(value));
+      return path;
+    };
+    const sacManifestPath = await writeManifest("sac.json", {
+      version: 1,
+      network: "testnet",
+      accounts: [{ alias: "ext-a", source: "external", publicKey: extPk }],
+      sacs: [{ asset: "native", source: "ext-a" }],
+    });
+    const presentManifestPath = await writeManifest("present.json", {
+      version: 1,
+      network: "testnet",
+      accounts: [{ alias: "ext-a", source: "external", publicKey: extPk }],
+    });
+    const createManifestPath = await writeManifest("create.json", {
+      version: 1,
+      network: "testnet",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [
+        { alias: "present-acct", source: "derived", funding: { method: "friendbot" } },
+        {
+          alias: "created-acct",
+          source: "derived",
+          funding: { method: "createAccount", from: "present-acct", startingBalance: "20" },
+        },
+      ],
+    });
+    const twoCreateManifestPath = await writeManifest("create-two.json", {
+      version: 1,
+      network: "testnet",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [
+        { alias: "present-acct", source: "derived", funding: { method: "friendbot" } },
+        {
+          alias: "created-a",
+          source: "derived",
+          funding: { method: "createAccount", from: "present-acct", startingBalance: "20" },
+        },
+        {
+          alias: "created-b",
+          source: "derived",
+          funding: { method: "createAccount", from: "present-acct", startingBalance: "20" },
+        },
+      ],
+    });
+    const fbManifestPath = await writeManifest("fb.json", {
+      version: 1,
+      network: "testnet",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [{ alias: "fb-acct", source: "derived", funding: { method: "friendbot" } }],
+    });
+    const fbPk = getTestnetPk("fb-acct");
+    const createdAPk = getTestnetPk("created-a");
+
+    const successObs = (txHash: string): TransactionObservationResult => ({
+      outcome: "success",
+      ambiguous: false,
+      network: "testnet",
+      txHash,
+      getStatus: "SUCCESS",
+      resultCode: "txSuccess",
+      ledger: 1200,
+      diagnostic: "",
+    });
+    const failedObs = (txHash: string): TransactionObservationResult => ({
+      outcome: "failed",
+      ambiguous: false,
+      network: "testnet",
+      txHash,
+      getStatus: "FAILED",
+      resultCode: "txFailed",
+      ledger: 1200,
+      diagnostic: "terminal failure",
+    });
+    const pendingObs = (txHash: string): TransactionObservationResult => ({
+      outcome: "unknown",
+      ambiguous: true,
+      network: "testnet",
+      txHash,
+      getStatus: "NOT_FOUND",
+      diagnostic: "not found yet",
+    });
+
+    const makeCase = async (name: string) => {
+      const caseDir = join(root, name);
+      await mkdir(caseDir, { recursive: true });
+      const cpPath = join(caseDir, "checkpoint.json");
+      const baselineText = `${JSON.stringify(
+        {
+          network: "testnet",
+          networkPassphrase: TESTNET_PASSPHRASE,
+          ledgerSequence: 999999,
+          ledgerId: "old-hash",
+          closeTime: "1699000000",
+        },
+        null,
+        2,
+      )}\n`;
+      await writeFile(cpPath, baselineText, "utf8");
+      const evidencePath = join(caseDir, "evidence.json");
+      const expectPreserved = async () => {
+        expect(sha256Hex(await readFile(cpPath, "utf8"))).toBe(sha256Hex(baselineText));
+        await expectNoCheckpointTmpFiles(caseDir);
+      };
+      const acceptArgs = (manifest: string, writePath: string = cpPath) => [
+        "apply",
+        manifest,
+        "--accept-reset",
+        "--checkpoint",
+        cpPath,
+        "--write-checkpoint",
+        writePath,
+        "--evidence-store",
+        evidencePath,
+        "--json",
+      ];
+      return { caseDir, cpPath, evidencePath, expectPreserved, acceptArgs };
+    };
+
+    const makeCreateRpc = (
+      sendSpy: CliRpcClient["sendSignedTransaction"],
+      observe: (txHash: string) => TransactionObservationResult,
+      extraPresent: ReadonlySet<string> = new Set(),
+    ) =>
+      createFakeRpc({
+        getAccountEntry: (id) =>
+          Promise.resolve(
+            id === presentPk || extraPresent.has(id) ? accountEntry(id) : null,
+          ),
+        sendSignedTransaction: sendSpy,
+        getTransactionStatus: (txHash) => Promise.resolve(observe(txHash)),
+      });
+
+    // 1. Unsupported SAC operation halts before any submission.
+    {
+      const c = await makeCase("sac");
+      const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+      const cap = captureIo();
+      expect(
+        await runCli(c.acceptArgs(sacManifestPath), cap.io, {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy,
+            }),
+        }),
+      ).toBe(CLI_EXIT_CODES.UNSUPPORTED_EXECUTION);
+      expect(cap.stdoutLines.join("\n")).toContain("UNSUPPORTED_OPERATION");
+      expect(sendSpy).not.toHaveBeenCalled();
+      await c.expectPreserved();
+    }
+
+    // 2. Terminal transaction failure.
+    {
+      const c = await makeCase("terminal-failure");
+      const sendSpy = vi.fn(() => Promise.reject(new Error("transport after send")));
+      const cap = captureIo();
+      expect(
+        await runCli(c.acceptArgs(createManifestPath), cap.io, {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () => makeCreateRpc(sendSpy, failedObs),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      await c.expectPreserved();
+    }
+
+    // 3. Pending/ambiguous observation never counts as success.
+    {
+      const c = await makeCase("pending");
+      const sendSpy = vi.fn(() => Promise.reject(new Error("transport after send")));
+      const cap = captureIo();
+      expect(
+        await runCli(c.acceptArgs(createManifestPath), cap.io, {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () => makeCreateRpc(sendSpy, pendingObs),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      await c.expectPreserved();
+    }
+
+    // 4. Later-step failure after an earlier successful step.
+    {
+      const c = await makeCase("later-step");
+      let sends = 0;
+      const sendSpy = vi.fn(() => {
+        sends += 1;
+        return Promise.reject(new Error("transport after send"));
+      });
+      let observations = 0;
+      const cap = captureIo();
+      expect(
+        await runCli(c.acceptArgs(twoCreateManifestPath), cap.io, {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () =>
+            makeCreateRpc(sendSpy, (txHash) => {
+              observations += 1;
+              return observations === 1 ? successObs(txHash) : failedObs(txHash);
+            }),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      expect(sends).toBe(2);
+      const evidence = JSON.parse(await readFile(c.evidencePath, "utf8")) as {
+        attempts: { stage: string; stepId: string }[];
+      };
+      expect(
+        evidence.attempts.some((a) => a.stepId === "account:created-a" && a.stage === "success"),
+      ).toBe(true);
+      expect(createdAPk).not.toBe(fbPk);
+      await c.expectPreserved();
+    }
+
+    // 5. Post-run RPC observation failure (getHealth fails only after execution).
+    {
+      const c = await makeCase("post-run-rpc");
+      const healthy = {
+        status: "healthy" as const,
+        latestLedger: 1200,
+        oldestLedger: 100,
+        ledgerRetentionWindow: 1000,
+      };
+      let healthCalls = 0;
+      const cap = captureIo();
+      expect(
+        await runCli(c.acceptArgs(presentManifestPath), cap.io, {
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              getHealth: () => {
+                healthCalls += 1;
+                return healthCalls === 1
+                  ? Promise.resolve(healthy)
+                  : Promise.reject(new Error("health unavailable"));
+              },
+            }),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+        diagnostics: { code: string }[];
+      };
+      expect(out.diagnostics.some((d) => d.code === "RPC_OBSERVATION_FAILED")).toBe(true);
+      expect(out.diagnostics.some((d) => d.code === "CHECKPOINT_WRITE_SKIPPED")).toBe(true);
+      await c.expectPreserved();
+    }
+
+    // 6. Post-run evidence reload failure.
+    {
+      const c = await makeCase("evidence-reload");
+      const cap = captureIo();
+      expect(
+        await runCli(c.acceptArgs(presentManifestPath), cap.io, {
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+            }),
+          createEvidenceStore: (path, network) => {
+            const real = createFilesystemExecutorEvidenceStore({ path, network });
+            let loads = 0;
+            const failing: ExecutorEvidenceStore = {
+              load: () => {
+                loads += 1;
+                return loads >= 3
+                  ? Promise.reject(
+                      new ExecutorEvidenceStoreError(
+                        "STORE_CORRUPT",
+                        "Evidence store is corrupt or mismatched.",
+                      ),
+                    )
+                  : real.load();
+              },
+              persist: (attempt) => real.persist(attempt),
+              withHistory: (fn) => real.withHistory(fn),
+            };
+            return failing;
+          },
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      const out = JSON.parse(cap.stdoutLines.join("\n")) as {
+        diagnostics: { code: string }[];
+      };
+      expect(out.diagnostics.some((d) => d.code === "EVIDENCE_RELOAD_FAILED")).toBe(true);
+      await c.expectPreserved();
+    }
+
+    // 7. Corrupt evidence store fails closed at preflight.
+    {
+      const c = await makeCase("corrupt-store");
+      await writeFile(c.evidencePath, "{corrupt", "utf8");
+      const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+      const cap = captureIo();
+      expect(
+        await runCli(c.acceptArgs(presentManifestPath), cap.io, {
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy,
+            }),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      expect(cap.stdoutLines.join("\n")).toContain("STORE_CORRUPT");
+      expect(sendSpy).not.toHaveBeenCalled();
+      await c.expectPreserved();
+    }
+
+    // 8. Locked evidence store fails closed at preflight.
+    {
+      const c = await makeCase("locked-store");
+      await writeFile(`${c.evidencePath}.lock`, "", "utf8");
+      const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+      const cap = captureIo();
+      expect(
+        await runCli(c.acceptArgs(presentManifestPath), cap.io, {
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+              sendSignedTransaction: sendSpy,
+            }),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      expect(cap.stdoutLines.join("\n")).toContain("LOCK_CONTENDED");
+      expect(sendSpy).not.toHaveBeenCalled();
+      await c.expectPreserved();
+      await rm(`${c.evidencePath}.lock`, { force: true });
+    }
+
+    // 9. Friendbot funded-but-unverified halts before composition.
+    {
+      const c = await makeCase("friendbot-unverified");
+      const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+      const cap = captureIo();
+      expect(
+        await runCli(c.acceptArgs(fbManifestPath), cap.io, {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: () => Promise.resolve(null),
+              sendSignedTransaction: sendSpy,
+            }),
+          createFriendbotClient: () => ({
+            fundAccount: () =>
+              Promise.resolve({
+                status: "funded",
+                network: "testnet",
+                accountId: fbPk,
+                endpointUrl: "https://friendbot.stellar.org/",
+                attempts: 1,
+                accountVerifiedOnLedger: false,
+              } as FriendbotFundingResult),
+          }),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      expect(cap.stdoutLines.join("\n")).toContain("FRIENDBOT_NOT_VERIFIED");
+      expect(sendSpy).not.toHaveBeenCalled();
+      await c.expectPreserved();
+    }
+
+    // 10. Checkpoint destination is a directory: write fails, baseline intact.
+    {
+      const c = await makeCase("dest-directory");
+      const destDir = join(c.caseDir, "dest-as-dir");
+      await mkdir(destDir, { recursive: true });
+      const cap = captureIo();
+      expect(
+        await runCli(c.acceptArgs(presentManifestPath, destDir), cap.io, {
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+            }),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      expect(await readdir(destDir)).toEqual([]);
+      await c.expectPreserved();
+    }
+
+    // 11. Checkpoint destination is a symlink: refused, target intact.
+    {
+      const c = await makeCase("dest-symlink");
+      const targetPath = join(c.caseDir, "symlink-target.json");
+      const targetText = '{"sentinel":"symlink-target"}\n';
+      await writeFile(targetPath, targetText, "utf8");
+      const linkPath = join(c.caseDir, "checkpoint-link.json");
+      await symlink(targetPath, linkPath);
+      const cap = captureIo();
+      expect(
+        await runCli(c.acceptArgs(presentManifestPath, linkPath), cap.io, {
+          createRpcClient: () =>
+            createFakeRpc({
+              getAccountEntry: (id) => Promise.resolve(accountEntry(id)),
+            }),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      expect(await readFile(targetPath, "utf8")).toBe(targetText);
+      await c.expectPreserved();
+    }
+
+    // 12. Unresolved prior attempt blocks accepted-reset recovery (no resubmission).
+    {
+      const c = await makeCase("unresolved-prior");
+      const sendSpy1 = vi.fn(() => Promise.reject(new Error("transport after send")));
+      const phase1Cap = captureIo();
+      expect(
+        await runCli(
+          [
+            "apply",
+            createManifestPath,
+            "--evidence-store",
+            c.evidencePath,
+            "--json",
+          ],
+          phase1Cap.io,
+          {
+            env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+            createRpcClient: () => makeCreateRpc(sendSpy1, pendingObs),
+          },
+        ),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      expect(sendSpy1).toHaveBeenCalledTimes(1);
+      const history = JSON.parse(await readFile(c.evidencePath, "utf8")) as {
+        attempts: { stage: string }[];
+      };
+      expect(history.attempts).toHaveLength(1);
+      expect(["intent_recorded", "pending", "ambiguous"]).toContain(history.attempts[0]?.stage);
+
+      const sendSpy2 = vi.fn(() => Promise.reject(new Error("must not resubmit")));
+      const phase2Cap = captureIo();
+      expect(
+        await runCli(c.acceptArgs(createManifestPath), phase2Cap.io, {
+          env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+          createRpcClient: () => makeCreateRpc(sendSpy2, pendingObs),
+        }),
+      ).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
+      expect(sendSpy2).not.toHaveBeenCalled();
+      await c.expectPreserved();
     }
   });
 

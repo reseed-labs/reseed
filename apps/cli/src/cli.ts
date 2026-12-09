@@ -657,9 +657,26 @@ export async function runCli(
     const addresses = deriveKnownAddressMap(plan.manifest, rootSeed);
     const friendbotExecutions: FriendbotStepExecution[] = [];
 
+    // Accepted recovery (ADR-0007 D5.2) applies only when the operator passed
+    // --accept-reset AND the initial live reconciliation detected a blocking
+    // reset. `inconclusive` and `not_detected` are never converted into an
+    // accepted reset; all other gates keep their existing semantics.
+    const acceptedReset = parsed.acceptReset && isResetBlockingStatus(report.resetDetection);
+    const resetAcceptedDiagnostics: CliStructuredDiagnostic[] =
+      acceptedReset && report.resetDetection !== undefined
+        ? [
+            {
+              severity: "warning",
+              phase: "cli",
+              code: "RESET_ACCEPTED",
+              message: `Accepted detected network reset (${report.resetDetection.status}; ${report.resetDetection.reasonCode}) and recovering against live RPC state.`,
+            },
+          ]
+        : [];
+
     // Safe abort on blocking reset or RPC/seed errors before any Friendbot calls or unsigned tx builds.
     const blockingReset = report.resetDetection;
-    if (blockingReset !== undefined && isResetBlockingStatus(blockingReset)) {
+    if (blockingReset !== undefined && isResetBlockingStatus(blockingReset) && !acceptedReset) {
       const diagnostics = [
         ...seedDeprecationDiagnostics,
         ...toStructuredDiagnostics(report.diagnostics),
@@ -673,6 +690,7 @@ export async function runCli(
         submitted: false,
         exitCode: CLI_EXIT_CODES.RESET_DETECTED,
         network: report.network,
+        resetAccepted: acceptedReset,
         ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
         summary: report.summary,
         resetDetection: blockingReset,
@@ -696,6 +714,7 @@ export async function runCli(
     if (hasRpcOrSeedError(report) || missingEnvVar !== undefined) {
       const diagnostics = [
         ...seedDeprecationDiagnostics,
+        ...resetAcceptedDiagnostics,
         ...toStructuredDiagnostics(report.diagnostics),
         ...missingEnvDiagnostic,
       ];
@@ -707,6 +726,7 @@ export async function runCli(
         submitted: false,
         exitCode: CLI_EXIT_CODES.RPC_OR_IO_ERROR,
         network: report.network,
+        resetAccepted: acceptedReset,
         ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
         summary: report.summary,
         diagnostics,
@@ -731,6 +751,7 @@ export async function runCli(
     if (!parsed.dryRun && parsed.evidenceStorePath === undefined) {
       const diagnostics: CliStructuredDiagnostic[] = [
         ...seedDeprecationDiagnostics,
+        ...resetAcceptedDiagnostics,
         {
           severity: "error",
           phase: "cli",
@@ -749,6 +770,7 @@ export async function runCli(
           submitted: false,
           exitCode: CLI_EXIT_CODES.USAGE_ERROR,
           network: report.network,
+          resetAccepted: acceptedReset,
           ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
           summary: report.summary,
           diagnostics,
@@ -787,6 +809,7 @@ export async function runCli(
         } catch (error) {
           const diagnostics: CliStructuredDiagnostic[] = [
             ...seedDeprecationDiagnostics,
+            ...resetAcceptedDiagnostics,
             {
               severity: "error",
               phase: "cli",
@@ -811,6 +834,7 @@ export async function runCli(
               submitted: false,
               exitCode: CLI_EXIT_CODES.RPC_OR_IO_ERROR,
               network: report.network,
+              resetAccepted: acceptedReset,
               ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
               summary: report.summary,
               friendbotExecutions: [],
@@ -948,6 +972,7 @@ export async function runCli(
       // ---- Live execution pipeline (Gate F -> composition -> run -> verify) ----
       const liveDiagnostics: CliStructuredDiagnostic[] = [
         ...seedDeprecationDiagnostics,
+        ...resetAcceptedDiagnostics,
         ...toStructuredDiagnostics(remainingReport.diagnostics),
         ...missingEnvDiagnostic,
         ...(remainingReport.resetDetection !== undefined
@@ -973,6 +998,7 @@ export async function runCli(
             submitted,
             exitCode,
             network: remainingReport.network,
+            resetAccepted: acceptedReset,
             ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
             summary: remainingReport.summary,
             friendbotExecutions,
@@ -989,9 +1015,15 @@ export async function runCli(
       const diagLines = (): string[] =>
         liveDiagnostics.map((d) => `  [${d.severity}:${d.code}] ${d.message}`);
 
-      // Gate F, evaluated on the refreshed (post-funding) report.
+      // Gate F, evaluated on the refreshed (post-funding) report. An accepted
+      // reset (derived from the initial report against the same baseline)
+      // bypasses only this reset-status check; every other Gate F rule stands.
       const refreshedReset = remainingReport.resetDetection;
-      if (refreshedReset !== undefined && isResetBlockingStatus(refreshedReset)) {
+      if (
+        refreshedReset !== undefined &&
+        isResetBlockingStatus(refreshedReset) &&
+        !acceptedReset
+      ) {
         return emitLive(
           CLI_EXIT_CODES.RESET_DETECTED,
           false,
@@ -1178,7 +1210,7 @@ export async function runCli(
       let exitCode: CliExitCode;
       if (evidenceReloadError !== undefined || postReport === undefined) {
         exitCode = CLI_EXIT_CODES.RPC_OR_IO_ERROR;
-      } else if (isResetBlockingStatus(postReport.resetDetection)) {
+      } else if (isResetBlockingStatus(postReport.resetDetection) && !acceptedReset) {
         exitCode = CLI_EXIT_CODES.RESET_DETECTED;
       } else if (hasRpcOrSeedError(postReport)) {
         exitCode = CLI_EXIT_CODES.RPC_OR_IO_ERROR;
