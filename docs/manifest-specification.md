@@ -22,7 +22,7 @@ Root JSON value must be a plain object containing only the following keys:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `version` | integer literal `1` | Yes | Schema version (`RESEED_MANIFEST_VERSION`). |
+| `version` | integer literal `1` | Yes | Schema version (`RESEED_MANIFEST_VERSION`). See §8 for evolution rules. |
 | `network` | `"quickstart" \| "testnet" \| "futurenet"` | Yes | Target non-mainnet Stellar network. |
 | `seed` | `ManifestTestSeedConfig` | Conditional | Test-only root entropy (`reseed-kdf-v1`). Required when any account uses `source: "derived"`. |
 | `accounts` | `ManifestAccount[]` | Yes | Non-empty array (`>= 1`) of declared Stellar accounts (`G...`). |
@@ -209,3 +209,51 @@ Produces deterministic schema diagnostics (`UNSUPPORTED_VERSION`, `MAINNET_REFUS
   - `payments[]` cannot be verified from Ledger-as-Truth `getAccountEntry` / `getTrustlineEntry` balances alone and are classified conservatively as `unknown` (`PAYMENT_UNVERIFIABLE`) during reconciliation. Live payment execution additionally requires explicit `--allow-payments`; payment steps remain canonically `unknown` even after execution, with ADR-0007 D6.4 evidence-based discharge applying only to checkpoint promotion.
   - `account.options.inflationDest` is classified `unknown` (`UNOBSERVABLE_INFLATION_DEST`) because drift comparison for `inflationDest` is not yet implemented in the reconciler (backlog item 023), even though the `@reseed/stellar` DTO decodes the field.
   - Transaction signing and RPC submission are implemented in `@reseed/stellar` and executed by the CLI (`reseed apply`, canonical; `reseed seed`, deprecated alias) under ADR-0007 safety rules (intent-first durable evidence, at-most-once submission, no automatic resubmission). `@reseed/core` itself remains pure and never signs or submits. SAC deployment and multi-request steps are unsupported in live execution (exit `7`); custom smart contract (`.wasm`) deployment, Horizon APIs, and mainnet support remain excluded.
+
+---
+
+## 8. Schema Evolution & Changelog
+
+### Versioning rules
+
+- `version` is the integer manifest contract version (`RESEED_MANIFEST_VERSION` in `packages/core/src/manifest.ts`). Only `1` exists and is supported.
+- **v1 is frozen.** Validation is strict — unknown properties are rejected at every level in both the runtime validator and the published JSON Schema — so no new field can be added inside v1. Every contract addition or change, additive or breaking, is a new version integer.
+- **Fail-closed compatibility.** A missing `version` fails with `MISSING_REQUIRED_FIELD`; non-integer values (including `"1"`, `1.5`, and `null`) fail with `INVALID_TYPE` and are never coerced (JSON `1.0` parses to the integer `1` and is accepted); any other integer — past or future — fails with `UNSUPPORTED_VERSION`. A newer manifest is never partially accepted, and no automatic migration is performed.
+
+### Introducing a new version
+
+1. Record an ADR describing the contract change and the migration stance for older versions.
+2. Bump `RESEED_MANIFEST_VERSION` and update the runtime rules in `packages/core/src/schema.ts`.
+3. Publish the matching JSON Schema as `schemas/reseed.manifest.v<N>.schema.json` (earlier versions' files remain for reference).
+4. Update examples/fixtures and this specification, including the changelog below.
+5. Update schema-parity, version-compatibility, and diagnostic-contract tests to cover the new version.
+6. Update the error-code registry if any diagnostic code or severity changes.
+
+Older versions remain unsupported (`UNSUPPORTED_VERSION`) unless the new version explicitly documents and tests a migration path; silent coercion between versions is never acceptable.
+
+### Deprecation
+
+No v1 fields are deprecated. Future deprecations are announced in this section first, remain valid within their version, and are removed only when that version is superseded by a new integer version.
+
+### IDE autocomplete
+
+Editors with JSON Schema support (for example VS Code's JSON language service) can associate the published schema with manifest files editor-side; manifests themselves must not carry a `$schema` key (strict validation rejects unknown fields). Documentation-only example settings:
+
+```json
+{
+  "json.schemas": [
+    {
+      "fileMatch": ["manifest.json", "*/manifests/*.json"],
+      "url": "./schemas/reseed.manifest.v1.schema.json"
+    }
+  ]
+}
+```
+
+Adjust `fileMatch` to your manifest filenames and `url` relative to your settings/workspace root.
+
+### Changelog
+
+| Manifest version | Status | Notes |
+|---|---|---|
+| `1` | Current | Initial contract. Formal JSON Schema published at `schemas/reseed.manifest.v1.schema.json`; version-compatibility behavior (missing/non-integer/future versions fail closed) pinned by tests. |
