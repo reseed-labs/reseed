@@ -569,6 +569,7 @@ export const EXECUTOR_STEP_KINDS = [
   "accountOptions",
   "asset",
   "trustline",
+  "dataEntry",
   "sac",
   "payment",
 ] as const satisfies readonly ExecutionPlanStepKind[];
@@ -578,6 +579,7 @@ export const EXECUTOR_ACTION_KINDS = [
   "update",
   "establishTrustline",
   "deploySac",
+  "delete",
   "payment",
 ] as const;
 

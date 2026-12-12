@@ -11,6 +11,7 @@ import {
 import type {
   ManifestAccount,
   ManifestAccountOptions,
+  ManifestDataEntry,
   ReseedManifest,
 } from "./manifest.js";
 import {
@@ -28,6 +29,7 @@ export type ExecutionPlanStepKind =
   | "accountOptions"
   | "asset"
   | "trustline"
+  | "dataEntry"
   | "sac"
   | "payment";
 
@@ -36,8 +38,9 @@ const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
   accountOptions: 1,
   asset: 2,
   trustline: 3,
-  sac: 4,
-  payment: 5,
+  dataEntry: 4,
+  sac: 5,
+  payment: 6,
 };
 
 export interface AccountPlanStep {
@@ -102,11 +105,22 @@ export interface PaymentPlanStep {
   readonly payment: ResolvedPayment;
 }
 
+export interface DataEntryPlanStep {
+  readonly id: string;
+  readonly kind: "dataEntry";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly entry: ManifestDataEntry & { readonly index: number };
+}
+
 export type ExecutionPlanStep =
   | AccountPlanStep
   | AccountOptionsPlanStep
   | AssetPlanStep
   | TrustlinePlanStep
+  | DataEntryPlanStep
   | SacPlanStep
   | PaymentPlanStep;
 
@@ -138,6 +152,7 @@ type DraftStep = (
   | Omit<AccountOptionsPlanStep, "wave" | "dependsOn">
   | Omit<AssetPlanStep, "wave" | "dependsOn">
   | Omit<TrustlinePlanStep, "wave" | "dependsOn">
+  | Omit<DataEntryPlanStep, "wave" | "dependsOn">
   | Omit<SacPlanStep, "wave" | "dependsOn">
   | Omit<PaymentPlanStep, "wave" | "dependsOn">
 ) & {
@@ -212,6 +227,16 @@ function finalizePlanStep(
         wave,
         payment: draft.payment,
       };
+    case "dataEntry":
+      return {
+        id: draft.id,
+        kind: draft.kind,
+        path: draft.path,
+        declarationIndex: draft.declarationIndex,
+        dependsOn,
+        wave,
+        entry: draft.entry,
+      };
   }
 }
 
@@ -237,6 +262,10 @@ export function sacNodeId(index: number): string {
 
 export function paymentNodeId(index: number): string {
   return `payment:${String(index)}`;
+}
+
+export function dataEntryNodeId(index: number): string {
+  return `data:${String(index)}`;
 }
 
 function compareDraftSteps(a: DraftStep, b: DraftStep): number {
@@ -503,6 +532,18 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
       declarationIndex: payment.index,
       rawDeps: paymentDeps,
       payment,
+    });
+  }
+
+  // 6. Data entries depend on their target account (creation/funding first).
+  for (const entry of canonical.dataEntries) {
+    draftSteps.push({
+      id: dataEntryNodeId(entry.index),
+      kind: "dataEntry",
+      path: `dataEntries[${String(entry.index)}]`,
+      declarationIndex: entry.index,
+      rawDeps: [accountNodeId(entry.account)],
+      entry,
     });
   }
 
