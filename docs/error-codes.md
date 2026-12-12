@@ -8,7 +8,7 @@ The registry is normative for **stable CLI and library surfaces**. Internal
 executor evidence and step codes are recorded here so they cannot drift
 silently, but they are not a compatibility promise independent of the executor
 ADRs ([ADR-0006](adr/0006-deterministic-identity.md),
-[ADR-0007](adr/0007-execution-and-evidence.md)).
+[ADR-0007](adr/0007-ledger-as-source-of-truth.md)).
 
 Stellar behavior referenced by these codes follows the official
 [Stellar networks](https://developers.stellar.org/docs/networks) and
