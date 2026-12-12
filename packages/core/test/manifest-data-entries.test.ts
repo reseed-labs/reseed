@@ -233,7 +233,7 @@ describe("dataEntries resolver contract (ADR-0008 D4)", () => {
     expect(diagnostic?.message).toContain("dataEntries[0].name");
   });
 
-  it("leaves planner output unchanged at this stage (data steps land in P6-06)", () => {
+  it("plans index-based data steps after their account (P6-06)", () => {
     const accounts = [ext(), ext("issuer", PK_B)];
     const trustlineBase = {
       accounts,
@@ -247,9 +247,12 @@ describe("dataEntries resolver contract (ADR-0008 D4)", () => {
       }),
     );
     const withoutData = validateAndBuildExecutionPlan(base(trustlineBase));
-    expect(withData.steps.map((step) => step.id)).toEqual(
-      withoutData.steps.map((step) => step.id),
-    );
+    const dataSteps = withData.steps.filter((step) => step.kind === "dataEntry");
+    expect(dataSteps.map((step) => step.id)).toEqual(["data:0"]);
+    expect(dataSteps[0]?.dependsOn).toEqual(["account:admin"]);
+    expect(
+      withData.steps.filter((step) => step.kind !== "dataEntry").map((step) => step.id),
+    ).toEqual(withoutData.steps.map((step) => step.id));
     expect(withData.manifest.dataEntries).toEqual([
       { account: "admin", name: "config", value: "on" },
     ]);

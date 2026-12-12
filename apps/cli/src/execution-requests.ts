@@ -69,6 +69,7 @@ import {
   type BuildChangeTrustTxInput,
   type BuildCreateAccountTxInput,
   type BuildDeploySacTxInput,
+  type BuildManageDataTxInput,
   type BuildPaymentTxInput,
   type BuildSetOptionsTxInput,
   type ClassicAssetRef,
@@ -107,7 +108,7 @@ export type ExecutionRequestMappingErrorCode =
  */
 const SAFE_STEP_ID_PATTERN = /^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$/;
 const SAFE_STEP_PATH_PATTERN =
-  /^(accounts|assets|trustlines|payments|sacs)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
+  /^(accounts|assets|trustlines|payments|sacs|dataEntries)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
 
 function safeStepId(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 128 && SAFE_STEP_ID_PATTERN.test(value)
@@ -238,6 +239,11 @@ export type ExecutionRequest =
        * against the complete manifest identity set.
        */
       readonly paymentIdentity: PaymentIdentity;
+    })
+  | (BaseExecutionRequest & {
+      readonly kind: "manageData";
+      readonly actionKind: "create" | "update" | "delete";
+      readonly request: BuildManageDataTxInput;
     });
 
 export type ExecutionRequestMappingResult =
@@ -595,6 +601,12 @@ function assertRecognizedStatusAction(
       break;
     case "payment":
       allowed = status === "unknown" && action === "none";
+      break;
+    case "dataEntry":
+      allowed =
+        ((status === "missing" || status === "drifted") &&
+          (action === "create" || action === "update" || action === "delete")) ||
+        ((status === "present" || status === "unknown") && action === "none");
       break;
   }
   if (!allowed) {
@@ -970,6 +982,40 @@ function mapStep(
   assertRecognizedStatusAction(step, reconciled);
 
   switch (step.kind) {
+    case "dataEntry": {
+      const expectedAction =
+        step.entry.value === null
+          ? "delete"
+          : reconciled.status === "missing"
+            ? "create"
+            : "update";
+      assertConsistentAction(step, reconciled, expectedAction);
+      const sourceAccount = resolveSourceAccount(
+        context,
+        step,
+        step.entry.account,
+        "data entry account",
+        allocation,
+      );
+      const valueBase64 =
+        step.entry.value === null
+          ? null
+          : Buffer.from(new TextEncoder().encode(step.entry.value)).toString("base64");
+      return withStepMetadata([
+        {
+          stepId: step.id,
+          path: step.path,
+          kind: "manageData",
+          actionKind: expectedAction,
+          request: {
+            network: context.network,
+            sourceAccount,
+            name: step.entry.name,
+            valueBase64,
+          },
+        } satisfies ExecutionRequest,
+      ]);
+    }
     case "asset": {
       fail(
         "UNSUPPORTED_ACTION",

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security reporting
+    url: https://github.com/reseed-labs/reseed/security/advisories/new
+    about: Report vulnerabilities privately (see SECURITY.md). Do not open a public issue for security reports.

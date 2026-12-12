@@ -57,6 +57,7 @@ import {
   assertSupportedNetworkName,
   buildChangeTrustTransaction,
   buildCreateAccountTransaction,
+  buildManageDataTransaction,
   buildPaymentTransaction,
   buildSetOptionsTransaction,
   deriveAccountPublicKey,
@@ -375,6 +376,9 @@ export function deriveNonPaymentAttemptIdentity(input: {
         ...(request.request.asset.type === "issued" ? [request.request.asset.issuer] : []),
       );
       break;
+    case "manageData":
+      payloadFields.push(request.request.name, request.request.valueBase64 ?? "");
+      break;
   }
   return {
     logicalIntentId,
@@ -395,6 +399,8 @@ async function buildMappedRequest(
       return buildChangeTrustTransaction(request.request);
     case "payment":
       return buildPaymentTransaction(request.request);
+    case "manageData":
+      return buildManageDataTransaction(request.request);
     case "deploySac":
       // Defense in depth: prepare() rejects deploySac before building.
       adapterFail(
