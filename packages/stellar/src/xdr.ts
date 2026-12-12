@@ -109,16 +109,39 @@ export interface DecodedDataEntry {
   readonly valueUtf8?: string;
 }
 
+export type DecodedClaimPredicate =
+  | { readonly type: "unconditional" }
+  | { readonly type: "beforeAbsoluteTime"; readonly timeSeconds: string }
+  | { readonly type: "beforeRelativeTime"; readonly seconds: string }
+  | { readonly type: "and"; readonly predicates: readonly DecodedClaimPredicate[] }
+  | { readonly type: "or"; readonly predicates: readonly DecodedClaimPredicate[] }
+  | { readonly type: "not"; readonly predicate: DecodedClaimPredicate };
+
+export interface DecodedClaimant {
+  readonly destination: string;
+  readonly predicate: DecodedClaimPredicate;
+}
+
+export interface DecodedClaimableBalanceEntry {
+  readonly type: "claimableBalance";
+  readonly balanceIdHex: string;
+  readonly asset: ClassicAssetRef;
+  readonly amountStroops: string;
+  readonly claimants: readonly DecodedClaimant[];
+}
+
 export type DecodedLedgerEntryData =
   | DecodedAccountEntry
   | DecodedTrustlineEntry
   | DecodedDataEntry
+  | DecodedClaimableBalanceEntry
   | DecodedContractDataEntry;
 
 export type DecodedLedgerKey =
   | { readonly type: "account"; readonly accountId: string }
   | { readonly type: "trustline"; readonly accountId: string; readonly asset: ClassicAssetRef }
   | { readonly type: "data"; readonly accountId: string; readonly name: string }
+  | { readonly type: "claimableBalance"; readonly balanceIdHex: string }
   | {
       readonly type: "contractData";
       readonly contractId: string;
@@ -130,6 +153,11 @@ export type DecodedLedgerKey =
 /** Maximum UTF-8 byte length of a data entry name (ADR-0008 D2; official ManageData bound). */
 const MAX_DATA_NAME_BYTES = 64;
 
+/** Maximum nesting depth accepted when decoding claim predicates (ADR-0009 D2). */
+const MAX_CLAIM_PREDICATE_DEPTH = 32;
+
+const CLAIMABLE_BALANCE_ID_HEX_PATTERN = /^[0-9a-fA-F]{72}$/;
+
 const UTF8_ENCODER = new TextEncoder();
 
 function assertDataName(name: string): void {
@@ -139,6 +167,30 @@ function assertDataName(name: string): void {
   if (UTF8_ENCODER.encode(name).length > MAX_DATA_NAME_BYTES) {
     throw new InvalidInputError("Data entry name must be at most 64 UTF-8 bytes.");
   }
+}
+
+/**
+ * Parses and validates a v0 claimable balance ID from its 72-character hex
+ * XDR form (ADR-0009 D2). Returns the SDK-typed ID; throws sanitized
+ * `InvalidInputError` for malformed, non-v0, or non-canonical input.
+ */
+export function parseClaimableBalanceIdHex(balanceIdHex: string): xdr.ClaimableBalanceId {
+  if (typeof balanceIdHex !== "string" || !CLAIMABLE_BALANCE_ID_HEX_PATTERN.test(balanceIdHex)) {
+    throw new InvalidInputError(
+      "Claimable balance ID must be 72 hexadecimal characters (v0 type plus 32-byte hash).",
+    );
+  }
+  const normalized = balanceIdHex.toLowerCase();
+  let parsed: xdr.ClaimableBalanceId;
+  try {
+    parsed = xdr.ClaimableBalanceId.fromXdr(normalized, "hex");
+  } catch {
+    throw new InvalidInputError("Invalid claimable balance ID XDR.");
+  }
+  if (parsed.toXdr("hex") !== normalized) {
+    throw new InvalidInputError("Claimable balance ID is not canonical v0 hex.");
+  }
+  return parsed;
 }
 
 // RFC 4648 canonical standard Base64: no whitespace, standard alphabet, exact
@@ -262,6 +314,24 @@ function decodeTrustlineAssetXdr(asset: xdr.TrustLineAsset): ClassicAssetRef {
   }
 }
 
+function decodeClassicAssetXdr(asset: xdr.Asset): ClassicAssetRef {
+  switch (asset.type) {
+    case "assetTypeNative":
+      return { type: "native" };
+    case "assetTypeCreditAlphanum4":
+    case "assetTypeCreditAlphanum12": {
+      const sdkAsset = Asset.fromOperation(asset);
+      return {
+        type: "issued",
+        code: sdkAsset.getCode(),
+        issuer: encodePublicKeyXdr(asset.value.issuer),
+      };
+    }
+    default:
+      throw new InvalidInputError("Invalid asset XDR value.");
+  }
+}
+
 function decodeSignerXdr(signer: xdr.Signer): DecodedAccountSigner {
   const key = signer.key;
   switch (key.type) {
@@ -357,6 +427,15 @@ export function buildDataLedgerKeyBase64(accountId: string, name: string): strin
 }
 
 /**
+ * Builds a base64-encoded `LedgerKey.claimableBalance` XDR string (ADR-0009 D2).
+ *
+ * @see https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries
+ */
+export function buildClaimableBalanceLedgerKeyBase64(balanceIdHex: string): string {
+  return buildClaimableBalanceLedgerKeyXdr(balanceIdHex).toXdr("base64");
+}
+
+/**
  * Internal SDK-typed builder for `xdr.LedgerKey.account`.
  */
 export function buildAccountLedgerKeyXdr(accountId: string): xdr.LedgerKey {
@@ -392,6 +471,19 @@ export function buildDataLedgerKeyXdr(accountId: string, name: string): xdr.Ledg
     new xdr.LedgerKeyData({
       accountId: Keypair.fromPublicKey(accountId).xdrPublicKey(),
       dataName: name,
+    }),
+  );
+}
+
+/**
+ * Internal SDK-typed builder for `xdr.LedgerKey.claimableBalance` (ADR-0009 D2).
+ */
+export function buildClaimableBalanceLedgerKeyXdr(
+  balanceIdHex: string,
+): xdr.LedgerKey {
+  return xdr.LedgerKey.claimableBalance(
+    new xdr.LedgerKeyClaimableBalance({
+      balanceId: parseClaimableBalanceIdHex(balanceIdHex),
     }),
   );
 }
@@ -487,6 +579,11 @@ export function decodeLedgerKeyBase64(keyBase64: string): DecodedLedgerKey {
           type: "data",
           accountId: encodePublicKeyXdr(key.value.accountId),
           name: key.value.dataName.toString(),
+        };
+      case "claimableBalance":
+        return {
+          type: "claimableBalance",
+          balanceIdHex: key.value.balanceId.toXdr("hex"),
         };
       case "contractData":
         return {
@@ -611,6 +708,76 @@ export function decodeDataEntryXdr(entry: xdr.DataEntry): DecodedDataEntry {
   }
 }
 
+function decodeClaimPredicateXdr(
+  predicate: xdr.ClaimPredicate,
+  depth: number,
+): DecodedClaimPredicate {
+  if (depth > MAX_CLAIM_PREDICATE_DEPTH) {
+    throw new InvalidInputError(
+      "Claimable balance predicate nesting exceeds the maximum supported depth.",
+    );
+  }
+  switch (predicate.type) {
+    case "claimPredicateUnconditional":
+      return { type: "unconditional" };
+    case "claimPredicateBeforeAbsoluteTime":
+      return { type: "beforeAbsoluteTime", timeSeconds: predicate.value.toString() };
+    case "claimPredicateBeforeRelativeTime":
+      return { type: "beforeRelativeTime", seconds: predicate.value.toString() };
+    case "claimPredicateAnd":
+      return {
+        type: "and",
+        predicates: predicate.value.map((nested) =>
+          decodeClaimPredicateXdr(nested, depth + 1),
+        ),
+      };
+    case "claimPredicateOr":
+      return {
+        type: "or",
+        predicates: predicate.value.map((nested) =>
+          decodeClaimPredicateXdr(nested, depth + 1),
+        ),
+      };
+    case "claimPredicateNot": {
+      const inner = predicate.value;
+      if (inner === null) {
+        throw new InvalidInputError("Invalid claim predicate XDR value.");
+      }
+      return { type: "not", predicate: decodeClaimPredicateXdr(inner, depth + 1) };
+    }
+    default:
+      throw new InvalidInputError("Invalid claim predicate XDR value.");
+  }
+}
+
+function decodeClaimantXdr(claimant: xdr.Claimant): DecodedClaimant {
+  const v0 = claimant.value;
+  return {
+    destination: encodePublicKeyXdr(v0.destination),
+    predicate: decodeClaimPredicateXdr(v0.predicate, 0),
+  };
+}
+
+/**
+ * Internal SDK-typed decoder converting `xdr.ClaimableBalanceEntry` to
+ * {@link DecodedClaimableBalanceEntry} (ADR-0009 D2).
+ */
+export function decodeClaimableBalanceEntryXdr(
+  entry: xdr.ClaimableBalanceEntry,
+): DecodedClaimableBalanceEntry {
+  try {
+    return {
+      type: "claimableBalance",
+      balanceIdHex: entry.balanceId.toXdr("hex"),
+      asset: decodeClassicAssetXdr(entry.asset),
+      amountStroops: entry.amount.toString(),
+      claimants: entry.claimants.map(decodeClaimantXdr),
+    };
+  } catch (error) {
+    throw wrapDecodeError("ClaimableBalanceEntry", error);
+  }
+}
+
 /**
  * Internal SDK-typed decoder converting `xdr.LedgerEntryData` to {@link DecodedLedgerEntryData}.
  * Throws {@link UnsupportedLedgerEntryError} for non-MVP entry types.
@@ -624,6 +791,8 @@ export function decodeLedgerEntryDataXdr(data: xdr.LedgerEntryData): DecodedLedg
         return decodeTrustlineEntryXdr(data.value);
       case "data":
         return decodeDataEntryXdr(data.value);
+      case "claimableBalance":
+        return decodeClaimableBalanceEntryXdr(data.value);
       case "contractData":
         return decodeContractDataEntryXdr(data.value);
       default:
@@ -689,6 +858,20 @@ export function decodeContractDataEntryBase64(entryBase64: string): DecodedContr
 export function decodeDataEntryBase64(entryBase64: string): DecodedDataEntry {
   const decoded = decodeLedgerEntryDataBase64(entryBase64);
   if (decoded.type !== "data") {
+    throw new UnsupportedLedgerEntryError(decoded.type);
+  }
+  return decoded;
+}
+
+/**
+ * Decodes a base64-encoded `LedgerEntryData` XDR string asserting it is a
+ * `claimableBalance` entry (ADR-0009 D2).
+ */
+export function decodeClaimableBalanceEntryBase64(
+  entryBase64: string,
+): DecodedClaimableBalanceEntry {
+  const decoded = decodeLedgerEntryDataBase64(entryBase64);
+  if (decoded.type !== "claimableBalance") {
     throw new UnsupportedLedgerEntryError(decoded.type);
   }
   return decoded;

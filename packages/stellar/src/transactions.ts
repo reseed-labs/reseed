@@ -6,11 +6,13 @@ import {
   AuthRequiredFlag,
   AuthRevocableFlag,
   BASE_FEE,
+  Claimant,
   Operation,
   StrKey,
   TimeoutInfinite,
   TransactionBuilder,
-  type xdr,
+  type Transaction,
+  xdr,
 } from "@stellar/stellar-sdk";
 import { deriveSacId } from "./derivation.js";
 import {
@@ -30,8 +32,10 @@ import {
   assertCanonicalBase64,
   assertRuntimeObject,
   assertValidPublicKey,
+  parseClaimableBalanceIdHex,
   toSdkAsset,
   type ClassicAssetRef,
+  type DecodedClaimPredicate,
   type IssuedAssetRef,
 } from "./xdr.js";
 
@@ -78,6 +82,12 @@ const MAX_HOME_DOMAIN_BYTES = 32;
 const DECIMAL_AMOUNT_PATTERN = /^\d+(?:\.\d+)?$/;
 const UNSIGNED_INTEGER_PATTERN = /^\d+$/;
 const HASH_32_HEX_PATTERN = /^[0-9a-f]{64}$/i;
+/** Maximum number of claimants on a claimable balance entry (ADR-0009 D3). */
+const MAX_CLAIMABLE_CLAIMANTS = 10;
+/** Maximum predicate nesting depth accepted by the builder (mirrors the decoder guard, ADR-0009 D2). */
+const MAX_CLAIM_PREDICATE_DEPTH = 32;
+const MAX_UINT64 = 18446744073709551615n;
+
 /** Maximum UTF-8 byte length of a `manageData` entry name (ADR-0008 D3). */
 const MAX_DATA_NAME_BYTES = 64;
 /** Maximum decoded byte length of a `manageData` entry value (ADR-0008 D3). */
@@ -90,6 +100,8 @@ export type ClassicOperationType =
   | "setOptions"
   | "changeTrust"
   | "payment"
+  | "createClaimableBalance"
+  | "claimClaimableBalance"
   | "manageData";
 
 export type SupportedTransactionOperationType =
@@ -197,6 +209,29 @@ export interface BuildPaymentTxInput extends BaseTransactionBuildOptions {
   readonly operationSource?: string;
 }
 
+export interface ClaimantInput {
+  /** Claimant account (`G...`). */
+  readonly destination: string;
+  readonly predicate: DecodedClaimPredicate;
+}
+
+export interface BuildCreateClaimableBalanceTxInput extends BaseTransactionBuildOptions {
+  readonly asset: ClassicAssetRef;
+  /** Positive decimal amount string (`> 0`, max 7 decimals, `<= 922337203685.4775807`). */
+  readonly amount: string;
+  /** Claimants (1..10 entries; ADR-0009 D3). */
+  readonly claimants: readonly ClaimantInput[];
+  /** Optional operation-level source account (`G...`); omitted when unset. */
+  readonly operationSource?: string;
+}
+
+export interface BuildClaimClaimableBalanceTxInput extends BaseTransactionBuildOptions {
+  /** 72-hex v0 claimable balance ID to claim. */
+  readonly balanceIdHex: string;
+  /** Optional operation-level source account (`G...`); omitted when unset. */
+  readonly operationSource?: string;
+}
+
 export interface BuildManageDataTxInput extends BaseTransactionBuildOptions {
   /** Data entry name (`0..64` UTF-8 bytes at this layer; ADR-0008 D3). */
   readonly name: string;
@@ -234,6 +269,15 @@ export interface UnsignedTransactionResult {
   readonly transactionXdr: string;
 }
 
+export interface CreateClaimableBalanceTransactionResult extends UnsignedTransactionResult {
+  readonly operationType: "createClaimableBalance";
+  /**
+   * BalanceID predicted from the built unsigned transaction (ADR-0009 D3);
+   * execution must cross-check it against the result-derived BalanceID.
+   */
+  readonly predictedBalanceIdHex: string;
+}
+
 /**
  * Classic operation union accepted by {@link buildClassicOperationsTransaction}.
  * Soroban operations (`createStellarAssetContract`) are excluded per Stellar's 1-op Soroban rule.
@@ -243,6 +287,8 @@ export type ClassicOperationInput =
   | ({ readonly kind: "setOptions" } & Omit<BuildSetOptionsTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "changeTrust" } & Omit<BuildChangeTrustTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "payment" } & Omit<BuildPaymentTxInput, keyof BaseTransactionBuildOptions>)
+  | ({ readonly kind: "createClaimableBalance" } & Omit<BuildCreateClaimableBalanceTxInput, keyof BaseTransactionBuildOptions>)
+  | ({ readonly kind: "claimClaimableBalance" } & Omit<BuildClaimClaimableBalanceTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "manageData" } & Omit<BuildManageDataTxInput, keyof BaseTransactionBuildOptions>);
 
 export interface BuildMultiOperationTxInput extends BaseTransactionBuildOptions {
@@ -268,6 +314,12 @@ export interface MultiOperationTransactionResult {
   readonly operationCount: number;
   readonly operationTypes: readonly ClassicOperationType[];
   readonly operationSources: readonly (string | null)[];
+  /**
+   * Predicted claimable balance IDs aligned by operation index: the derived
+   * 72-hex BalanceID for each `createClaimableBalance` operation, else `null`
+   * (ADR-0009 D3).
+   */
+  readonly predictedClaimableBalanceIds: readonly (string | null)[];
   readonly accountSequenceBefore: string;
   readonly transactionSequence: string;
   readonly feeStroopsPerOperation: string;
@@ -500,6 +552,7 @@ async function resolveSourceAccount(
 }
 
 interface BuiltUnsignedEnvelope {
+  readonly transaction: Transaction;
   readonly accountSequenceBefore: string;
   readonly transactionSequence: string;
   readonly totalFeeStroops: string;
@@ -528,6 +581,7 @@ function buildUnsignedEnvelope(params: {
     const tx = builder.setTimeout(params.timeoutSeconds).build();
 
     return {
+      transaction: tx,
       accountSequenceBefore,
       transactionSequence: tx.sequence,
       totalFeeStroops: tx.fee,
@@ -894,6 +948,113 @@ export async function buildPaymentTransaction(
   });
 }
 
+function parseClaimPredicateUint64(value: string, label: string): bigint {
+  if (typeof value !== "string" || !UNSIGNED_INTEGER_PATTERN.test(value)) {
+    throw new InvalidInputError(
+      `Claim predicate ${label} must be a non-negative integer decimal string.`,
+    );
+  }
+  const parsed = BigInt(value);
+  if (parsed > MAX_UINT64) {
+    throw new InvalidInputError(`Claim predicate ${label} exceeds the uint64 maximum.`);
+  }
+  return parsed;
+}
+
+function encodeClaimPredicate(
+  predicate: DecodedClaimPredicate,
+  depth: number,
+): xdr.ClaimPredicate {
+  if (depth > MAX_CLAIM_PREDICATE_DEPTH) {
+    throw new InvalidInputError(
+      "Claimable balance predicate nesting exceeds the maximum supported depth.",
+    );
+  }
+  switch (predicate.type) {
+    case "unconditional":
+      return xdr.ClaimPredicate.claimPredicateUnconditional();
+    case "beforeAbsoluteTime":
+      return xdr.ClaimPredicate.claimPredicateBeforeAbsoluteTime(
+        parseClaimPredicateUint64(predicate.timeSeconds, "beforeAbsoluteTime"),
+      );
+    case "beforeRelativeTime":
+      return xdr.ClaimPredicate.claimPredicateBeforeRelativeTime(
+        parseClaimPredicateUint64(predicate.seconds, "beforeRelativeTime"),
+      );
+    case "and": {
+      if (!Array.isArray(predicate.predicates) || predicate.predicates.length === 0) {
+        throw new InvalidInputError(
+          'Claim predicate "and" must contain at least one predicate.',
+        );
+      }
+      return xdr.ClaimPredicate.claimPredicateAnd(
+        predicate.predicates.map((nested: DecodedClaimPredicate) =>
+          encodeClaimPredicate(nested, depth + 1),
+        ),
+      );
+    }
+    case "or": {
+      if (!Array.isArray(predicate.predicates) || predicate.predicates.length === 0) {
+        throw new InvalidInputError(
+          'Claim predicate "or" must contain at least one predicate.',
+        );
+      }
+      return xdr.ClaimPredicate.claimPredicateOr(
+        predicate.predicates.map((nested: DecodedClaimPredicate) =>
+          encodeClaimPredicate(nested, depth + 1),
+        ),
+      );
+    }
+    case "not":
+      return xdr.ClaimPredicate.claimPredicateNot(
+        encodeClaimPredicate(predicate.predicate, depth + 1),
+      );
+    default:
+      throw new InvalidInputError("Invalid claim predicate.");
+  }
+}
+
+function prepareCreateClaimableBalanceOperation(
+  input: Omit<BuildCreateClaimableBalanceTxInput, keyof BaseTransactionBuildOptions>,
+): PreparedOperation {
+  const { sdkAsset } = toSdkClassicAsset(input.asset);
+  const amount = parseStellarAmountString(input.amount, {
+    allowZero: false,
+    label: "createClaimableBalance amount",
+  });
+  if (
+    !Array.isArray(input.claimants) ||
+    input.claimants.length < 1 ||
+    input.claimants.length > MAX_CLAIMABLE_CLAIMANTS
+  ) {
+    throw new InvalidInputError(
+      `Claimable balance claimants must contain between 1 and ${String(MAX_CLAIMABLE_CLAIMANTS)} entries.`,
+    );
+  }
+  const claimants = input.claimants.map((claimant: ClaimantInput, index: number) => {
+    assertRuntimeObject(
+      claimant,
+      `Claimant at index ${String(index)} must be a non-null object.`,
+    );
+    assertValidPublicKey(claimant.destination, "Claimant destination");
+    return new Claimant(
+      claimant.destination,
+      encodeClaimPredicate(claimant.predicate, 0),
+    );
+  });
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+  const operation = Operation.createClaimableBalance({
+    asset: sdkAsset,
+    amount,
+    claimants,
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}),
+  });
+  return {
+    operation,
+    ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}),
+  };
+}
+
 function prepareManageDataOperation(
   input: Omit<BuildManageDataTxInput, keyof BaseTransactionBuildOptions>,
 ): PreparedOperation {
@@ -928,6 +1089,105 @@ function prepareManageDataOperation(
     operation,
     ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}),
   };
+}
+
+function prepareClaimClaimableBalanceOperation(
+  input: Omit<BuildClaimClaimableBalanceTxInput, keyof BaseTransactionBuildOptions>,
+): PreparedOperation {
+  const balanceId = parseClaimableBalanceIdHex(input.balanceIdHex);
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+  const operation = Operation.claimClaimableBalance({
+    balanceId: balanceId.toXdr("hex"),
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}),
+  });
+  return {
+    operation,
+    ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}),
+  };
+}
+
+function predictedBalanceIdHex(transaction: Transaction, opIndex: number): string {
+  try {
+    return transaction.getClaimableBalanceId(opIndex);
+  } catch (error) {
+    const detail = sanitizeErrorMessage(error instanceof Error ? error.message : String(error));
+    throw new InvalidInputError(`Failed to derive claimable balance ID: ${detail}`);
+  }
+}
+
+/**
+ * Builds an unsigned Stellar `createClaimableBalance` transaction and derives
+ * its predicted BalanceID from the built transaction (ADR-0009 D3). Does not
+ * sign or submit.
+ *
+ * @see https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#create-claimable-balance
+ */
+export async function buildCreateClaimableBalanceTransaction(
+  input: BuildCreateClaimableBalanceTxInput,
+): Promise<CreateClaimableBalanceTransactionResult> {
+  assertRuntimeObject(input, "createClaimableBalance input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = prepareCreateClaimableBalanceOperation(input);
+  const resolvedSource = await resolveSourceAccount(network, input.sourceAccount);
+
+  const envelope = buildUnsignedEnvelope({
+    passphrase,
+    sourceAccount: resolvedSource,
+    operations: [prepared.operation],
+    feeStroopsPerOperation: feeStroops,
+    timeoutSeconds,
+    errorLabel: `"createClaimableBalance"`,
+  });
+
+  return {
+    signed: false,
+    submitted: false,
+    network,
+    networkPassphrase: passphrase,
+    operationType: "createClaimableBalance",
+    sourceAccount: resolvedSource.accountId,
+    ...(prepared.operationSourceAccount !== undefined
+      ? { operationSourceAccount: prepared.operationSourceAccount }
+      : {}),
+    accountSequenceBefore: envelope.accountSequenceBefore,
+    transactionSequence: envelope.transactionSequence,
+    feeStroops,
+    timeoutSeconds,
+    transactionXdr: envelope.transactionXdr,
+    predictedBalanceIdHex: predictedBalanceIdHex(envelope.transaction, 0),
+  };
+}
+
+/**
+ * Builds an unsigned Stellar `claimClaimableBalance` transaction for an
+ * existing BalanceID. Does not sign or submit.
+ *
+ * @see https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#claim-claimable-balance
+ */
+export async function buildClaimClaimableBalanceTransaction(
+  input: BuildClaimClaimableBalanceTxInput,
+): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "claimClaimableBalance input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = prepareClaimClaimableBalanceOperation(input);
+  const resolvedSource = await resolveSourceAccount(network, input.sourceAccount);
+
+  return buildUnsignedSingleOpTransaction({
+    network,
+    passphrase,
+    sourceAccount: resolvedSource,
+    operationType: "claimClaimableBalance",
+    operation: prepared.operation,
+    ...(prepared.operationSourceAccount !== undefined
+      ? { operationSourceAccount: prepared.operationSourceAccount }
+      : {}),
+    feeStroops,
+    timeoutSeconds,
+  });
 }
 
 /**
@@ -974,11 +1234,21 @@ function prepareClassicOperation(op: ClassicOperationInput, index: number): {
       return { kind: "changeTrust", prepared: prepareChangeTrustOperation(op) };
     case "payment":
       return { kind: "payment", prepared: preparePaymentOperation(op) };
+    case "createClaimableBalance":
+      return {
+        kind: "createClaimableBalance",
+        prepared: prepareCreateClaimableBalanceOperation(op),
+      };
+    case "claimClaimableBalance":
+      return {
+        kind: "claimClaimableBalance",
+        prepared: prepareClaimClaimableBalanceOperation(op),
+      };
     case "manageData":
       return { kind: "manageData", prepared: prepareManageDataOperation(op) };
     default:
       throw new InvalidInputError(
-        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", "payment", or "manageData".`,
+        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", "payment", "manageData", "createClaimableBalance", or "claimClaimableBalance".`,
       );
   }
 }
@@ -1052,6 +1322,12 @@ export async function buildClassicOperationsTransaction(
     errorLabel: `classic multi-operation (${String(preparedOps.length)} ops)`,
   });
 
+  const predictedClaimableBalanceIds = operationTypes.map((kind, opIndex) =>
+    kind === "createClaimableBalance"
+      ? predictedBalanceIdHex(envelope.transaction, opIndex)
+      : null,
+  );
+
   return {
     signed: false,
     submitted: false,
@@ -1061,6 +1337,7 @@ export async function buildClassicOperationsTransaction(
     operationCount: preparedOps.length,
     operationTypes,
     operationSources,
+    predictedClaimableBalanceIds,
     accountSequenceBefore: envelope.accountSequenceBefore,
     transactionSequence: envelope.transactionSequence,
     feeStroopsPerOperation,
