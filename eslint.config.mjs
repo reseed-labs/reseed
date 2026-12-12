@@ -10,7 +10,9 @@ import tseslint from "typescript-eslint";
  */
 export default defineConfig(
   {
-    ignores: ["**/dist/**", "**/node_modules/**", "**/coverage/**"],
+    // Standalone tooling scripts (e.g. scripts/check-docs-drift.mjs) run
+    // outside the TypeScript projects; they are covered by their own tests.
+    ignores: ["**/dist/**", "**/node_modules/**", "**/coverage/**", "scripts/**"],
   },
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
