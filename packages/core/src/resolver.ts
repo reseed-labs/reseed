@@ -93,11 +93,12 @@ function resolveTypedAlias(
   }
   if (matches.length > 1) {
     const kinds = matches.map((m) => m.kind).join(", ");
+    const paths = matches.map((m) => m.path).join(", ");
     addDiag(
       diagnostics,
       "AMBIGUOUS_REFERENCE",
       path,
-      `Reference "${alias}" is ambiguous across multiple declarations (${kinds}).`,
+      `Reference "${alias}" is ambiguous: alias "${alias}" is declared ${String(matches.length)} times (${kinds} at ${paths}). Make aliases globally unique across manifest sections so each reference resolves to exactly one resource.`,
     );
     return undefined;
   }
@@ -110,7 +111,7 @@ function resolveTypedAlias(
       diagnostics,
       "WRONG_RESOURCE_TYPE",
       path,
-      `Reference "${alias}" resolves to "${match.kind}", expected "${expectedKind}".`,
+      `Reference "${alias}" resolves to declared kind "${match.kind}", but this field expects kind "${expectedKind}".`,
     );
     return undefined;
   }
@@ -276,7 +277,7 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
           diagnostics,
           "SELF_REFERENCE",
           `${accountPath}.funding.from`,
-          `Account "${account.alias}" cannot fund itself via createAccount.`,
+          `Alias self-reference: account "${account.alias}" cannot fund itself via createAccount.`,
         );
       }
     }
@@ -294,7 +295,7 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
           diagnostics,
           "SELF_REFERENCE",
           `${accountPath}.options.inflationDest`,
-          `Account "${account.alias}" cannot set itself as inflationDest.`,
+          `Alias self-reference: account "${account.alias}" cannot set itself as inflationDest.`,
         );
       }
     }
@@ -317,7 +318,7 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
               diagnostics,
               "SELF_REFERENCE",
               `${signerPath}.alias`,
-              `Account "${account.alias}" cannot reference itself as a secondary signer.`,
+              `Alias self-reference: account "${account.alias}" cannot reference itself as a secondary signer.`,
             );
           }
           const targetPk = target !== undefined ? knownPublicKeyByAlias.get(target.alias) : undefined;
@@ -326,7 +327,7 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
               diagnostics,
               "SELF_REFERENCE",
               `${signerPath}.alias`,
-              `Account "${account.alias}" cannot reference an alias resolving to its own master public key.`,
+              `Canonical-identity self-reference: signer alias "${signer.alias}" resolves to the same master public key as account "${account.alias}".`,
             );
           }
           signerIdentity =
@@ -337,7 +338,7 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
               diagnostics,
               "SELF_REFERENCE",
               `${signerPath}.publicKey`,
-              `Account "${account.alias}" cannot specify its own master public key as a secondary signer.`,
+              `Canonical-identity self-reference: account "${account.alias}" cannot specify its own master public key as a secondary signer.`,
             );
           }
           signerIdentity = `ed25519:${signer.publicKey}`;
@@ -453,15 +454,19 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
 
     if (holderSym !== undefined && resolvedAsset !== undefined) {
       const issuerIdentity = canonicalAccountIdentityByAlias.get(resolvedAsset.issuer);
-      if (
-        holderSym.alias === resolvedAsset.issuer ||
-        (issuerIdentity !== undefined && holderIdentity === issuerIdentity)
-      ) {
+      if (holderSym.alias === resolvedAsset.issuer) {
         addDiag(
           diagnostics,
           "SELF_REFERENCE",
           `${tlPath}.account`,
-          `Issuer account "${holderSym.alias}" cannot create a trustline to its own issued asset "${resolvedAsset.alias}".`,
+          `Alias self-reference: issuer account "${holderSym.alias}" cannot create a trustline to its own issued asset "${resolvedAsset.alias}".`,
+        );
+      } else if (issuerIdentity !== undefined && holderIdentity === issuerIdentity) {
+        addDiag(
+          diagnostics,
+          "SELF_REFERENCE",
+          `${tlPath}.account`,
+          `Canonical-identity self-reference: account "${holderSym.alias}" cannot create a trustline to its own issued asset "${resolvedAsset.alias}" because "${holderSym.alias}" and issuer "${resolvedAsset.issuer}" resolve to the same canonical account identity.`,
         );
       }
     }
@@ -493,12 +498,19 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
     if (fromSym !== undefined && toSym !== undefined) {
       const fromId = canonicalAccountIdentityByAlias.get(fromSym.alias);
       const toId = canonicalAccountIdentityByAlias.get(toSym.alias);
-      if (fromSym.alias === toSym.alias || (fromId !== undefined && fromId === toId)) {
+      if (fromSym.alias === toSym.alias) {
         addDiag(
           diagnostics,
           "SELF_REFERENCE",
           `${paymentPath}.to`,
-          `Payment source and destination cannot both resolve to account "${fromSym.alias}".`,
+          `Alias self-reference: payment source and destination both reference account alias "${fromSym.alias}".`,
+        );
+      } else if (fromId !== undefined && fromId === toId) {
+        addDiag(
+          diagnostics,
+          "SELF_REFERENCE",
+          `${paymentPath}.to`,
+          `Canonical-identity self-reference: payment source alias "${fromSym.alias}" and destination alias "${toSym.alias}" resolve to the same canonical account identity.`,
         );
       }
     }
