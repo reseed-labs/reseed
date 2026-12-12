@@ -93,7 +93,10 @@ function requiredWeightFor(
     case "payment":
     case "changeTrust":
     case "manageData":
+    case "createClaimableBalance":
       return entry.thresholds.medium;
+    case "claimClaimableBalance":
+      return entry.thresholds.low;
     case "setOptions":
       if (operation.requiresHighThreshold === undefined) {
         return undefined;

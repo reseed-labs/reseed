@@ -90,6 +90,11 @@ export interface ExecutorCompositionInput {
   readonly rootSeed?: string;
   readonly policy: ExecutorSchedulingPolicy;
   readonly fallbackSacSourceAlias?: string;
+  /**
+   * Builder-predicted BalanceIDs keyed by claimable create step id,
+   * forwarded to alias-reference claim mapping (ADR-0009 D5).
+   */
+  readonly predictedClaimableBalanceIds?: ReadonlyMap<string, string>;
   readonly feeStroops?: string | number;
   readonly timeoutSeconds?: number;
   readonly now?: () => string;
@@ -159,6 +164,9 @@ export function createExecutorComposition(
     ...(input.rootSeed !== undefined ? { rootSeed: input.rootSeed } : {}),
     ...(input.fallbackSacSourceAlias !== undefined
       ? { fallbackSacSourceAlias: input.fallbackSacSourceAlias }
+      : {}),
+    ...(input.predictedClaimableBalanceIds !== undefined
+      ? { predictedClaimableBalanceIds: input.predictedClaimableBalanceIds }
       : {}),
     ...(input.feeStroops !== undefined ? { feeStroops: input.feeStroops } : {}),
     ...(input.timeoutSeconds !== undefined ? { timeoutSeconds: input.timeoutSeconds } : {}),

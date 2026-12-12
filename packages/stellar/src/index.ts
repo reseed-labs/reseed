@@ -41,6 +41,7 @@ export {
 export {
   MAX_LEDGER_ENTRIES_PER_REQUEST,
   StellarRpcClient,
+  decodeClaimableBalanceResultIdHex,
   type RpcAccountSummary,
   type RpcHealth,
   type RpcLatestLedger,

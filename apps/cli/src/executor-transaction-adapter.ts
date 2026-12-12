@@ -56,10 +56,13 @@ import {
   assertNotMainnetPassphrase,
   assertSupportedNetworkName,
   buildChangeTrustTransaction,
+  buildClaimClaimableBalanceTransaction,
   buildCreateAccountTransaction,
+  buildCreateClaimableBalanceTransaction,
   buildManageDataTransaction,
   buildPaymentTransaction,
   buildSetOptionsTransaction,
+  decodeClaimableBalanceResultIdHex,
   deriveAccountPublicKey,
   getExpectedPassphrase,
   parseStellarAmountString,
@@ -187,6 +190,11 @@ export interface ExecutorTransactionAdapterDeps {
   readonly rpcSourceAccountProvider?: RpcSourceAccountProvider;
   readonly paymentIdentities?: ReadonlyMap<string, PaymentIdentity>;
   readonly fallbackSacSourceAlias?: string;
+  /**
+   * Predicted BalanceIDs keyed by create step id (`claimable:<index>`),
+   * forwarded to the mapper for alias-reference claims (ADR-0009 D5).
+   */
+  readonly predictedClaimableBalanceIds?: ReadonlyMap<string, string>;
   readonly feeStroops?: string | number;
   readonly timeoutSeconds?: number;
   /**
@@ -379,6 +387,20 @@ export function deriveNonPaymentAttemptIdentity(input: {
     case "manageData":
       payloadFields.push(request.request.name, request.request.valueBase64 ?? "");
       break;
+    case "createClaimableBalance": {
+      const dto = request.request;
+      payloadFields.push(
+        dto.asset.type === "native" ? "native" : `${dto.asset.code}:${dto.asset.issuer}`,
+        stroopNormalize(dto.amount, false),
+        ...dto.claimants.map(
+          (claimant) => `${claimant.destination}:${JSON.stringify(claimant.predicate)}`,
+        ),
+      );
+      break;
+    }
+    case "claimClaimableBalance":
+      payloadFields.push(request.request.balanceIdHex);
+      break;
   }
   return {
     logicalIntentId,
@@ -401,6 +423,10 @@ async function buildMappedRequest(
       return buildPaymentTransaction(request.request);
     case "manageData":
       return buildManageDataTransaction(request.request);
+    case "createClaimableBalance":
+      return buildCreateClaimableBalanceTransaction(request.request);
+    case "claimClaimableBalance":
+      return buildClaimClaimableBalanceTransaction(request.request);
     case "deploySac":
       // Defense in depth: prepare() rejects deploySac before building.
       adapterFail(
@@ -544,6 +570,9 @@ export function createExecutorTransactionPortAdapter(
       ...(deps.fallbackSacSourceAlias !== undefined
         ? { fallbackSacSourceAlias: deps.fallbackSacSourceAlias }
         : {}),
+      ...(deps.predictedClaimableBalanceIds !== undefined
+        ? { predictedClaimableBalanceIds: deps.predictedClaimableBalanceIds }
+        : {}),
       ...(deps.feeStroops !== undefined ? { feeStroops: deps.feeStroops } : {}),
       ...(deps.timeoutSeconds !== undefined ? { timeoutSeconds: deps.timeoutSeconds } : {}),
     };
@@ -597,11 +626,22 @@ export function createExecutorTransactionPortAdapter(
     readonly requiresHighThreshold?: boolean;
     readonly identity: NonPaymentAttemptIdentity;
     readonly paymentDetails?: PaymentEvidenceDetails;
+    /**
+     * Builder-predicted BalanceID for `createClaimableBalance` preparations
+     * (ADR-0009 D3/D5). Kept only in this in-process record; `observe()`
+     * cross-checks it against the result-derived BalanceID in the same
+     * process run. Durable evidence does not yet carry BalanceIDs.
+     */
+    readonly predictedBalanceIdHex?: string;
   }
   const signedTransactionByPrepared = new WeakMap<
     ExecutorPreparedTransaction,
     SignedTransactionRecordInternal
   >();
+  // Lowercased-txHash → record lookup used only by observe() for the
+  // claimable predicted/result BalanceID cross-check (never for submission,
+  // which still requires the exact prepared-object identity above).
+  const signedTransactionByTxHash = new Map<string, SignedTransactionRecordInternal>();
   const inFlightReservations = new Set<ExecutorPreparedTransaction>();
   const attemptedPrepared = new Set<ExecutorPreparedTransaction>();
   // Per-source preparation reservations, token-owned so a stale owner's
@@ -929,6 +969,13 @@ export function createExecutorTransactionPortAdapter(
               amountStroops: normalizePaymentAmountToStroops(request.request.amount),
             }
           : undefined;
+      const predictedBalanceIdHex =
+        request.kind === "createClaimableBalance" &&
+        built.operationType === "createClaimableBalance" &&
+        "predictedBalanceIdHex" in built &&
+        typeof built.predictedBalanceIdHex === "string"
+          ? built.predictedBalanceIdHex
+          : undefined;
       const requiresHighThreshold =
         request.kind === "setOptions"
           ? request.request.signer !== undefined ||
@@ -937,7 +984,7 @@ export function createExecutorTransactionPortAdapter(
             request.request.medThreshold !== undefined ||
             request.request.highThreshold !== undefined
           : undefined;
-      signedTransactionByPrepared.set(prepared, {
+      const signedRecord: SignedTransactionRecordInternal = {
         signedTransactionXdr: signed.transactionXdr,
         txHash: signed.txHash,
         sourceAccount: signed.sourceAccount,
@@ -951,7 +998,10 @@ export function createExecutorTransactionPortAdapter(
         ...(requiresHighThreshold !== undefined ? { requiresHighThreshold } : {}),
         identity,
         ...(paymentDetails !== undefined ? { paymentDetails } : {}),
-      });
+        ...(predictedBalanceIdHex !== undefined ? { predictedBalanceIdHex } : {}),
+      };
+      signedTransactionByPrepared.set(prepared, signedRecord);
+      signedTransactionByTxHash.set(signed.txHash.toLowerCase(), signedRecord);
       // Convert the preparation reservation into the pending prepared
       // reservation, only if this attempt still owns the token.
       if (sourceReservations.get(sourceAccountId)?.token === reservationToken) {
@@ -1335,6 +1385,36 @@ export function createExecutorTransactionPortAdapter(
             "TRANSITION_FAILED",
             "Transaction observation did not match the stored attempt.",
           );
+        }
+
+        // ADR-0009 D5 double anchor: a successful createClaimableBalance
+        // observed in this process must carry the builder-predicted
+        // BalanceID in its result. Any mismatch (including a missing
+        // create result) downgrades the observation to a terminal failure
+        // instead of silently adopting a different entry identity.
+        const predictedForTx = signedTransactionByTxHash.get(normalizedHash)
+          ?.predictedBalanceIdHex;
+        if (
+          predictedForTx !== undefined &&
+          observation.outcome === "success" &&
+          observation.resultXdr !== undefined
+        ) {
+          const resultBalanceIdHex = decodeClaimableBalanceResultIdHex(
+            observation.resultXdr,
+          );
+          if (resultBalanceIdHex !== predictedForTx) {
+            observation = {
+              ...observation,
+              outcome: "failed",
+              ambiguous: false,
+              // Encode the adapter's terminal classification in the
+              // status/result fields so the evidence transition accepts it
+              // as a terminal failure; the diagnostic carries the detail.
+              getStatus: "FAILED",
+              resultCode: "txClaimableBalanceIdMismatch",
+              diagnostic: `Claimable balance ID mismatch: predicted ${predictedForTx}, result ${resultBalanceIdHex ?? "none"}.`,
+            };
+          }
         }
 
         const decision = await evidenceStore
