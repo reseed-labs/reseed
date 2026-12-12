@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "network": "testnet",
+  "seed": {
+    "mode": "env",
+    "envVar": "RESEED_TEST_SEED",
+    "testOnly": true
+  },
+  "accounts": [
+    {
+      "alias": "deployer",
+      "source": "derived",
+      "funding": { "method": "friendbot" }
+    },
+    {
+      "alias": "issuer",
+      "source": "derived",
+      "funding": {
+        "method": "createAccount",
+        "from": "deployer",
+        "startingBalance": "25.0000001"
+      },
+      "options": {
+        "setFlags": ["required", "revocable"],
+        "clearFlags": ["clawbackEnabled"],
+        "thresholds": { "masterWeight": 1, "low": 1, "medium": 2, "high": 2 },
+        "homeDomain": "reseed.local",
+        "signers": [
+          { "type": "account", "alias": "holder", "weight": 1 },
+          {
+            "type": "ed25519PublicKey",
+            "publicKey": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+            "weight": 1
+          }
+        ]
+      }
+    },
+    {
+      "alias": "holder",
+      "source": "external",
+      "publicKey": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
+    }
+  ],
+  "assets": [
+    { "alias": "usdc", "code": "USDC", "issuer": "issuer" }
+  ],
+  "trustlines": [
+    { "account": "deployer", "asset": "usdc", "limit": "1000" },
+    { "alias": "holder-usdc", "account": "holder", "asset": "usdc" }
+  ],
+  "payments": [
+    { "alias": "rent", "from": "deployer", "to": "holder", "asset": "native", "amount": "5" },
+    { "from": "holder", "to": "deployer", "asset": "usdc", "amount": "1.5" }
+  ],
+  "sacs": [
+    { "asset": "native", "source": "deployer" },
+    { "alias": "usdc-sac", "asset": "usdc", "source": "issuer" }
+  ]
+}
