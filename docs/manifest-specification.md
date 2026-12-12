@@ -160,7 +160,7 @@ Declares claims against claimable balances managed via `claimClaimableBalance` (
 - `(balance, claimant)` claim pairs must be unique (`DUPLICATE_CLAIMABLE_CLAIM`). Balance identity is the referenced create index for alias references and the explicit BalanceID for hex references; claimant identity is canonical (distinct aliases resolving to the same account identity still collide).
 - Dangling or wrong-kind `claimant`/`balance` aliases fail resolution with `MISSING_REFERENCE` / `WRONG_RESOURCE_TYPE` (expected kind `"claimableBalance"` for alias balance references).
 
-Planner and reconciliation semantics for claimable balances and claims land in the following child (P7-06); this contract stage validates and resolves declarations without emitting plan steps.
+Planner step IDs are index-based (`claimable:<index>` for creates, `claim:<index>` for claims). Create steps depend on the issued asset (when issued) and every claimant account; claim steps depend on the claimant account and, for alias references, the referenced create step. Reconciliation inspects entries by exact BalanceID only: creates are inspected at the predicted BalanceID supplied by the builder layer, alias claims at their referenced create's predicted ID, and hex claims at the explicit ID. Absent by predicted ID → `missing` (create action, gated like a payment: `--allow-payments` opt-in is required because creation moves value); present and exactly equal in asset/amount/claimants → `present`; present but differing → `drifted` with no executable action (entries are immutable). For claims, an absent entry is `present` (already claimed — entry deletion is the terminal state); a present entry whose claimant/predicate cannot satisfy the claim is `drifted` with no action (blocked, never blindly submitted). Missing predictions, reader capabilities, or public keys reconcile as `unknown`.
 
 ---
 
@@ -169,7 +169,7 @@ Planner and reconciliation semantics for claimable balances and claims land in t
 `buildExecutionPlan(resolved)` constructs a directed acyclic graph (DAG) with stable Kahn topological ordering (`(stageOrder, declarationIndex, id)`):
 
 1. **Account split (`account:<alias>` vs `account-options:<alias>`):** Account creation/funding and `setOptions` are separate nodes so mutual configurations (such as a funder adding a funded account as a secondary signer) do not create false cycles.
-2. **Stage tie-breaking order:** `account` (`0`) -> `accountOptions` (`1`) -> `asset` (`2`) -> `trustline` (`3`) -> `sac` (`4`) -> `payment` (`5`).
+2. **Stage tie-breaking order:** `account` (`0`) -> `accountOptions` (`1`) -> `asset` (`2`) -> `trustline` (`3`) -> `dataEntry` (`4`) -> `sac` (`5`) -> `payment` (`6`) -> `claimableBalance` (`7`) -> `claimableClaim` (`8`).
 3. **Issued-asset payment trustline prerequisites:** Before emitting a valid plan, every issued-asset payment requires active (`limit !== "0"`) trustlines declared in `trustlines[]` for any non-issuer sender (`payment.from`) and non-issuer recipient (`payment.to`); the asset's issuer account is exempt (`PLAN_MISSING_DEPENDENCY` if missing).
 4. **Cycle & missing dependency detection:** Cyclic funding graphs (e.g. `a` funded by `b` funded by `a`) fail cleanly with `PLAN_DEPENDENCY_CYCLE` and an ordered `cyclePath`; unresolved dependencies emit `PLAN_MISSING_DEPENDENCY`.
 

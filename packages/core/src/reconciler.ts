@@ -25,10 +25,16 @@ import {
 } from "./errors.js";
 import type {
   ManifestAccountOptions,
+  ManifestClaimPredicate,
   ManifestSigner,
   ReseedManifest,
 } from "./manifest.js";
-import type { ExecutionPlan, ExecutionPlanStep, ExecutionPlanStepKind } from "./planner.js";
+import {
+  claimableBalanceNodeId,
+  type ExecutionPlan,
+  type ExecutionPlanStep,
+  type ExecutionPlanStepKind,
+} from "./planner.js";
 import {
   buildIncompleteResetResult,
   detectNetworkReset,
@@ -72,6 +78,61 @@ export interface LedgerStateReader {
    * reconcile as `unknown` with an `RPC_OBSERVATION_FAILED` diagnostic.
    */
   getDataEntry?(accountId: string, name: string): Promise<LedgerDataEntryObservation | null>;
+  /**
+   * Optional claimable-balance reader (ADR-0009 D5). Inspection is by exact
+   * BalanceID only — there is no listing/search. When absent, claimable
+   * steps reconcile as `unknown` with an `RPC_OBSERVATION_FAILED` diagnostic.
+   */
+  getClaimableBalance?(
+    balanceIdHex: string,
+  ): Promise<LedgerClaimableBalanceObservation | null>;
+}
+
+/**
+ * Core-local structural observation of a `ClaimableBalanceEntry`, mirroring
+ * the stellar DTO without importing SDK types (ADR-0009 D5). Asset issuers
+ * and claimant destinations are `G...` public keys; predicates use the
+ * manifest predicate shape (structurally identical to the decoded DTO).
+ */
+export interface LedgerClaimableBalanceObservation {
+  readonly balanceIdHex: string;
+  readonly asset:
+    | { readonly type: "native" }
+    | { readonly type: "issued"; readonly code: string; readonly issuer: string };
+  readonly amountStroops: string;
+  readonly claimants: readonly {
+    readonly destination: string;
+    readonly predicate: ManifestClaimPredicate;
+  }[];
+}
+
+function claimPredicateEquals(
+  a: ManifestClaimPredicate,
+  b: ManifestClaimPredicate,
+): boolean {
+  if (a.type !== b.type) {
+    return false;
+  }
+  switch (a.type) {
+    case "unconditional":
+      return true;
+    case "beforeAbsoluteTime":
+      return b.type === "beforeAbsoluteTime" && a.timeSeconds === b.timeSeconds;
+    case "beforeRelativeTime":
+      return b.type === "beforeRelativeTime" && a.seconds === b.seconds;
+    case "and":
+    case "or": {
+      if (b.type !== a.type || a.predicates.length !== b.predicates.length) {
+        return false;
+      }
+      return a.predicates.every((nested, index) => {
+        const other = b.predicates[index];
+        return other !== undefined && claimPredicateEquals(nested, other);
+      });
+    }
+    case "not":
+      return b.type === "not" && claimPredicateEquals(a.predicate, b.predicate);
+  }
 }
 
 export type ResourceReconciliationStatus = "present" | "missing" | "drifted" | "unknown";
@@ -84,7 +145,9 @@ export type PlannedActionKind =
   | "establishTrustline"
   | "deploySac"
   | "delete"
-  | "payment";
+  | "payment"
+  | "createClaimableBalance"
+  | "claimClaimableBalance";
 
 export interface ReconciliationAction {
   readonly kind: PlannedActionKind;
@@ -118,6 +181,14 @@ export interface ReconcileExecutionPlanOptions {
    * `@reseed/core` never reads `process.env` directly and never persists or echoes this value.
    */
   readonly rootSeed?: string;
+  /**
+   * Optional predicted BalanceIDs keyed by create step id
+   * (`claimable:<index>`), supplied by the builder layer (ADR-0009 D3/D5).
+   * Pure core never derives BalanceIDs itself; without an entry for a create
+   * step (or for the create referenced by an alias claim) that step
+   * reconciles as `unknown`.
+   */
+  readonly predictedClaimableBalanceIds?: ReadonlyMap<string, string>;
   /** Optional prior ledger checkpoint for integrated reset detection. */
   readonly previousCheckpoint?: LedgerCheckpoint;
 }
@@ -516,6 +587,10 @@ export async function reconcileExecutionPlan(
   const trustlineCache = new Map<string, CachedRpcLookup<DecodedTrustlineEntry>>();
   const sacCache = new Map<string, CachedRpcLookup<DecodedContractDataEntry>>();
   const dataEntryCache = new Map<string, CachedRpcLookup<LedgerDataEntryObservation>>();
+  const claimableBalanceCache = new Map<
+    string,
+    CachedRpcLookup<LedgerClaimableBalanceObservation>
+  >();
 
   const loadAccount = async (
     accountId: string,
@@ -662,6 +737,47 @@ export async function reconcileExecutionPlan(
           step.id,
           step.path,
           `RPC getDataEntry failed for ${accountId}/${name}: ${msg}`,
+        ),
+      );
+      return res;
+    }
+  };
+
+  const loadClaimableBalance = async (
+    balanceIdHex: string,
+    step: ExecutionPlanStep,
+  ): Promise<CachedRpcLookup<LedgerClaimableBalanceObservation>> => {
+    const cached = claimableBalanceCache.get(balanceIdHex);
+    if (cached !== undefined) {
+      return cached;
+    }
+    try {
+      const entry = await reader.getClaimableBalance?.(balanceIdHex);
+      const res: CachedRpcLookup<LedgerClaimableBalanceObservation> = {
+        ok: true,
+        value: entry ?? null,
+      };
+      claimableBalanceCache.set(balanceIdHex, res);
+      return res;
+    } catch (err) {
+      const msg = sanitizeErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Failed to query ClaimableBalanceEntry from Stellar RPC.",
+      );
+      const res: CachedRpcLookup<LedgerClaimableBalanceObservation> = {
+        ok: false,
+        value: null,
+        errorMessage: msg,
+      };
+      claimableBalanceCache.set(balanceIdHex, res);
+      diagnostics.push(
+        createReconciliationDiagnostic(
+          "error",
+          "RPC_OBSERVATION_FAILED",
+          step.id,
+          step.path,
+          `RPC getClaimableBalance failed for ${balanceIdHex}: ${msg}`,
         ),
       );
       return res;
@@ -1027,6 +1143,237 @@ export async function reconcileExecutionPlan(
             `Data entry "${step.entry.name}" on account "${step.entry.account}" exists with a different value.`,
           );
         }
+        break;
+      }
+
+      case "claimableBalance": {
+        const balanceIdHex = options.predictedClaimableBalanceIds?.get(step.id);
+        resolvedTargetAddress = balanceIdHex;
+        if (balanceIdHex === undefined) {
+          status = "unknown";
+          reasons.push(
+            "Predicted BalanceID unavailable for this claimable balance create; supply predictedClaimableBalanceIds from the builder layer to inspect the desired entry.",
+          );
+          break;
+        }
+        if (reader.getClaimableBalance === undefined) {
+          status = "unknown";
+          reasons.push(
+            "Claimable balance observation unavailable: ledger reader does not expose getClaimableBalance.",
+          );
+          diagnostics.push(
+            createReconciliationDiagnostic(
+              "error",
+              "RPC_OBSERVATION_FAILED",
+              step.id,
+              step.path,
+              `RPC getClaimableBalance unavailable for predicted claimable balance "${balanceIdHex}".`,
+            ),
+          );
+          break;
+        }
+        const lookup = await loadClaimableBalance(balanceIdHex, step);
+        if (!lookup.ok) {
+          status = "unknown";
+          reasons.push(
+            `Claimable balance unavailable: ${lookup.errorMessage ?? "RPC error"}.`,
+          );
+          break;
+        }
+        if (lookup.value === null) {
+          status = "missing";
+          action = stepAction(
+            step,
+            "createClaimableBalance",
+            `Create claimable balance at predicted BalanceID ${balanceIdHex}.`,
+            balanceIdHex,
+          );
+          reasons.push(
+            `Claimable balance does not exist at predicted BalanceID ${balanceIdHex}.`,
+          );
+          break;
+        }
+
+        const desiredAsset = step.balance.resolvedAsset;
+        let issuerId: string | undefined;
+        if (desiredAsset.kind === "issued") {
+          issuerId = accountAddressByAlias.get(desiredAsset.asset.issuer);
+          if (issuerId === undefined) {
+            status = "unknown";
+            reasons.push("Asset issuer public key unavailable without rootSeed.");
+            break;
+          }
+        }
+        const desiredClaimantIds: string[] = [];
+        let claimantKeyMissing = false;
+        for (const claimant of step.balance.claimants) {
+          const claimantId = accountAddressByAlias.get(claimant.destination);
+          if (claimantId === undefined) {
+            claimantKeyMissing = true;
+            break;
+          }
+          desiredClaimantIds.push(claimantId);
+        }
+        if (claimantKeyMissing) {
+          status = "unknown";
+          reasons.push("Claimant public key unavailable without rootSeed.");
+          break;
+        }
+
+        const observed = lookup.value;
+        const diffs: string[] = [];
+        const assetMatches =
+          desiredAsset.kind === "native"
+            ? observed.asset.type === "native"
+            : observed.asset.type === "issued" &&
+              observed.asset.code === desiredAsset.asset.code &&
+              observed.asset.issuer === issuerId;
+        if (!assetMatches) {
+          diffs.push("asset");
+        }
+        if (
+          observed.amountStroops !== decimalAmountToStroops(step.balance.amount).toString()
+        ) {
+          diffs.push("amount");
+        }
+        const claimantsMatch =
+          observed.claimants.length === step.balance.claimants.length &&
+          step.balance.claimants.every((claimant, claimantIndex) => {
+            const observedClaimant = observed.claimants[claimantIndex];
+            return (
+              observedClaimant !== undefined &&
+              observedClaimant.destination === desiredClaimantIds[claimantIndex] &&
+              claimPredicateEquals(claimant.predicate, observedClaimant.predicate)
+            );
+          });
+        if (!claimantsMatch) {
+          diffs.push("claimants");
+        }
+
+        if (diffs.length === 0) {
+          status = "present";
+          reasons.push(
+            `Claimable balance at predicted BalanceID ${balanceIdHex} matches the desired asset, amount, and claimants.`,
+          );
+        } else {
+          status = "drifted";
+          reasons.push(
+            `Claimable balance at predicted BalanceID ${balanceIdHex} differs from the desired declaration (${diffs.join(", ")}); entries are immutable, so no action is taken automatically (claim/remove out-of-band, then re-apply).`,
+          );
+        }
+        break;
+      }
+
+      case "claimableClaim": {
+        const claimantAccountId = accountAddressByAlias.get(step.claim.claimant);
+        let balanceIdHex: string | undefined;
+        let desiredPredicate: ManifestClaimPredicate | undefined;
+        let createStepMissing = false;
+        if (step.claim.resolvedBalance.kind === "balanceId") {
+          balanceIdHex = step.claim.resolvedBalance.balanceIdHex;
+        } else {
+          const createStepId = claimableBalanceNodeId(step.claim.resolvedBalance.index);
+          balanceIdHex = options.predictedClaimableBalanceIds?.get(createStepId);
+          const createStep = plan.stepById[createStepId];
+          if (createStep?.kind !== "claimableBalance") {
+            createStepMissing = true;
+          } else {
+            desiredPredicate = createStep.balance.claimants.find(
+              (claimant) => claimant.destination === step.claim.claimant,
+            )?.predicate;
+          }
+        }
+        resolvedTargetAddress = balanceIdHex;
+
+        if (claimantAccountId === undefined) {
+          status = "unknown";
+          reasons.push("Claimant public key unavailable without rootSeed.");
+          break;
+        }
+        if (createStepMissing) {
+          status = "unknown";
+          reasons.push("Referenced claimable balance create step is missing from the plan.");
+          break;
+        }
+        if (balanceIdHex === undefined) {
+          status = "unknown";
+          reasons.push(
+            "Predicted BalanceID unavailable for the referenced claimable balance create; supply predictedClaimableBalanceIds from the builder layer to inspect the claim target.",
+          );
+          break;
+        }
+        if (reader.getClaimableBalance === undefined) {
+          status = "unknown";
+          reasons.push(
+            "Claimable balance observation unavailable: ledger reader does not expose getClaimableBalance.",
+          );
+          diagnostics.push(
+            createReconciliationDiagnostic(
+              "error",
+              "RPC_OBSERVATION_FAILED",
+              step.id,
+              step.path,
+              `RPC getClaimableBalance unavailable for claimable balance claim "${balanceIdHex}".`,
+            ),
+          );
+          break;
+        }
+
+        const lookup = await loadClaimableBalance(balanceIdHex, step);
+        if (!lookup.ok) {
+          status = "unknown";
+          reasons.push(
+            `Claimable balance unavailable: ${lookup.errorMessage ?? "RPC error"}.`,
+          );
+          break;
+        }
+        if (lookup.value === null) {
+          status = "present";
+          reasons.push(
+            step.claim.resolvedBalance.kind === "balanceId"
+              ? `Claimable balance ${balanceIdHex} is absent; treated as already claimed (absence alone cannot distinguish claimed from never-created for explicit BalanceID claims).`
+              : `Claimable balance ${balanceIdHex} is absent; the claim by "${step.claim.claimant}" is already effected (entry deletion is the terminal state).`,
+          );
+          break;
+        }
+
+        const observedClaimant = lookup.value.claimants.find(
+          (claimant) => claimant.destination === claimantAccountId,
+        );
+        if (observedClaimant === undefined) {
+          status = "drifted";
+          reasons.push(
+            `Claimant "${step.claim.claimant}" is not listed on claimable balance ${balanceIdHex}; the claim is blocked and no action is taken.`,
+          );
+          break;
+        }
+        if (step.claim.resolvedBalance.kind === "claimableBalance") {
+          if (desiredPredicate === undefined) {
+            status = "drifted";
+            reasons.push(
+              `Claimant "${step.claim.claimant}" is not a declared claimant of the referenced claimable balance create; the claim is blocked and no action is taken.`,
+            );
+            break;
+          }
+          if (!claimPredicateEquals(desiredPredicate, observedClaimant.predicate)) {
+            status = "drifted";
+            reasons.push(
+              `Observed predicate for claimant "${step.claim.claimant}" on claimable balance ${balanceIdHex} differs from the desired create declaration; the claim is blocked and no action is taken.`,
+            );
+            break;
+          }
+        }
+
+        status = "drifted";
+        action = stepAction(
+          step,
+          "claimClaimableBalance",
+          `Claim claimable balance ${balanceIdHex} as "${step.claim.claimant}".`,
+          balanceIdHex,
+        );
+        reasons.push(
+          `Claimant "${step.claim.claimant}" is listed on claimable balance ${balanceIdHex} with a matching predicate; the balance is claimable.`,
+        );
         break;
       }
 

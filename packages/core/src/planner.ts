@@ -17,6 +17,8 @@ import type {
 import {
   resolveManifestReferences,
   validateAndResolveManifest,
+  type ResolvedClaimableBalance,
+  type ResolvedClaimableClaim,
   type ResolvedIssuedAsset,
   type ResolvedManifest,
   type ResolvedPayment,
@@ -31,7 +33,9 @@ export type ExecutionPlanStepKind =
   | "trustline"
   | "dataEntry"
   | "sac"
-  | "payment";
+  | "payment"
+  | "claimableBalance"
+  | "claimableClaim";
 
 const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
   account: 0,
@@ -41,6 +45,8 @@ const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
   dataEntry: 4,
   sac: 5,
   payment: 6,
+  claimableBalance: 7,
+  claimableClaim: 8,
 };
 
 export interface AccountPlanStep {
@@ -115,6 +121,26 @@ export interface DataEntryPlanStep {
   readonly entry: ManifestDataEntry & { readonly index: number };
 }
 
+export interface ClaimableBalancePlanStep {
+  readonly id: string;
+  readonly kind: "claimableBalance";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly balance: ResolvedClaimableBalance;
+}
+
+export interface ClaimableClaimPlanStep {
+  readonly id: string;
+  readonly kind: "claimableClaim";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly claim: ResolvedClaimableClaim;
+}
+
 export type ExecutionPlanStep =
   | AccountPlanStep
   | AccountOptionsPlanStep
@@ -122,7 +148,9 @@ export type ExecutionPlanStep =
   | TrustlinePlanStep
   | DataEntryPlanStep
   | SacPlanStep
-  | PaymentPlanStep;
+  | PaymentPlanStep
+  | ClaimableBalancePlanStep
+  | ClaimableClaimPlanStep;
 
 /**
  * Deterministic, side-effect-free execution plan produced by the DAG planner.
@@ -153,6 +181,8 @@ type DraftStep = (
   | Omit<AssetPlanStep, "wave" | "dependsOn">
   | Omit<TrustlinePlanStep, "wave" | "dependsOn">
   | Omit<DataEntryPlanStep, "wave" | "dependsOn">
+  | Omit<ClaimableBalancePlanStep, "wave" | "dependsOn">
+  | Omit<ClaimableClaimPlanStep, "wave" | "dependsOn">
   | Omit<SacPlanStep, "wave" | "dependsOn">
   | Omit<PaymentPlanStep, "wave" | "dependsOn">
 ) & {
@@ -237,6 +267,26 @@ function finalizePlanStep(
         wave,
         entry: draft.entry,
       };
+    case "claimableBalance":
+      return {
+        id: draft.id,
+        kind: draft.kind,
+        path: draft.path,
+        declarationIndex: draft.declarationIndex,
+        dependsOn,
+        wave,
+        balance: draft.balance,
+      };
+    case "claimableClaim":
+      return {
+        id: draft.id,
+        kind: draft.kind,
+        path: draft.path,
+        declarationIndex: draft.declarationIndex,
+        dependsOn,
+        wave,
+        claim: draft.claim,
+      };
   }
 }
 
@@ -266,6 +316,14 @@ export function paymentNodeId(index: number): string {
 
 export function dataEntryNodeId(index: number): string {
   return `data:${String(index)}`;
+}
+
+export function claimableBalanceNodeId(index: number): string {
+  return `claimable:${String(index)}`;
+}
+
+export function claimableClaimNodeId(index: number): string {
+  return `claim:${String(index)}`;
 }
 
 function compareDraftSteps(a: DraftStep, b: DraftStep): number {
@@ -544,6 +602,43 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
       declarationIndex: entry.index,
       rawDeps: [accountNodeId(entry.account)],
       entry,
+    });
+  }
+
+  // 7. Claimable balance creates depend on the issued asset (when issued)
+  // and every claimant account (ADR-0009 D5).
+  for (const balance of canonical.claimableBalances) {
+    const balanceDeps: string[] = [];
+    if (balance.resolvedAsset.kind === "issued") {
+      balanceDeps.push(assetNodeId(balance.resolvedAsset.asset.alias));
+    }
+    for (const claimant of balance.claimants) {
+      balanceDeps.push(accountNodeId(claimant.destination));
+    }
+    draftSteps.push({
+      id: claimableBalanceNodeId(balance.index),
+      kind: "claimableBalance",
+      path: `claimableBalances[${String(balance.index)}]`,
+      declarationIndex: balance.index,
+      rawDeps: balanceDeps,
+      balance,
+    });
+  }
+
+  // 8. Claims depend on the claimant account and, for same-manifest alias
+  // references, the referenced create step (ADR-0009 D5).
+  for (const claim of canonical.claimableClaims) {
+    const claimDeps: string[] = [accountNodeId(claim.claimant)];
+    if (claim.resolvedBalance.kind === "claimableBalance") {
+      claimDeps.push(claimableBalanceNodeId(claim.resolvedBalance.index));
+    }
+    draftSteps.push({
+      id: claimableClaimNodeId(claim.index),
+      kind: "claimableClaim",
+      path: `claimableClaims[${String(claim.index)}]`,
+      declarationIndex: claim.index,
+      rawDeps: claimDeps,
+      claim,
     });
   }
 

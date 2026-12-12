@@ -602,6 +602,18 @@ function assertRecognizedStatusAction(
           (action === "create" || action === "update" || action === "delete")) ||
         ((status === "present" || status === "unknown") && action === "none");
       break;
+    case "claimableBalance":
+      allowed =
+        (status === "missing" && action === "createClaimableBalance") ||
+        ((status === "present" || status === "drifted" || status === "unknown") &&
+          action === "none");
+      break;
+    case "claimableClaim":
+      allowed =
+        (status === "drifted" && action === "claimClaimableBalance") ||
+        ((status === "present" || status === "drifted" || status === "unknown") &&
+          action === "none");
+      break;
   }
   if (!allowed) {
     fail(
@@ -981,6 +993,16 @@ function mapStep(
       fail(
         "NOT_EXECUTABLE",
         "Data entry execution mapping is not wired yet; refusing to map this step.",
+        step,
+      );
+      break;
+    }
+    case "claimableBalance":
+    case "claimableClaim": {
+      // Execution wiring lands in P7-07; fail closed until then.
+      fail(
+        "NOT_EXECUTABLE",
+        "Claimable balance execution mapping is not wired yet; refusing to map this step.",
         step,
       );
       break;
