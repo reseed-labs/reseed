@@ -24,16 +24,19 @@ import {
 import {
   assertRuntimeObject,
   buildAccountLedgerKeyXdr,
+  buildClaimableBalanceLedgerKeyXdr,
   buildContractDataLedgerKeyXdr,
   buildDataLedgerKeyXdr,
   buildTrustlineLedgerKeyXdr,
   decodeAccountEntryXdr,
+  decodeClaimableBalanceEntryXdr,
   decodeContractDataEntryXdr,
   decodeDataEntryXdr,
   decodeTrustlineEntryXdr,
   parseLedgerKeyBase64,
   type ContractDataKeyInput,
   type DecodedAccountEntry,
+  type DecodedClaimableBalanceEntry,
   type DecodedContractDataEntry,
   type DecodedDataEntry,
   type DecodedTrustlineEntry,
@@ -131,6 +134,42 @@ interface InternalClientOptions extends StellarRpcClientOptions {
  * - Mainnet passphrase refusal and runtime `getNetwork()` passphrase verification.
  * - Base64 XDR decoding via `@stellar/stellar-sdk` (never RPC JSON views).
  */
+/**
+ * Extracts the result-derived BalanceID (72-hex) from a base64-encoded
+ * `TransactionResult` XDR whose transaction contains a successful
+ * `createClaimableBalance` operation (ADR-0009 D5 double anchor). Returns
+ * the first successful create result's BalanceID, or `undefined` when the
+ * XDR is malformed or carries no successful create claimable balance
+ * result. Never throws.
+ */
+export function decodeClaimableBalanceResultIdHex(
+  resultXdrBase64: string,
+): string | undefined {
+  try {
+    const txResult = xdr.TransactionResult.fromXdr(resultXdrBase64, "base64");
+    const result = txResult.result;
+    if (result.type !== "txSuccess" && result.type !== "txFailed") {
+      return undefined;
+    }
+    for (const opResult of result.results) {
+      if (opResult.type !== "opInner") {
+        continue;
+      }
+      const tr = opResult.value;
+      if (tr.type !== "createClaimableBalance") {
+        continue;
+      }
+      const inner = tr.value;
+      if (inner.type === "createClaimableBalanceSuccess") {
+        return inner.balanceId.toXdr("hex");
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export class StellarRpcClient {
   readonly config: NetworkConfig;
   readonly #server: RpcServerAdapter;
@@ -318,6 +357,44 @@ export class StellarRpcClient {
       );
     }
     return decodeDataEntryXdr(entry.val.value);
+  }
+
+  /**
+   * Fetches decoded `ClaimableBalanceEntry` state by exact BalanceID
+   * (ADR-0009 D5). Inspection is by `LedgerKey.claimableBalance` only —
+   * there is no listing/search. Returns `null` when the entry does not
+   * exist on the ledger.
+   *
+   * @see https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries
+   */
+  async getClaimableBalanceEntry(
+    balanceIdHex: string,
+  ): Promise<DecodedClaimableBalanceEntry | null> {
+    const entry = await this.#fetchSingleLedgerEntry(
+      "getClaimableBalanceEntry",
+      buildClaimableBalanceLedgerKeyXdr(balanceIdHex),
+    );
+    if (entry === null) {
+      return null;
+    }
+    if (entry.val.type !== "claimableBalance") {
+      throw new RpcRequestError(
+        "getClaimableBalanceEntry",
+        `Unexpected ledger entry type "${entry.val.type}".`,
+      );
+    }
+    return decodeClaimableBalanceEntryXdr(entry.val.value);
+  }
+
+  /**
+   * Structural alias matching the core reconciler's optional reader method
+   * name (ADR-0009 D5). The decoded entry is structurally compatible with
+   * the core-local observation DTO.
+   */
+  async getClaimableBalance(
+    balanceIdHex: string,
+  ): Promise<DecodedClaimableBalanceEntry | null> {
+    return this.getClaimableBalanceEntry(balanceIdHex);
   }
 
   /**

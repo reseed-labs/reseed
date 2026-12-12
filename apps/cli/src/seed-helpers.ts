@@ -1,5 +1,6 @@
 import type {
   ExecutionPlan,
+  ExecutionPlanStep,
   ManifestDiagnostic,
   PlanDiagnostic,
   ReconciliationReport,
@@ -14,7 +15,9 @@ import {
   SourceAccountNotFoundError,
   UnsupportedNetworkError,
   buildChangeTrustTransaction,
+  buildClaimClaimableBalanceTransaction,
   buildCreateAccountTransaction,
+  buildCreateClaimableBalanceTransaction,
   buildDeploySacTransaction,
   buildManageDataTransaction,
   buildSetOptionsTransaction,
@@ -32,7 +35,14 @@ export type UnsignedBuildErrorCode = "VALIDATION_ERROR" | "RPC_ERROR" | "BUILDER
 export interface BuiltUnsignedStepOutput {
   readonly stepId: string;
   readonly path: string;
-  readonly actionKind: "create" | "update" | "establishTrustline" | "deploySac" | "delete";
+  readonly actionKind:
+    | "create"
+    | "update"
+    | "establishTrustline"
+    | "deploySac"
+    | "delete"
+    | "createClaimableBalance"
+    | "claimClaimableBalance";
   readonly status: "built" | "deferred" | "failed";
   readonly errorCode?: UnsignedBuildErrorCode;
   readonly reason?: string;
@@ -159,6 +169,46 @@ export async function buildPendingUnsignedTransactions(
     );
   };
 
+  const buildClaimableCreatePreview = async (
+    balance: Extract<ExecutionPlanStep, { readonly kind: "claimableBalance" }>["balance"],
+  ) => {
+    const sourceAlias = plan.manifest.accounts[0]?.alias;
+    const sourceId = sourceAlias !== undefined ? addresses.get(sourceAlias) : undefined;
+    let assetRef: ClassicAssetRef | undefined;
+    if (balance.resolvedAsset.kind === "native") {
+      assetRef = { type: "native" };
+    } else {
+      const issuerId = addresses.get(balance.resolvedAsset.asset.issuer);
+      if (issuerId !== undefined) {
+        assetRef = {
+          type: "issued",
+          code: balance.resolvedAsset.asset.code,
+          issuer: issuerId,
+        };
+      }
+    }
+    const claimants: { destination: string; predicate: typeof balance.claimants[number]["predicate"] }[] = [];
+    let claimantsResolved = sourceId !== undefined && assetRef !== undefined;
+    for (const claimant of balance.claimants) {
+      const destination = addresses.get(claimant.destination);
+      if (destination === undefined) {
+        claimantsResolved = false;
+        break;
+      }
+      claimants.push({ destination, predicate: claimant.predicate });
+    }
+    if (!claimantsResolved || sourceId === undefined || assetRef === undefined) {
+      return undefined;
+    }
+    return buildCreateClaimableBalanceTransaction({
+      network: plan.network,
+      sourceAccount: { kind: "rpc", accountId: sourceId, rpcClient: rpcProvider },
+      asset: assetRef,
+      amount: balance.amount,
+      claimants,
+    });
+  };
+
   for (const reconciled of report.steps) {
     const { step, action } = reconciled;
     if (
@@ -166,7 +216,9 @@ export async function buildPendingUnsignedTransactions(
       action.kind !== "update" &&
       action.kind !== "establishTrustline" &&
       action.kind !== "deploySac" &&
-      action.kind !== "delete"
+      action.kind !== "delete" &&
+      action.kind !== "createClaimableBalance" &&
+      action.kind !== "claimClaimableBalance"
     ) {
       continue;
     }
@@ -407,6 +459,71 @@ export async function buildPendingUnsignedTransactions(
         });
         continue;
       }
+
+      if (step.kind === "claimableBalance") {
+        precursorAlias = plan.manifest.accounts[0]?.alias;
+        const tx = await buildClaimableCreatePreview(step.balance);
+        if (tx === undefined) {
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "createClaimableBalance",
+            status: "failed",
+            errorCode: "BUILDER_ERROR",
+            reason: "Claimable balance source, asset issuer, or claimant address unavailable.",
+            transactions: [],
+          });
+          continue;
+        }
+        results.push({
+          stepId: step.id,
+          path: step.path,
+          actionKind: "createClaimableBalance",
+          status: "built",
+          transactions: [tx],
+        });
+        continue;
+      }
+
+      if (step.kind === "claimableClaim") {
+        precursorAlias = step.claim.claimant;
+        const claimantId = addresses.get(step.claim.claimant);
+        let balanceIdHex: string | undefined;
+        if (step.claim.resolvedBalance.kind === "balanceId") {
+          balanceIdHex = step.claim.resolvedBalance.balanceIdHex;
+        } else {
+          const createStep = plan.stepById[`claimable:${String(step.claim.resolvedBalance.index)}`];
+          if (createStep?.kind === "claimableBalance") {
+            const createTx = await buildClaimableCreatePreview(createStep.balance);
+            balanceIdHex = createTx?.predictedBalanceIdHex;
+          }
+        }
+        if (claimantId === undefined || balanceIdHex === undefined) {
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "claimClaimableBalance",
+            status: "failed",
+            errorCode: "BUILDER_ERROR",
+            reason: "Claimant address or claimable balance ID unavailable.",
+            transactions: [],
+          });
+          continue;
+        }
+        const tx = await buildClaimClaimableBalanceTransaction({
+          network: plan.network,
+          sourceAccount: { kind: "rpc", accountId: claimantId, rpcClient: rpcProvider },
+          balanceIdHex,
+        });
+        results.push({
+          stepId: step.id,
+          path: step.path,
+          actionKind: "claimClaimableBalance",
+          status: "built",
+          transactions: [tx],
+        });
+        continue;
+      }
     } catch (err) {
       if (err instanceof MainnetRefusedError) {
         throw err;
@@ -450,6 +567,76 @@ export async function buildPendingUnsignedTransactions(
   }
 
   return results;
+}
+
+/**
+ * Derives builder-predicted BalanceIDs for every claimable-balance create
+ * step in the plan (ADR-0009 D3/D5), keyed by create step id
+ * (`claimable:<index>`). Predictions come from unsigned builds at the
+ * source account's current sequence; steps whose source/asset/claimant
+ * addresses cannot be resolved are omitted (reconciliation then reports
+ * them `unknown`). A predicted ID is only valid for the exact unsigned
+ * transaction it was derived from — execution re-derives and cross-checks
+ * at prepare/observe time.
+ */
+export async function derivePredictedClaimableBalanceIds(
+  plan: ExecutionPlan,
+  addresses: ReadonlyMap<string, string>,
+  rpcProvider: RpcSourceAccountProvider,
+): Promise<ReadonlyMap<string, string>> {
+  const predicted = new Map<string, string>();
+  const sourceAlias = plan.manifest.accounts[0]?.alias;
+  const sourceId = sourceAlias !== undefined ? addresses.get(sourceAlias) : undefined;
+  if (sourceId === undefined) {
+    return predicted;
+  }
+  for (const step of plan.steps) {
+    if (step.kind !== "claimableBalance") {
+      continue;
+    }
+    const balance = step.balance;
+    let assetRef: ClassicAssetRef | undefined;
+    if (balance.resolvedAsset.kind === "native") {
+      assetRef = { type: "native" };
+    } else {
+      const issuerId = addresses.get(balance.resolvedAsset.asset.issuer);
+      if (issuerId !== undefined) {
+        assetRef = {
+          type: "issued",
+          code: balance.resolvedAsset.asset.code,
+          issuer: issuerId,
+        };
+      }
+    }
+    if (assetRef === undefined) {
+      continue;
+    }
+    const claimants: {
+      destination: string;
+      predicate: (typeof balance.claimants)[number]["predicate"];
+    }[] = [];
+    let resolved = true;
+    for (const claimant of balance.claimants) {
+      const destination = addresses.get(claimant.destination);
+      if (destination === undefined) {
+        resolved = false;
+        break;
+      }
+      claimants.push({ destination, predicate: claimant.predicate });
+    }
+    if (!resolved) {
+      continue;
+    }
+    const built = await buildCreateClaimableBalanceTransaction({
+      network: plan.network,
+      sourceAccount: { kind: "rpc", accountId: sourceId, rpcClient: rpcProvider },
+      asset: assetRef,
+      amount: balance.amount,
+      claimants,
+    });
+    predicted.set(step.id, built.predictedBalanceIdHex);
+  }
+  return predicted;
 }
 
 export function formatManifestDiagnosticsHuman(

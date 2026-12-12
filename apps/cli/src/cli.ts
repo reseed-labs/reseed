@@ -5,6 +5,7 @@ import {
   reconcileExecutionPlan,
   resolveManifestReferences,
   validateManifestSchema,
+  type ExecutionPlan,
   type LedgerCheckpoint,
   type LedgerStateReader,
   type ManifestDiagnostic,
@@ -67,6 +68,7 @@ import {
 import {
   buildPendingUnsignedTransactions,
   deriveKnownAddressMap,
+  derivePredictedClaimableBalanceIds,
   formatManifestDiagnosticsHuman,
   formatResetSectionHuman,
   resolveRootSeedFromEnv,
@@ -135,6 +137,27 @@ export interface CliStructuredDiagnostic {
   readonly code: string;
   readonly path?: string;
   readonly message: string;
+}
+
+/**
+ * Best-effort builder-predicted BalanceIDs for claimable-balance creates
+ * (ADR-0009 D5). Predictions require live source-account reads; any failure
+ * yields an empty map so reconciliation reports those steps `unknown`
+ * instead of failing the whole command.
+ */
+async function derivePredictedIdsSafe(
+  plan: ExecutionPlan,
+  addresses: ReadonlyMap<string, string>,
+  rpcClient: CliRpcClient,
+): Promise<ReadonlyMap<string, string>> {
+  if (!plan.steps.some((step) => step.kind === "claimableBalance")) {
+    return new Map();
+  }
+  try {
+    return await derivePredictedClaimableBalanceIds(plan, addresses, rpcClient);
+  } catch {
+    return new Map();
+  }
 }
 
 function defaultCreateRpcClient(network: SupportedNetwork, rpcUrl?: string): CliRpcClient {
@@ -533,8 +556,16 @@ export async function runCli(
       parsed.rpcUrl,
     );
 
+    const predictedForReport = await derivePredictedIdsSafe(
+      plan,
+      deriveKnownAddressMap(plan.manifest, rootSeed),
+      rpcClient,
+    );
     const report = await reconcileExecutionPlan(plan, rpcClient, {
       ...(rootSeed !== undefined ? { rootSeed } : {}),
+      ...(predictedForReport.size > 0
+        ? { predictedClaimableBalanceIds: predictedForReport }
+        : {}),
       ...(previousCheckpoint !== undefined ? { previousCheckpoint } : {}),
     });
 
@@ -974,8 +1005,12 @@ export async function runCli(
         }
 
         // Re-verify ledger state cleanly if any Friendbot accounts were funded.
+        const predictedForRemaining = await derivePredictedIdsSafe(plan, addresses, rpcClient);
         remainingReport = await reconcileExecutionPlan(plan, rpcClient, {
           ...(rootSeed !== undefined ? { rootSeed } : {}),
+          ...(predictedForRemaining.size > 0
+            ? { predictedClaimableBalanceIds: predictedForRemaining }
+            : {}),
           ...(previousCheckpoint !== undefined ? { previousCheckpoint } : {}),
         });
       }
@@ -1116,6 +1151,8 @@ export async function runCli(
         return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, false, {}, [...diagLines()]);
       }
 
+      const predictedForComposition = await derivePredictedIdsSafe(plan, addresses, rpcClient);
+
       let composition: ExecutorComposition;
       try {
         composition = createExecutorComposition({
@@ -1132,6 +1169,9 @@ export async function runCli(
           },
           ...(plan.manifest.accounts[0]?.alias !== undefined
             ? { fallbackSacSourceAlias: plan.manifest.accounts[0].alias }
+            : {}),
+          ...(predictedForComposition.size > 0
+            ? { predictedClaimableBalanceIds: predictedForComposition }
             : {}),
         });
       } catch (error) {
@@ -1174,8 +1214,12 @@ export async function runCli(
       }
       let postReport: ReconciliationReport | undefined;
       try {
+        const predictedForPost = await derivePredictedIdsSafe(plan, addresses, rpcClient);
         postReport = await reconcileExecutionPlan(plan, rpcClient, {
           ...(rootSeed !== undefined ? { rootSeed } : {}),
+          ...(predictedForPost.size > 0
+            ? { predictedClaimableBalanceIds: predictedForPost }
+            : {}),
           ...(previousCheckpoint !== undefined ? { previousCheckpoint } : {}),
         });
       } catch {

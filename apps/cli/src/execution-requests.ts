@@ -48,6 +48,7 @@
  */
 import {
   ExecutorContractError,
+  claimableBalanceNodeId,
   deriveAliasedPaymentLogicalIntentId,
   derivePaymentIdentitiesForManifest,
   type ExecutionPlan,
@@ -67,7 +68,9 @@ import {
   parseStellarAmountString,
   sanitizeErrorMessage,
   type BuildChangeTrustTxInput,
+  type BuildClaimClaimableBalanceTxInput,
   type BuildCreateAccountTxInput,
+  type BuildCreateClaimableBalanceTxInput,
   type BuildDeploySacTxInput,
   type BuildManageDataTxInput,
   type BuildPaymentTxInput,
@@ -108,7 +111,7 @@ export type ExecutionRequestMappingErrorCode =
  */
 const SAFE_STEP_ID_PATTERN = /^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$/;
 const SAFE_STEP_PATH_PATTERN =
-  /^(accounts|assets|trustlines|payments|sacs|dataEntries)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
+  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
 
 function safeStepId(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 128 && SAFE_STEP_ID_PATTERN.test(value)
@@ -173,6 +176,12 @@ export interface ExecutionRequestMappingContext {
   readonly paymentIdentities?: ReadonlyMap<string, PaymentIdentity>;
   /** Fallback SAC source alias when a declaration omits `source` (manifest accounts[0]). */
   readonly fallbackSacSourceAlias?: string;
+  /**
+   * Predicted BalanceIDs keyed by claimable-balance create step id
+   * (`claimable:<index>`), derived by the caller from builder-layer unsigned
+   * transactions (ADR-0009 D5). Required to map alias-reference claims.
+   */
+  readonly predictedClaimableBalanceIds?: ReadonlyMap<string, string>;
   readonly feeStroops?: string | number;
   readonly timeoutSeconds?: number;
 }
@@ -244,6 +253,16 @@ export type ExecutionRequest =
       readonly kind: "manageData";
       readonly actionKind: "create" | "update" | "delete";
       readonly request: BuildManageDataTxInput;
+    })
+  | (BaseExecutionRequest & {
+      readonly kind: "createClaimableBalance";
+      readonly actionKind: "createClaimableBalance";
+      readonly request: BuildCreateClaimableBalanceTxInput;
+    })
+  | (BaseExecutionRequest & {
+      readonly kind: "claimClaimableBalance";
+      readonly actionKind: "claimClaimableBalance";
+      readonly request: BuildClaimClaimableBalanceTxInput;
     });
 
 export type ExecutionRequestMappingResult =
@@ -1028,15 +1047,92 @@ function mapStep(
         } satisfies ExecutionRequest,
       ]);
     }
-    case "claimableBalance":
+    case "claimableBalance": {
+      // Creating a claimable balance moves value (source is debited into
+      // the entry), so it is gated like a payment (ADR-0009 D6).
+      if (context.allowPayments !== true) {
+        fail(
+          "PAYMENT_OPT_IN_REQUIRED",
+          "Claimable balance create step requires explicit allowPayments: true in the mapping context.",
+          step,
+        );
+      }
+      assertConsistentAction(step, reconciled, "createClaimableBalance");
+      const sourceAlias = context.fallbackSacSourceAlias;
+      if (sourceAlias === undefined) {
+        fail(
+          "SOURCE_UNAVAILABLE",
+          "Claimable balance create step has no declared source and no fallback source was provided.",
+          step,
+        );
+      }
+      const claimants = step.balance.claimants.map((claimant) => ({
+        destination: resolveAddress(context, step, claimant.destination, "claimant"),
+        predicate: claimant.predicate,
+      }));
+      return withStepMetadata([
+        {
+          stepId: step.id,
+          path: step.path,
+          kind: "createClaimableBalance",
+          actionKind: "createClaimableBalance",
+          request: {
+            network: context.network,
+            sourceAccount: resolveSourceAccount(
+              context,
+              step,
+              sourceAlias,
+              "claimable balance source",
+              allocation,
+            ),
+            ...options,
+            asset: resolveClassicAsset(context, step, step.balance.resolvedAsset),
+            amount: validateAmount(step, step.balance.amount, {
+              allowZero: false,
+              label: "claimableBalance.amount",
+            }),
+            claimants,
+          },
+        } satisfies ExecutionRequest,
+      ]);
+    }
     case "claimableClaim": {
-      // Execution wiring lands in P7-07; fail closed until then.
-      fail(
-        "NOT_EXECUTABLE",
-        "Claimable balance execution mapping is not wired yet; refusing to map this step.",
-        step,
-      );
-      break;
+      assertConsistentAction(step, reconciled, "claimClaimableBalance");
+      let balanceIdHex: string;
+      if (step.claim.resolvedBalance.kind === "balanceId") {
+        balanceIdHex = step.claim.resolvedBalance.balanceIdHex;
+      } else {
+        const createStepId = claimableBalanceNodeId(step.claim.resolvedBalance.index);
+        const predicted = context.predictedClaimableBalanceIds?.get(createStepId);
+        if (predicted === undefined) {
+          fail(
+            "INVALID_INPUT",
+            "Predicted BalanceID unavailable for the referenced claimable balance create.",
+            step,
+          );
+        }
+        balanceIdHex = predicted;
+      }
+      return withStepMetadata([
+        {
+          stepId: step.id,
+          path: step.path,
+          kind: "claimClaimableBalance",
+          actionKind: "claimClaimableBalance",
+          request: {
+            network: context.network,
+            sourceAccount: resolveSourceAccount(
+              context,
+              step,
+              step.claim.claimant,
+              "claimant",
+              allocation,
+            ),
+            ...options,
+            balanceIdHex,
+          },
+        } satisfies ExecutionRequest,
+      ]);
     }
     case "asset": {
       fail(
