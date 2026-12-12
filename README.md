@@ -6,6 +6,8 @@ Reseed is RPC-only (plus Friendbot funding on supported test networks), supports
 
 **Status:** Phase 2 execution is complete — the execution engine and CLI scope are merged. `reseed apply` is the canonical command; `reseed seed` remains supported as a deprecated alias. The project is pre-1.0, and not all backlog work is complete.
 
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 ## Quick Start
 
 ### Prerequisites

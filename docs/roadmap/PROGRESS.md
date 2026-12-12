@@ -28,9 +28,9 @@ committed code alone.
 |---|---|---|---|---|
 | 1 | Initial architecture | Complete | — | Approved roadmap baseline; three-package boundaries defined in [AGENTS.md](../../AGENTS.md) and [ADR-0001](../adr/0001-phase1-plan.md). |
 | 2 | Execution engine | Complete | — | Execution engine, evidence store, checkpoint handling, reset recovery, and canonical `reseed apply` merged before phase tracking. Verified at `9e9686a` by 23 test files / 425 tests, build, Linux and Windows CI, and Quickstart E2E. |
-| 3 | Engineering hardening | In progress — implementation complete, merges pending | [#63](https://github.com/reseed-labs/reseed/issues/63) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-3-audit](audits/phase-3-audit.md)). P3-01–P3-16 implemented as open, CI-green PRs awaiting maintainer merge; license merge awaits copyright-holder confirmation. Per the update policy below, Phase 3 is not marked Complete until its implementation has merged. |
-| 4 | Manifest schema and validation | In progress — implementation complete, merges pending | [#90](https://github.com/reseed-labs/reseed/issues/90) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-4-audit](audits/phase-4-audit.md)), under the documented Phase 3-gate exception in #90. P4-01–P4-06 implemented as open, CI-green PRs awaiting maintainer merge; per the update policy below, Phase 4 is not marked Complete until its implementation has merged. |
-| 5 | Contributor and CI experience | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
+| 3 | Engineering hardening | Complete | [#63](https://github.com/reseed-labs/reseed/issues/63) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-3-audit](audits/phase-3-audit.md)). Merged 2026-12-12 via PRs #65, #67, #69–#75, #77, #79, #81, #83–#85, #87, #89; integrated `main` verified after merges (39 test files / 561 tests). |
+| 4 | Manifest schema and validation | Complete | [#90](https://github.com/reseed-labs/reseed/issues/90) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-4-audit](audits/phase-4-audit.md)), under the documented Phase 3-gate exception in #90. Merged 2026-12-12 via PRs #91, #92, #94, #96, #98, #100, #102. |
+| 5 | Contributor and CI experience | In progress | [#103](https://github.com/reseed-labs/reseed/issues/103) | Tracking issue #103. Phase 5 completion audit pending. |
 | 6 | Account data management | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
 | 7 | Claimable balance management | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
 | 8 | Signer and threshold convergence | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
@@ -55,12 +55,12 @@ must attach evidence for each criterion before Phase 3 is marked complete.
 
 - [x] Verify the current baseline and CI state.
 - [x] Add the approved roadmap and this progress ledger.
-- [ ] Resolve and apply the repository license.
-- [ ] Reconcile the backlog and open issues with the verified baseline.
-- [ ] Complete the Phase 3 security and regression test work.
-- [ ] Synchronize public documentation with implemented behavior.
-- [ ] Record release-readiness and maintenance procedures.
-- [ ] Produce and merge the Phase 3 completion audit.
+- [x] Resolve and apply the repository license.
+- [x] Reconcile the backlog and open issues with the verified baseline.
+- [x] Complete the Phase 3 security and regression test work.
+- [x] Synchronize public documentation with implemented behavior.
+- [x] Record release-readiness and maintenance procedures.
+- [x] Produce and merge the Phase 3 completion audit.
 
 ## Update policy
 
