@@ -92,6 +92,7 @@ function requiredWeightFor(
     case "createAccount":
     case "payment":
     case "changeTrust":
+    case "manageData":
       return entry.thresholds.medium;
     case "setOptions":
       if (operation.requiresHighThreshold === undefined) {
