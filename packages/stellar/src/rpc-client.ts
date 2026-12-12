@@ -25,14 +25,17 @@ import {
   assertRuntimeObject,
   buildAccountLedgerKeyXdr,
   buildContractDataLedgerKeyXdr,
+  buildDataLedgerKeyXdr,
   buildTrustlineLedgerKeyXdr,
   decodeAccountEntryXdr,
   decodeContractDataEntryXdr,
+  decodeDataEntryXdr,
   decodeTrustlineEntryXdr,
   parseLedgerKeyBase64,
   type ContractDataKeyInput,
   type DecodedAccountEntry,
   type DecodedContractDataEntry,
+  type DecodedDataEntry,
   type DecodedTrustlineEntry,
   type IssuedAssetRef,
 } from "./xdr.js";
@@ -292,6 +295,29 @@ export class StellarRpcClient {
       );
     }
     return decodeContractDataEntryXdr(entry.val.value);
+  }
+
+  /**
+   * Fetches decoded `DataEntry` state for an account and data name
+   * (ADR-0008 D2/D5). Returns `null` when the entry does not exist.
+   *
+   * @see https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries
+   */
+  async getDataEntry(accountId: string, name: string): Promise<DecodedDataEntry | null> {
+    const entry = await this.#fetchSingleLedgerEntry(
+      "getDataEntry",
+      buildDataLedgerKeyXdr(accountId, name),
+    );
+    if (entry === null) {
+      return null;
+    }
+    if (entry.val.type !== "data") {
+      throw new RpcRequestError(
+        "getDataEntry",
+        `Unexpected ledger entry type "${entry.val.type}".`,
+      );
+    }
+    return decodeDataEntryXdr(entry.val.value);
   }
 
   /**
