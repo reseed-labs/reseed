@@ -22,6 +22,7 @@ import {
   type ManifestAccountFunding,
   type ManifestAccountOptions,
   type ManifestAccountThresholds,
+  type ManifestDataEntry,
   type ManifestIssuedAsset,
   type ManifestPayment,
   type ManifestSacDeclaration,
@@ -52,6 +53,7 @@ const TOP_LEVEL_KEYS = new Set([
   "trustlines",
   "payments",
   "sacs",
+  "dataEntries",
 ]);
 
 const ENV_SEED_KEYS = new Set(["mode", "envVar", "testOnly"]);
@@ -84,6 +86,9 @@ const ASSET_KEYS = new Set(["alias", "code", "issuer"]);
 const TRUSTLINE_KEYS = new Set(["alias", "account", "asset", "limit"]);
 const PAYMENT_KEYS = new Set(["alias", "from", "to", "asset", "amount"]);
 const SAC_KEYS = new Set(["alias", "asset", "source"]);
+const DATA_ENTRY_KEYS = new Set(["account", "name", "value"]);
+const MAX_DATA_NAME_BYTES = 64;
+const MAX_DATA_VALUE_BYTES = 64;
 
 export type ManifestSchemaValidationResult =
   | { readonly ok: true; readonly manifest: ReseedManifest; readonly diagnostics: readonly [] }
@@ -1236,6 +1241,104 @@ function validateSacsArray(
   return parsed;
 }
 
+function validateDataEntriesArray(
+  rawDataEntries: unknown,
+  diagnostics: ManifestDiagnostic[],
+): readonly ManifestDataEntry[] {
+  if (rawDataEntries === undefined) {
+    return [];
+  }
+  const entries = asUnknownArray(rawDataEntries);
+  if (entries === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "dataEntries", "dataEntries must be an array.");
+    return [];
+  }
+
+  const parsed: ManifestDataEntry[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const item = entries[i];
+    const path = `dataEntries[${String(i)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(diagnostics, "INVALID_TYPE", path, "Data entry declaration must be an object.");
+      continue;
+    }
+    rejectUnknownKeys(item, DATA_ENTRY_KEYS, path, diagnostics);
+
+    const account =
+      item["account"] === undefined
+        ? (addDiag(
+            diagnostics,
+            "MISSING_REQUIRED_FIELD",
+            `${path}.account`,
+            "Missing data entry account.",
+          ),
+          undefined)
+        : validateAliasField(item["account"], `${path}.account`, diagnostics);
+
+    let name: string | undefined;
+    const rawName = item["name"];
+    if (rawName === undefined) {
+      addDiag(
+        diagnostics,
+        "MISSING_REQUIRED_FIELD",
+        `${path}.name`,
+        "Missing data entry name.",
+      );
+    } else if (typeof rawName !== "string") {
+      addDiag(diagnostics, "INVALID_TYPE", `${path}.name`, "Data entry name must be a string.");
+    } else if (rawName.length === 0) {
+      addDiag(
+        diagnostics,
+        "INVALID_DATA_ENTRY",
+        `${path}.name`,
+        "Data entry name must not be empty.",
+      );
+    } else if (utf8ByteLength(rawName) > MAX_DATA_NAME_BYTES) {
+      addDiag(
+        diagnostics,
+        "INVALID_DATA_ENTRY",
+        `${path}.name`,
+        "Data entry name must be at most 64 UTF-8 bytes.",
+      );
+    } else {
+      name = rawName;
+    }
+
+    let value: string | null | undefined;
+    if (!Object.prototype.hasOwnProperty.call(item, "value")) {
+      addDiag(
+        diagnostics,
+        "MISSING_REQUIRED_FIELD",
+        `${path}.value`,
+        "Missing data entry value; use null to delete the entry.",
+      );
+    } else if (item["value"] === null) {
+      value = null;
+    } else if (typeof item["value"] !== "string") {
+      addDiag(
+        diagnostics,
+        "INVALID_TYPE",
+        `${path}.value`,
+        "Data entry value must be a string or null.",
+      );
+    } else if (utf8ByteLength(item["value"]) > MAX_DATA_VALUE_BYTES) {
+      addDiag(
+        diagnostics,
+        "INVALID_DATA_ENTRY",
+        `${path}.value`,
+        "Data entry value must be at most 64 UTF-8 bytes.",
+      );
+    } else {
+      value = item["value"];
+    }
+
+    if (account !== undefined && name !== undefined && value !== undefined) {
+      parsed.push({ account, name, value });
+    }
+  }
+  return parsed;
+}
+
 /**
  * Validates an unknown manifest payload against Reseed Manifest v1 schema rules.
  * Pure, deterministic, never mutates or coerces invalid inputs, and never reads
@@ -1304,6 +1407,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   const trustlines = validateTrustlinesArray(raw["trustlines"], diagnostics);
   const payments = validatePaymentsArray(raw["payments"], diagnostics);
   const sacs = validateSacsArray(raw["sacs"], diagnostics);
+  const dataEntries = validateDataEntriesArray(raw["dataEntries"], diagnostics);
 
   if (diagnostics.length > 0 || validVersion === undefined || validNetwork === undefined) {
     return { ok: false, diagnostics };
@@ -1320,6 +1424,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
       trustlines,
       payments,
       sacs,
+      dataEntries,
     },
     diagnostics: [],
   };

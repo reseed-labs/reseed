@@ -92,6 +92,7 @@ All are `error` severity and map to exit `3`.
 | `INVALID_FLAGS` | `@reseed/core` | error | `3` | Account flag value is invalid. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `OVERLAPPING_FLAGS` | `@reseed/core` | error | `3` | Account flags conflict with each other. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `INVALID_HOME_DOMAIN` | `@reseed/core` | error | `3` | Home domain is invalid. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
+| `INVALID_DATA_ENTRY` | `@reseed/core` | error | `3` | Data entry name is empty/over 64 UTF-8 bytes, or its value exceeds 64 UTF-8 bytes. | [manifest-data-entries.test.ts](../packages/core/test/manifest-data-entries.test.ts) |
 
 ### 4.2 Manifest resolver diagnostics
 
@@ -105,6 +106,7 @@ All are `error` severity and map to exit `3`.
 | `DUPLICATE_ASSET_IDENTITY` | `@reseed/core` | error | `3` | Issued-asset identity is declared more than once. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `DUPLICATE_TRUSTLINE` | `@reseed/core` | error | `3` | Trustline is declared more than once. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `DUPLICATE_SAC_ASSET` | `@reseed/core` | error | `3` | SAC asset is declared more than once. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
+| `DUPLICATE_DATA_ENTRY` | `@reseed/core` | error | `3` | Data entry `(account, name)` is declared more than once (by alias or canonical identity). | [manifest-data-entries.test.ts](../packages/core/test/manifest-data-entries.test.ts) |
 | `DUPLICATE_SIGNER` | `@reseed/core` | error | `3` | Signer is declared more than once for an account. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `MISSING_REFERENCE` | `@reseed/core` | error | `3` | Alias/reference target does not exist. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `WRONG_RESOURCE_TYPE` | `@reseed/core` | error | `3` | Reference points at the wrong resource kind. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
