@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "network": "quickstart",
+  "seed": {
+    "mode": "env",
+    "envVar": "RESEED_TEST_SEED",
+    "testOnly": true
+  },
+  "accounts": [
+    {
+      "alias": "deployer",
+      "source": "derived",
+      "funding": { "method": "friendbot" }
+    },
+    {
+      "alias": "issuer",
+      "source": "derived",
+      "funding": {
+        "method": "createAccount",
+        "from": "deployer",
+        "startingBalance": "25"
+      }
+    }
+  ],
+  "assets": [
+    { "alias": "usdc", "code": "USDC", "issuer": "issuer" }
+  ],
+  "trustlines": [
+    { "account": "deployer", "asset": "usdc", "limit": "1000" }
+  ],
+  "payments": [
+    { "alias": "first-transfer", "from": "issuer", "to": "deployer", "asset": "usdc", "amount": "10" }
+  ],
+  "sacs": [
+    { "asset": "native", "source": "deployer" },
+    { "alias": "usdc-sac", "asset": "usdc", "source": "issuer" }
+  ]
+}
