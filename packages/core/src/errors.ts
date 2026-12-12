@@ -24,7 +24,8 @@ export type ManifestSchemaDiagnosticCode =
   | "INVALID_WEIGHT"
   | "INVALID_FLAGS"
   | "OVERLAPPING_FLAGS"
-  | "INVALID_HOME_DOMAIN";
+  | "INVALID_HOME_DOMAIN"
+  | "INVALID_DATA_ENTRY";
 
 export type ManifestResolverDiagnosticCode =
   | "MISSING_SEED_CONFIG"
@@ -33,6 +34,7 @@ export type ManifestResolverDiagnosticCode =
   | "DUPLICATE_ASSET_IDENTITY"
   | "DUPLICATE_TRUSTLINE"
   | "DUPLICATE_SAC_ASSET"
+  | "DUPLICATE_DATA_ENTRY"
   | "DUPLICATE_SIGNER"
   | "MISSING_REFERENCE"
   | "WRONG_RESOURCE_TYPE"

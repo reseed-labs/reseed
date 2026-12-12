@@ -7,6 +7,7 @@ import {
 } from "./errors.js";
 import type {
   ManifestAccount,
+  ManifestDataEntry,
   ManifestIssuedAsset,
   ManifestPayment,
   ManifestSacDeclaration,
@@ -59,6 +60,7 @@ export interface ResolvedManifest {
   readonly trustlines: readonly ResolvedTrustline[];
   readonly payments: readonly ResolvedPayment[];
   readonly sacs: readonly ResolvedSacDeclaration[];
+  readonly dataEntries: readonly (ManifestDataEntry & { readonly index: number })[];
 }
 
 export type ManifestResolutionResult =
@@ -602,6 +604,39 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
     }
   });
 
+  // 8. Resolve data entries & detect duplicate (canonical account identity, name) declarations.
+  const seenDataEntries = new Map<string, string>();
+  const resolvedDataEntries: (ManifestDataEntry & { readonly index: number })[] = [];
+
+  manifest.dataEntries.forEach((entry, index) => {
+    const entryPath = `dataEntries[${String(index)}]`;
+    const accountSym = resolveTypedAlias(
+      symbolsByAlias,
+      entry.account,
+      "account",
+      `${entryPath}.account`,
+      diagnostics,
+    );
+
+    if (accountSym !== undefined) {
+      const identity =
+        canonicalAccountIdentityByAlias.get(accountSym.alias) ?? `unresolved:${entry.account}`;
+      const key = `${identity} ${entry.name}`;
+      const priorPath = seenDataEntries.get(key);
+      if (priorPath !== undefined) {
+        addDiag(
+          diagnostics,
+          "DUPLICATE_DATA_ENTRY",
+          `${entryPath}.name`,
+          `Duplicate data entry for account "${entry.account}" and name "${entry.name}" (previously declared at ${priorPath}).`,
+        );
+      } else {
+        seenDataEntries.set(key, `${entryPath}.name`);
+        resolvedDataEntries.push({ ...entry, index });
+      }
+    }
+  });
+
   if (diagnostics.length > 0) {
     return { ok: false, diagnostics };
   }
@@ -615,6 +650,7 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
       trustlines: resolvedTrustlines,
       payments: resolvedPayments,
       sacs: resolvedSacs,
+      dataEntries: resolvedDataEntries,
     },
     diagnostics: [],
   };
