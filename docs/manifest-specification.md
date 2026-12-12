@@ -33,6 +33,8 @@ Root JSON value must be a plain object containing only the following keys:
 
 Unknown top-level or nested keys produce `[schema:UNKNOWN_FIELD]`.
 
+**Version compatibility:** Only integer `1` is supported. A missing `version` fails with `MISSING_REQUIRED_FIELD`; non-integer values (including `"1"`, `1.5`, and `null`) fail with `INVALID_TYPE` — values are never coerced. Any other integer, including future versions such as `2`, fails closed with `UNSUPPORTED_VERSION`; a newer manifest is never partially accepted by this build. Supporting a new version requires updating the runtime validator, the published JSON Schema, and this specification together.
+
 ---
 
 ## 3. Alias Rules & Global Namespace
