@@ -16,6 +16,7 @@ import {
   buildChangeTrustTransaction,
   buildCreateAccountTransaction,
   buildDeploySacTransaction,
+  buildManageDataTransaction,
   buildSetOptionsTransaction,
   deriveAccountPublicKey,
   type BuildSetOptionsTxInput,
@@ -31,7 +32,7 @@ export type UnsignedBuildErrorCode = "VALIDATION_ERROR" | "RPC_ERROR" | "BUILDER
 export interface BuiltUnsignedStepOutput {
   readonly stepId: string;
   readonly path: string;
-  readonly actionKind: "create" | "update" | "establishTrustline" | "deploySac";
+  readonly actionKind: "create" | "update" | "establishTrustline" | "deploySac" | "delete";
   readonly status: "built" | "deferred" | "failed";
   readonly errorCode?: UnsignedBuildErrorCode;
   readonly reason?: string;
@@ -164,7 +165,8 @@ export async function buildPendingUnsignedTransactions(
       action.kind !== "create" &&
       action.kind !== "update" &&
       action.kind !== "establishTrustline" &&
-      action.kind !== "deploySac"
+      action.kind !== "deploySac" &&
+      action.kind !== "delete"
     ) {
       continue;
     }
@@ -369,6 +371,41 @@ export async function buildPendingUnsignedTransactions(
           status: "built",
           transactions: [tx],
         });
+        continue;
+      }
+
+      if (step.kind === "dataEntry") {
+        precursorAlias = step.entry.account;
+        const accountId = addresses.get(step.entry.account);
+        if (accountId === undefined) {
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: action.kind,
+            status: "failed",
+            errorCode: "BUILDER_ERROR",
+            reason: "Data entry account address unavailable.",
+            transactions: [],
+          });
+          continue;
+        }
+        const tx = await buildManageDataTransaction({
+          network: plan.network,
+          sourceAccount: { kind: "rpc", accountId, rpcClient: rpcProvider },
+          name: step.entry.name,
+          valueBase64:
+            step.entry.value === null
+              ? null
+              : Buffer.from(new TextEncoder().encode(step.entry.value)).toString("base64"),
+        });
+        results.push({
+          stepId: step.id,
+          path: step.path,
+          actionKind: action.kind,
+          status: "built",
+          transactions: [tx],
+        });
+        continue;
       }
     } catch (err) {
       if (err instanceof MainnetRefusedError) {
