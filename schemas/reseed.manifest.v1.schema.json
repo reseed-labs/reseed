@@ -1,0 +1,349 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Reseed Manifest v1",
+  "description": "Formal JSON Schema (Draft 2020-12) for Reseed manifest version 1. Published form of the contract enforced by packages/core/src/schema.ts, which remains authoritative: StrKey checksums, the Stellar int64 amount maximum, UTF-8 byte limits, flag-overlap and all cross-resource reference rules are enforced by the runtime validator and are only approximated structurally here.",
+  "type": "object",
+  "required": ["version", "network", "accounts"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "description": "Manifest format version. Only 1 is currently supported.",
+      "const": 1
+    },
+    "network": {
+      "description": "Target Stellar network. Exactly one of the supported non-mainnet networks; mainnet names are refused by governance.",
+      "enum": ["quickstart", "testnet", "futurenet"]
+    },
+    "seed": {
+      "description": "Optional test-only root entropy configuration (reseed-kdf-v1). Required at resolution time when any account is derived.",
+      "oneOf": [
+        {
+          "title": "Environment test seed",
+          "type": "object",
+          "required": ["mode", "envVar", "testOnly"],
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "const": "env" },
+            "envVar": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+              "description": "Name of the environment variable the CLI reads at execution time. @reseed/core never reads it."
+            },
+            "testOnly": { "const": true }
+          }
+        },
+        {
+          "title": "Inline test seed",
+          "type": "object",
+          "required": ["mode", "value", "testOnly"],
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "const": "inlineTestSeed" },
+            "value": {
+              "type": "string",
+              "minLength": 16,
+              "not": { "pattern": "^S[A-Z2-7]{55}$" },
+              "description": "Test-only root entropy of at least 16 UTF-8 bytes (runtime-enforced); must not be a Stellar secret seed (S...)."
+            },
+            "testOnly": { "const": true }
+          }
+        }
+      ]
+    },
+    "accounts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/derivedAccount" },
+          { "$ref": "#/$defs/externalAccount" }
+        ]
+      }
+    },
+    "assets": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/issuedAsset" }
+    },
+    "trustlines": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/trustline" }
+    },
+    "payments": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/payment" }
+    },
+    "sacs": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/sac" }
+    }
+  },
+  "$defs": {
+    "alias": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$",
+      "not": { "const": "native" },
+      "description": "Manifest alias: lowercase letter followed by up to 63 lowercase letters, digits, or hyphens. The alias \"native\" is reserved for native XLM asset references."
+    },
+    "publicKey": {
+      "type": "string",
+      "pattern": "^G[A-Z2-7]{55}$",
+      "description": "Stellar Ed25519 public key (G...). StrKey checksum validity is enforced by the runtime validator."
+    },
+    "hashHex": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$",
+      "description": "32-byte hash as 64 hexadecimal characters."
+    },
+    "signedPayloadKey": {
+      "type": "string",
+      "pattern": "^P[A-Z2-7]+$",
+      "minLength": 69,
+      "maxLength": 170,
+      "description": "Stellar signed-payload StrKey (P...). Shape, version byte, payload length, and CRC16 checksum are enforced by the runtime validator."
+    },
+    "amountPositive": {
+      "type": "string",
+      "pattern": "^(?!0+(?:\\.0+)?$)[0-9]+(?:\\.[0-9]{1,7})?$",
+      "description": "Canonical positive decimal amount string with at most 7 decimal places. The runtime also enforces the Stellar int64 maximum (922337203685.4775807)."
+    },
+    "amountNonNegative": {
+      "type": "string",
+      "pattern": "^[0-9]+(?:\\.[0-9]{1,7})?$",
+      "description": "Canonical non-negative decimal string with at most 7 decimal places (zero permitted). The runtime also enforces the Stellar int64 maximum (922337203685.4775807)."
+    },
+    "flag": {
+      "enum": ["required", "revocable", "immutable", "clawbackEnabled"]
+    },
+    "uint8": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "funding": {
+      "oneOf": [
+        {
+          "title": "Friendbot funding",
+          "type": "object",
+          "required": ["method"],
+          "additionalProperties": false,
+          "properties": {
+            "method": { "const": "friendbot" }
+          }
+        },
+        {
+          "title": "CreateAccount funding",
+          "type": "object",
+          "required": ["method", "from", "startingBalance"],
+          "additionalProperties": false,
+          "properties": {
+            "method": { "const": "createAccount" },
+            "from": { "$ref": "#/$defs/alias" },
+            "startingBalance": { "$ref": "#/$defs/amountPositive" }
+          }
+        }
+      ]
+    },
+    "thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["masterWeight"] },
+        { "required": ["low"] },
+        { "required": ["medium"] },
+        { "required": ["high"] }
+      ],
+      "properties": {
+        "masterWeight": { "$ref": "#/$defs/uint8" },
+        "low": { "$ref": "#/$defs/uint8" },
+        "medium": { "$ref": "#/$defs/uint8" },
+        "high": { "$ref": "#/$defs/uint8" }
+      }
+    },
+    "signer": {
+      "oneOf": [
+        {
+          "title": "Account signer",
+          "type": "object",
+          "required": ["type", "alias", "weight"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "account" },
+            "alias": { "$ref": "#/$defs/alias" },
+            "weight": { "$ref": "#/$defs/uint8" }
+          }
+        },
+        {
+          "title": "Ed25519 public key signer",
+          "type": "object",
+          "required": ["type", "publicKey", "weight"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "ed25519PublicKey" },
+            "publicKey": { "$ref": "#/$defs/publicKey" },
+            "weight": { "$ref": "#/$defs/uint8" }
+          }
+        },
+        {
+          "title": "SHA-256 hash signer",
+          "type": "object",
+          "required": ["type", "hashHex", "weight"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "sha256Hash" },
+            "hashHex": { "$ref": "#/$defs/hashHex" },
+            "weight": { "$ref": "#/$defs/uint8" }
+          }
+        },
+        {
+          "title": "Pre-authorized transaction signer",
+          "type": "object",
+          "required": ["type", "hashHex", "weight"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "preAuthTx" },
+            "hashHex": { "$ref": "#/$defs/hashHex" },
+            "weight": { "$ref": "#/$defs/uint8" }
+          }
+        },
+        {
+          "title": "Signed payload signer",
+          "type": "object",
+          "required": ["type", "payloadStrKey", "weight"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "signedPayload" },
+            "payloadStrKey": { "$ref": "#/$defs/signedPayloadKey" },
+            "weight": { "$ref": "#/$defs/uint8" }
+          }
+        }
+      ]
+    },
+    "accountOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["inflationDest"] },
+        { "required": ["setFlags"] },
+        { "required": ["clearFlags"] },
+        { "required": ["thresholds"] },
+        { "required": ["homeDomain"] },
+        { "required": ["signers"] }
+      ],
+      "properties": {
+        "inflationDest": { "$ref": "#/$defs/alias" },
+        "setFlags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/flag" }
+        },
+        "clearFlags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/flag" }
+        },
+        "thresholds": { "$ref": "#/$defs/thresholds" },
+        "homeDomain": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "At most 32 UTF-8 bytes (runtime-enforced)."
+        },
+        "signers": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/signer" }
+        }
+      },
+      "description": "SetOptions fields. A flag may not appear in both setFlags and clearFlags; the runtime validator rejects overlaps."
+    },
+    "derivedAccount": {
+      "title": "Derived account",
+      "type": "object",
+      "required": ["alias", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "alias": { "$ref": "#/$defs/alias" },
+        "source": { "const": "derived" },
+        "funding": { "$ref": "#/$defs/funding" },
+        "options": { "$ref": "#/$defs/accountOptions" }
+      }
+    },
+    "externalAccount": {
+      "title": "External account",
+      "type": "object",
+      "required": ["alias", "source", "publicKey"],
+      "additionalProperties": false,
+      "properties": {
+        "alias": { "$ref": "#/$defs/alias" },
+        "source": { "const": "external" },
+        "publicKey": { "$ref": "#/$defs/publicKey" },
+        "funding": { "$ref": "#/$defs/funding" },
+        "options": { "$ref": "#/$defs/accountOptions" }
+      }
+    },
+    "issuedAsset": {
+      "type": "object",
+      "required": ["alias", "code", "issuer"],
+      "additionalProperties": false,
+      "properties": {
+        "alias": { "$ref": "#/$defs/alias" },
+        "code": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]{1,12}$",
+          "description": "Issued asset code: 1-12 ASCII alphanumeric characters."
+        },
+        "issuer": { "$ref": "#/$defs/alias" }
+      }
+    },
+    "trustline": {
+      "type": "object",
+      "required": ["account", "asset"],
+      "additionalProperties": false,
+      "properties": {
+        "alias": { "$ref": "#/$defs/alias" },
+        "account": { "$ref": "#/$defs/alias" },
+        "asset": {
+          "allOf": [
+            { "$ref": "#/$defs/alias" },
+            { "not": { "const": "native" } }
+          ],
+          "description": "Issued asset alias. Trustlines cannot target the native XLM asset."
+        },
+        "limit": { "$ref": "#/$defs/amountNonNegative" }
+      }
+    },
+    "payment": {
+      "type": "object",
+      "required": ["from", "to", "asset", "amount"],
+      "additionalProperties": false,
+      "properties": {
+        "alias": { "$ref": "#/$defs/alias" },
+        "from": { "$ref": "#/$defs/alias" },
+        "to": { "$ref": "#/$defs/alias" },
+        "asset": {
+          "anyOf": [
+            { "const": "native" },
+            { "$ref": "#/$defs/alias" }
+          ],
+          "description": "\"native\" for XLM, otherwise an issued asset alias."
+        },
+        "amount": { "$ref": "#/$defs/amountPositive" }
+      }
+    },
+    "sac": {
+      "title": "Stellar Asset Contract declaration",
+      "type": "object",
+      "required": ["asset"],
+      "additionalProperties": false,
+      "properties": {
+        "alias": { "$ref": "#/$defs/alias" },
+        "asset": {
+          "anyOf": [
+            { "const": "native" },
+            { "$ref": "#/$defs/alias" }
+          ],
+          "description": "\"native\" for the XLM SAC, otherwise an issued asset alias."
+        },
+        "source": { "$ref": "#/$defs/alias" }
+      }
+    }
+  }
+}
