@@ -1,6 +1,9 @@
 ## What changed
 
-<!-- Describe the change and the problem it solves. Keep one concern per PR. -->
+<!-- Describe the change and the problem it solves. Keep one concern per PR.
+Link issues this PR fully satisfies with `Closes #<n>`; use `Refs #<n>` for
+tracking issues, stacked PRs, or partial work. Branch:
+phase-<N>/<issue#>-<slug>. Title follows Conventional Commits. -->
 
 ## How tested
 
