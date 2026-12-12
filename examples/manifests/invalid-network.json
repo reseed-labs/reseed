@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "network": "mainnet",
+  "accounts": [
+    {
+      "alias": "admin",
+      "source": "external",
+      "publicKey": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
+    }
+  ]
+}
