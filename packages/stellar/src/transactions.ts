@@ -27,6 +27,7 @@ import {
 } from "./networks.js";
 import type { RpcAccountSummary } from "./rpc-client.js";
 import {
+  assertCanonicalBase64,
   assertRuntimeObject,
   assertValidPublicKey,
   toSdkAsset,
@@ -77,8 +78,19 @@ const MAX_HOME_DOMAIN_BYTES = 32;
 const DECIMAL_AMOUNT_PATTERN = /^\d+(?:\.\d+)?$/;
 const UNSIGNED_INTEGER_PATTERN = /^\d+$/;
 const HASH_32_HEX_PATTERN = /^[0-9a-f]{64}$/i;
+/** Maximum UTF-8 byte length of a `manageData` entry name (ADR-0008 D3). */
+const MAX_DATA_NAME_BYTES = 64;
+/** Maximum decoded byte length of a `manageData` entry value (ADR-0008 D3). */
+const MAX_DATA_VALUE_BYTES = 64;
 
-export type ClassicOperationType = "createAccount" | "setOptions" | "changeTrust" | "payment";
+const UTF8_ENCODER = new TextEncoder();
+
+export type ClassicOperationType =
+  | "createAccount"
+  | "setOptions"
+  | "changeTrust"
+  | "payment"
+  | "manageData";
 
 export type SupportedTransactionOperationType =
   | ClassicOperationType
@@ -185,6 +197,18 @@ export interface BuildPaymentTxInput extends BaseTransactionBuildOptions {
   readonly operationSource?: string;
 }
 
+export interface BuildManageDataTxInput extends BaseTransactionBuildOptions {
+  /** Data entry name (`0..64` UTF-8 bytes at this layer; ADR-0008 D3). */
+  readonly name: string;
+  /**
+   * Canonical base64-encoded value bytes (decoded length `<= 64`).
+   * Absent or `null` deletes the entry (protocol delete semantics).
+   */
+  readonly valueBase64?: string | null;
+  /** Optional operation-level source account (`G...`); omitted when unset. */
+  readonly operationSource?: string;
+}
+
 export interface BuildDeploySacTxInput extends BaseTransactionBuildOptions {
   readonly asset: ClassicAssetRef;
   /** Optional operation-level source account (`G...`); omitted when unset. */
@@ -218,7 +242,8 @@ export type ClassicOperationInput =
   | ({ readonly kind: "createAccount" } & Omit<BuildCreateAccountTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "setOptions" } & Omit<BuildSetOptionsTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "changeTrust" } & Omit<BuildChangeTrustTxInput, keyof BaseTransactionBuildOptions>)
-  | ({ readonly kind: "payment" } & Omit<BuildPaymentTxInput, keyof BaseTransactionBuildOptions>);
+  | ({ readonly kind: "payment" } & Omit<BuildPaymentTxInput, keyof BaseTransactionBuildOptions>)
+  | ({ readonly kind: "manageData" } & Omit<BuildManageDataTxInput, keyof BaseTransactionBuildOptions>);
 
 export interface BuildMultiOperationTxInput extends BaseTransactionBuildOptions {
   /** Ordered list of 1..100 classic operations to include in a single unsigned transaction. */
@@ -869,6 +894,72 @@ export async function buildPaymentTransaction(
   });
 }
 
+function prepareManageDataOperation(
+  input: Omit<BuildManageDataTxInput, keyof BaseTransactionBuildOptions>,
+): PreparedOperation {
+  if (typeof input.name !== "string") {
+    throw new InvalidInputError("Data entry name must be a string.");
+  }
+  if (UTF8_ENCODER.encode(input.name).length > MAX_DATA_NAME_BYTES) {
+    throw new InvalidInputError("Data entry name must be at most 64 UTF-8 bytes.");
+  }
+
+  let value: Uint8Array | null = null;
+  if (input.valueBase64 !== undefined && input.valueBase64 !== null) {
+    if (typeof input.valueBase64 !== "string") {
+      throw new InvalidInputError("Data entry valueBase64 must be a canonical base64 string.");
+    }
+    const canonical = assertCanonicalBase64(input.valueBase64, "DataEntry value");
+    const bytes = Buffer.from(canonical, "base64");
+    if (bytes.length > MAX_DATA_VALUE_BYTES) {
+      throw new InvalidInputError("Data entry value must decode to at most 64 bytes.");
+    }
+    value = bytes;
+  }
+
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+  const operation = Operation.manageData({
+    name: input.name,
+    value,
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}),
+  });
+
+  return {
+    operation,
+    ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}),
+  };
+}
+
+/**
+ * Builds an unsigned Stellar `manageData` transaction (set/update/delete a
+ * data entry; absent/`null` value deletes). Does not sign or submit.
+ *
+ * @see https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#manage-data
+ */
+export async function buildManageDataTransaction(
+  input: BuildManageDataTxInput,
+): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "manageData input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = prepareManageDataOperation(input);
+  const resolvedSource = await resolveSourceAccount(network, input.sourceAccount);
+
+  return buildUnsignedSingleOpTransaction({
+    network,
+    passphrase,
+    sourceAccount: resolvedSource,
+    operationType: "manageData",
+    operation: prepared.operation,
+    ...(prepared.operationSourceAccount !== undefined
+      ? { operationSourceAccount: prepared.operationSourceAccount }
+      : {}),
+    feeStroops,
+    timeoutSeconds,
+  });
+}
+
 function prepareClassicOperation(op: ClassicOperationInput, index: number): {
   kind: ClassicOperationType;
   prepared: PreparedOperation;
@@ -883,9 +974,11 @@ function prepareClassicOperation(op: ClassicOperationInput, index: number): {
       return { kind: "changeTrust", prepared: prepareChangeTrustOperation(op) };
     case "payment":
       return { kind: "payment", prepared: preparePaymentOperation(op) };
+    case "manageData":
+      return { kind: "manageData", prepared: prepareManageDataOperation(op) };
     default:
       throw new InvalidInputError(
-        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", or "payment".`,
+        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", "payment", or "manageData".`,
       );
   }
 }
