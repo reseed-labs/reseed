@@ -93,6 +93,7 @@ All are `error` severity and map to exit `3`.
 | `OVERLAPPING_FLAGS` | `@reseed/core` | error | `3` | Account flags conflict with each other. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `INVALID_HOME_DOMAIN` | `@reseed/core` | error | `3` | Home domain is invalid. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `INVALID_DATA_ENTRY` | `@reseed/core` | error | `3` | Data entry name is empty/over 64 UTF-8 bytes, or its value exceeds 64 UTF-8 bytes. | [manifest-data-entries.test.ts](../packages/core/test/manifest-data-entries.test.ts) |
+| `INVALID_CLAIMABLE_BALANCE` | `@reseed/core` | error | `3` | Claimable balance declaration or claim is malformed: claimant count outside 1–10, invalid claim predicate (type, uint64 time field, empty `and`/`or` list, or nesting over 10 levels), or a claim `balance` that is neither a claimable balance alias nor a 72-hex v0 BalanceID. | [manifest-claimable-balances.test.ts](../packages/core/test/manifest-claimable-balances.test.ts) |
 
 ### 4.2 Manifest resolver diagnostics
 
@@ -107,6 +108,7 @@ All are `error` severity and map to exit `3`.
 | `DUPLICATE_TRUSTLINE` | `@reseed/core` | error | `3` | Trustline is declared more than once. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `DUPLICATE_SAC_ASSET` | `@reseed/core` | error | `3` | SAC asset is declared more than once. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `DUPLICATE_DATA_ENTRY` | `@reseed/core` | error | `3` | Data entry `(account, name)` is declared more than once (by alias or canonical identity). | [manifest-data-entries.test.ts](../packages/core/test/manifest-data-entries.test.ts) |
+| `DUPLICATE_CLAIMABLE_CLAIM` | `@reseed/core` | error | `3` | Claimable balance claim `(balance, claimant)` is declared more than once (by create alias/index or explicit BalanceID, and claimant alias or canonical identity). | [manifest-claimable-balances.test.ts](../packages/core/test/manifest-claimable-balances.test.ts) |
 | `DUPLICATE_SIGNER` | `@reseed/core` | error | `3` | Signer is declared more than once for an account. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `MISSING_REFERENCE` | `@reseed/core` | error | `3` | Alias/reference target does not exist. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `WRONG_RESOURCE_TYPE` | `@reseed/core` | error | `3` | Reference points at the wrong resource kind. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |

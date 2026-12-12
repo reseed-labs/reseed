@@ -280,4 +280,94 @@ describe("invalid-manifest parity between schema and runtime", () => {
       "INVALID_DATA_ENTRY",
     );
   });
+
+  it("pins claimable balance/claim definitions and runtime parity", () => {
+    expect(rootProperties["claimableBalances"]).toBeDefined();
+    expect(rootProperties["claimableClaims"]).toBeDefined();
+
+    const balance = asObj(defs["claimableBalance"]);
+    expect(asArray(balance["required"])).toEqual(["asset", "amount", "claimants"]);
+    expect(balance["additionalProperties"]).toBe(false);
+    const balanceProps = asObj(balance["properties"]);
+    const claimantsSchema = asObj(balanceProps["claimants"]);
+    expect(claimantsSchema["minItems"]).toBe(1);
+    expect(claimantsSchema["maxItems"]).toBe(10);
+    expect(asObj(claimantsSchema["items"])["$ref"]).toBe("#/$defs/claimant");
+
+    const claimant = asObj(defs["claimant"]);
+    expect(asArray(claimant["required"])).toEqual(["destination", "predicate"]);
+    expect(claimant["additionalProperties"]).toBe(false);
+
+    const predicateVariants = asArray(asObj(defs["claimPredicate"])["oneOf"]);
+    expect(predicateVariants).toHaveLength(6);
+    const variantTypes = predicateVariants.map(
+      (variant) => String(asObj(asObj(asObj(variant)["properties"])["type"])["const"]),
+    );
+    expect(variantTypes).toEqual([
+      "unconditional",
+      "beforeAbsoluteTime",
+      "beforeRelativeTime",
+      "and",
+      "or",
+      "not",
+    ]);
+    for (const variant of predicateVariants) {
+      expect(asObj(variant)["additionalProperties"]).toBe(false);
+    }
+    const andVariant = asObj(predicateVariants[3]);
+    const andPredicates = asObj(asObj(andVariant["properties"])["predicates"]);
+    expect(andPredicates["minItems"]).toBe(1);
+    expect(asObj(andPredicates["items"])["$ref"]).toBe("#/$defs/claimPredicate");
+    const notVariant = asObj(predicateVariants[5]);
+    expect(asObj(asObj(notVariant["properties"])["predicate"])["$ref"]).toBe(
+      "#/$defs/claimPredicate",
+    );
+
+    expect(asObj(defs["uint64Decimal"])["pattern"]).toBe("^[0-9]+$");
+    expect(asObj(defs["claimableBalanceId"])["pattern"]).toBe("^00000000[0-9a-fA-F]{64}$");
+
+    const claim = asObj(defs["claimableClaim"]);
+    expect(asArray(claim["required"])).toEqual(["claimant", "balance"]);
+    expect(claim["additionalProperties"]).toBe(false);
+
+    const claimantEntry = {
+      destination: "admin",
+      predicate: {
+        type: "and",
+        predicates: [
+          { type: "unconditional" },
+          { type: "beforeRelativeTime", seconds: "60" },
+        ],
+      },
+    };
+    expect(
+      validateManifestSchema(
+        baseManifest({
+          claimableBalances: [{ alias: "escrow", asset: "native", amount: "1", claimants: [claimantEntry] }],
+          claimableClaims: [
+            { claimant: "admin", balance: "escrow" },
+            { claimant: "admin", balance: `00000000${"ab".repeat(32)}` },
+          ],
+        }),
+      ).ok,
+    ).toBe(true);
+    expectRuntimeReject(
+      baseManifest({
+        claimableBalances: [
+          {
+            asset: "native",
+            amount: "1",
+            claimants: Array.from({ length: 11 }, () => claimantEntry),
+          },
+        ],
+      }),
+      "INVALID_CLAIMABLE_BALANCE",
+    );
+    expectRuntimeReject(
+      baseManifest({
+        claimableClaims: [{ claimant: "admin", balance: `00000001${"ab".repeat(32)}` }],
+      }),
+      "INVALID_CLAIMABLE_BALANCE",
+    );
+  });
 });

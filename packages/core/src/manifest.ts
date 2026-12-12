@@ -134,6 +134,40 @@ export interface ManifestDataEntry {
   readonly value: string | null;
 }
 
+export type ManifestClaimPredicate =
+  | { readonly type: "unconditional" }
+  | { readonly type: "beforeAbsoluteTime"; readonly timeSeconds: string }
+  | { readonly type: "beforeRelativeTime"; readonly seconds: string }
+  | { readonly type: "and"; readonly predicates: readonly ManifestClaimPredicate[] }
+  | { readonly type: "or"; readonly predicates: readonly ManifestClaimPredicate[] }
+  | { readonly type: "not"; readonly predicate: ManifestClaimPredicate };
+
+export interface ManifestClaimant {
+  /** Declared account alias that can claim when the predicate holds. */
+  readonly destination: string;
+  readonly predicate: ManifestClaimPredicate;
+}
+
+export interface ManifestClaimableBalance {
+  readonly alias?: string;
+  /** `"native"` or a declared issued asset alias. */
+  readonly asset: string;
+  /** Positive decimal amount string. */
+  readonly amount: string;
+  readonly claimants: readonly ManifestClaimant[];
+}
+
+export interface ManifestClaimableClaim {
+  /** Declared claimant account alias. */
+  readonly claimant: string;
+  /**
+   * Balance to claim: a `claimableBalances[].alias` declared in this
+   * manifest, or a 72-hex v0 BalanceID for a pre-existing entry
+   * (normalized lowercase by schema validation).
+   */
+  readonly balance: string;
+}
+
 /**
  * Validated, typed Phase 1 MVP Reseed manifest representing classic Stellar
  * resources and protocol-native Stellar Asset Contracts (no custom WASM).
@@ -148,4 +182,6 @@ export interface ReseedManifest {
   readonly payments: readonly ManifestPayment[];
   readonly sacs: readonly ManifestSacDeclaration[];
   readonly dataEntries: readonly ManifestDataEntry[];
+  readonly claimableBalances: readonly ManifestClaimableBalance[];
+  readonly claimableClaims: readonly ManifestClaimableClaim[];
 }

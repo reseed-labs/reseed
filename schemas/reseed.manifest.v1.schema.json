@@ -79,6 +79,14 @@
     "dataEntries": {
       "type": "array",
       "items": { "$ref": "#/$defs/dataEntry" }
+    },
+    "claimableBalances": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/claimableBalance" }
+    },
+    "claimableClaims": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/claimableClaim" }
     }
   },
   "$defs": {
@@ -372,6 +380,138 @@
             { "type": "null" }
           ],
           "description": "Explicit value required: a string sets the entry; null deletes it."
+        }
+      }
+    },
+    "uint64Decimal": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Non-negative integer decimal string. The runtime validator also enforces the uint64 maximum (18446744073709551615)."
+    },
+    "claimableBalanceId": {
+      "type": "string",
+      "pattern": "^00000000[0-9a-fA-F]{64}$",
+      "description": "72-hex v0 claimable BalanceID (4-byte zero discriminator plus 32-byte hash)."
+    },
+    "claimPredicate": {
+      "title": "Claimable balance claim predicate",
+      "oneOf": [
+        {
+          "title": "Unconditional predicate",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "unconditional" }
+          }
+        },
+        {
+          "title": "Before absolute time predicate",
+          "type": "object",
+          "required": ["type", "timeSeconds"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "beforeAbsoluteTime" },
+            "timeSeconds": { "$ref": "#/$defs/uint64Decimal" }
+          }
+        },
+        {
+          "title": "Before relative time predicate",
+          "type": "object",
+          "required": ["type", "seconds"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "beforeRelativeTime" },
+            "seconds": { "$ref": "#/$defs/uint64Decimal" }
+          }
+        },
+        {
+          "title": "And predicate",
+          "type": "object",
+          "required": ["type", "predicates"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "and" },
+            "predicates": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/claimPredicate" }
+            }
+          }
+        },
+        {
+          "title": "Or predicate",
+          "type": "object",
+          "required": ["type", "predicates"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "or" },
+            "predicates": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/claimPredicate" }
+            }
+          }
+        },
+        {
+          "title": "Not predicate",
+          "type": "object",
+          "required": ["type", "predicate"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "not" },
+            "predicate": { "$ref": "#/$defs/claimPredicate" }
+          }
+        }
+      ],
+      "description": "Recursive claim predicate. The runtime validator caps nesting at 10 levels, requires non-empty and/or lists, and enforces uint64 time fields."
+    },
+    "claimant": {
+      "title": "Claimable balance claimant",
+      "type": "object",
+      "required": ["destination", "predicate"],
+      "additionalProperties": false,
+      "properties": {
+        "destination": { "$ref": "#/$defs/alias" },
+        "predicate": { "$ref": "#/$defs/claimPredicate" }
+      }
+    },
+    "claimableBalance": {
+      "title": "Claimable balance create declaration",
+      "type": "object",
+      "required": ["asset", "amount", "claimants"],
+      "additionalProperties": false,
+      "properties": {
+        "alias": { "$ref": "#/$defs/alias" },
+        "asset": {
+          "anyOf": [
+            { "const": "native" },
+            { "$ref": "#/$defs/alias" }
+          ],
+          "description": "\"native\" for XLM, otherwise an issued asset alias."
+        },
+        "amount": { "$ref": "#/$defs/amountPositive" },
+        "claimants": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": { "$ref": "#/$defs/claimant" }
+        }
+      }
+    },
+    "claimableClaim": {
+      "title": "Claimable balance claim declaration",
+      "type": "object",
+      "required": ["claimant", "balance"],
+      "additionalProperties": false,
+      "properties": {
+        "claimant": { "$ref": "#/$defs/alias" },
+        "balance": {
+          "anyOf": [
+            { "$ref": "#/$defs/alias" },
+            { "$ref": "#/$defs/claimableBalanceId" }
+          ],
+          "description": "Same-manifest claimableBalances alias, or a 72-hex v0 BalanceID for a pre-existing entry (normalized lowercase by the runtime validator)."
         }
       }
     }
