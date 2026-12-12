@@ -18,6 +18,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "validate:examples": "node scripts/validate-examples.mjs",
     "check": "npm run typecheck && npm run lint && npm test"
   },
   "devDependencies": {

@@ -50,6 +50,7 @@ suite. Individual commands are also available:
 npm run typecheck
 npm run lint
 npm test
+npm run validate:examples # after `npm run build`; validates every shipped example manifest via the built CLI
 ```
 
 The E2E suite is not an offline check and requires a running Docker daemon:
