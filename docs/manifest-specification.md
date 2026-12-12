@@ -31,6 +31,8 @@ Root JSON value must be a plain object containing only the following keys:
 | `payments` | `ManifestPayment[]` | No | Declared native XLM or issued-asset payments (defaults to `[]`). |
 | `sacs` | `ManifestSacDeclaration[]` | No | Declared protocol-native Stellar Asset Contracts (defaults to `[]`). |
 | `dataEntries` | `ManifestDataEntry[]` | No | Declared account data entries (defaults to `[]`). See §4.7. |
+| `claimableBalances` | `ManifestClaimableBalance[]` | No | Declared claimable balance creates (defaults to `[]`). See §4.8. |
+| `claimableClaims` | `ManifestClaimableClaim[]` | No | Declared claimable balance claims (defaults to `[]`). See §4.9. |
 
 Unknown top-level or nested keys produce `[schema:UNKNOWN_FIELD]`.
 
@@ -43,8 +45,8 @@ Unknown top-level or nested keys produce `[schema:UNKNOWN_FIELD]`.
 All resource `alias` fields (and resource references) must satisfy:
 
 - **Pattern:** `^[a-z][a-z0-9-]{0,63}$` (`RESEED_KDF_ALIAS_PATTERN`; lowercase ASCII letter followed by up to 63 lowercase letters, digits, or hyphens — `:` is disallowed so `reseed-kdf-v1` HKDF domain boundaries remain unambiguous).
-- **Reserved alias:** `"native"` cannot be declared as any account, asset, trustline, payment, or SAC alias (`INVALID_ALIAS`); `"native"` is reserved exclusively for native XLM references in `payments[].asset` and `sacs[].asset`.
-- **Global uniqueness:** Every declared alias (`accounts[].alias`, `assets[].alias`, optional `trustlines[].alias`, `payments[].alias`, `sacs[].alias`) shares a single manifest symbol table. Reusing an alias across the same or different resource kinds emits `DUPLICATE_ALIAS` and causes references to that alias to fail with `AMBIGUOUS_REFERENCE` instead of silently resolving to another resource type. Referencing a valid unambiguous alias of the wrong kind (for example, an asset alias where an account alias is expected) emits `WRONG_RESOURCE_TYPE`.
+- **Reserved alias:** `"native"` cannot be declared as any account, asset, trustline, payment, SAC, or claimable balance alias (`INVALID_ALIAS`); `"native"` is reserved exclusively for native XLM references in `payments[].asset`, `sacs[].asset`, and `claimableBalances[].asset`.
+- **Global uniqueness:** Every declared alias (`accounts[].alias`, `assets[].alias`, optional `trustlines[].alias`, `payments[].alias`, `sacs[].alias`, optional `claimableBalances[].alias`) shares a single manifest symbol table. Reusing an alias across the same or different resource kinds emits `DUPLICATE_ALIAS` and causes references to that alias to fail with `AMBIGUOUS_REFERENCE` instead of silently resolving to another resource type. Referencing a valid unambiguous alias of the wrong kind (for example, an asset alias where an account alias is expected) emits `WRONG_RESOURCE_TYPE`.
 
 ---
 
@@ -131,6 +133,34 @@ Declares account data entries managed via `manageData` (ADR-0008):
 - `value` (required): UTF-8 string of at most 64 bytes to set/update the entry, or explicit `null` to delete it. An absent `value` key is a schema error (`MISSING_REQUIRED_FIELD`) — deletion is never implicit.
 - `(account, name)` declarations must be unique, including across distinct aliases that resolve to the same canonical account identity (`DUPLICATE_DATA_ENTRY`).
 - Planner step IDs are index-based (`data:<index>`); reconciliation compares canonical entry bytes (see ADR-0008 D5).
+
+### 4.8 `claimableBalances[]`
+
+Declares claimable balance creates managed via `createClaimableBalance` (ADR-0009 D4):
+
+- `alias` (optional): valid unique alias in the global symbol table; claimable balance aliases may be referenced from `claimableClaims[].balance`.
+- `asset` (required): `"native"` (XLM) or a declared issued asset alias.
+- `amount` (required): strictly positive canonical decimal string (`> 0`, max 7 decimals, `<= 922337203685.4775807`); invalid values fail with `INVALID_AMOUNT`.
+- `claimants` (required): 1–10 entries (`INVALID_CLAIMABLE_BALANCE` otherwise). Each claimant is `{ "destination": "<account-alias>", "predicate": <claimPredicate> }`; `destination` must reference a declared account alias.
+- `predicate` (required): recursive claim predicate, capped at 10 nesting levels as an authoring bound (`INVALID_CLAIMABLE_BALANCE`):
+  - `{ "type": "unconditional" }`
+  - `{ "type": "beforeAbsoluteTime", "timeSeconds": "<uint64 decimal>" }`
+  - `{ "type": "beforeRelativeTime", "seconds": "<uint64 decimal>" }`
+  - `{ "type": "and" | "or", "predicates": [<claimPredicate>, ...] }` (non-empty list)
+  - `{ "type": "not", "predicate": <claimPredicate> }` (inner predicate required)
+
+Unknown predicate/claimant/balance keys produce `UNKNOWN_FIELD`; missing required keys produce `MISSING_REQUIRED_FIELD`; malformed predicate types, non-decimal or over-`uint64` time fields, empty `and`/`or` lists, and over-deep nesting produce `INVALID_CLAIMABLE_BALANCE`.
+
+### 4.9 `claimableClaims[]`
+
+Declares claims against claimable balances managed via `claimClaimableBalance` (ADR-0009 D4):
+
+- `claimant` (required): declared account alias that claims when its predicate on the referenced entry holds.
+- `balance` (required): either a `claimableBalances[].alias` declared in the same manifest, or an explicit 72-hex v0 BalanceID (`00000000` discriminator plus 64 hex characters) for a pre-existing entry. Explicit BalanceIDs are normalized to lowercase by schema validation; any other shape fails with `INVALID_CLAIMABLE_BALANCE`. Both keys are required — there is no implicit default balance or claimant.
+- `(balance, claimant)` claim pairs must be unique (`DUPLICATE_CLAIMABLE_CLAIM`). Balance identity is the referenced create index for alias references and the explicit BalanceID for hex references; claimant identity is canonical (distinct aliases resolving to the same account identity still collide).
+- Dangling or wrong-kind `claimant`/`balance` aliases fail resolution with `MISSING_REFERENCE` / `WRONG_RESOURCE_TYPE` (expected kind `"claimableBalance"` for alias balance references).
+
+Planner and reconciliation semantics for claimable balances and claims land in the following child (P7-06); this contract stage validates and resolves declarations without emitting plan steps.
 
 ---
 

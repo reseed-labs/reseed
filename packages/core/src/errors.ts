@@ -25,7 +25,8 @@ export type ManifestSchemaDiagnosticCode =
   | "INVALID_FLAGS"
   | "OVERLAPPING_FLAGS"
   | "INVALID_HOME_DOMAIN"
-  | "INVALID_DATA_ENTRY";
+  | "INVALID_DATA_ENTRY"
+  | "INVALID_CLAIMABLE_BALANCE";
 
 export type ManifestResolverDiagnosticCode =
   | "MISSING_SEED_CONFIG"
@@ -35,6 +36,7 @@ export type ManifestResolverDiagnosticCode =
   | "DUPLICATE_TRUSTLINE"
   | "DUPLICATE_SAC_ASSET"
   | "DUPLICATE_DATA_ENTRY"
+  | "DUPLICATE_CLAIMABLE_CLAIM"
   | "DUPLICATE_SIGNER"
   | "MISSING_REFERENCE"
   | "WRONG_RESOURCE_TYPE"

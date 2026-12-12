@@ -7,6 +7,8 @@ import {
 } from "./errors.js";
 import type {
   ManifestAccount,
+  ManifestClaimableBalance,
+  ManifestClaimableClaim,
   ManifestDataEntry,
   ManifestIssuedAsset,
   ManifestPayment,
@@ -16,7 +18,13 @@ import type {
 } from "./manifest.js";
 import { validateManifestSchema } from "./schema.js";
 
-export type ManifestResourceKind = "account" | "asset" | "trustline" | "payment" | "sac";
+export type ManifestResourceKind =
+  | "account"
+  | "asset"
+  | "trustline"
+  | "payment"
+  | "sac"
+  | "claimableBalance";
 
 export interface DeclaredSymbol {
   readonly kind: ManifestResourceKind;
@@ -49,6 +57,22 @@ export interface ResolvedSacDeclaration extends ManifestSacDeclaration {
     | { readonly kind: "issued"; readonly asset: ResolvedIssuedAsset };
 }
 
+export interface ResolvedClaimableBalance extends ManifestClaimableBalance {
+  readonly index: number;
+  readonly resolvedAsset:
+    | { readonly kind: "native" }
+    | { readonly kind: "issued"; readonly asset: ResolvedIssuedAsset };
+}
+
+export type ResolvedClaimBalanceRef =
+  | { readonly kind: "claimableBalance"; readonly alias: string; readonly index: number }
+  | { readonly kind: "balanceId"; readonly balanceIdHex: string };
+
+export interface ResolvedClaimableClaim extends ManifestClaimableClaim {
+  readonly index: number;
+  readonly resolvedBalance: ResolvedClaimBalanceRef;
+}
+
 /**
  * Validated and cross-reference-resolved manifest preserving original declaration order.
  * Does NOT build a dependency DAG or compute execution ordering (deferred to Task 9).
@@ -61,6 +85,8 @@ export interface ResolvedManifest {
   readonly payments: readonly ResolvedPayment[];
   readonly sacs: readonly ResolvedSacDeclaration[];
   readonly dataEntries: readonly (ManifestDataEntry & { readonly index: number })[];
+  readonly claimableBalances: readonly ResolvedClaimableBalance[];
+  readonly claimableClaims: readonly ResolvedClaimableClaim[];
 }
 
 export type ManifestResolutionResult =
@@ -183,6 +209,16 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
         alias: sac.alias,
         index,
         path: `sacs[${String(index)}].alias`,
+      });
+    }
+  });
+  manifest.claimableBalances.forEach((balance, index) => {
+    if (balance.alias !== undefined) {
+      registerSymbol({
+        kind: "claimableBalance",
+        alias: balance.alias,
+        index,
+        path: `claimableBalances[${String(index)}].alias`,
       });
     }
   });
@@ -637,6 +673,111 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
     }
   });
 
+  // 9. Resolve claimable balance creates & claims (ADR-0009 D4).
+  const resolvedClaimableBalances: ResolvedClaimableBalance[] = [];
+
+  manifest.claimableBalances.forEach((balance, index) => {
+    const balancePath = `claimableBalances[${String(index)}]`;
+
+    let resolvedAssetRef:
+      | { readonly kind: "native" }
+      | { readonly kind: "issued"; readonly asset: ResolvedIssuedAsset }
+      | undefined;
+
+    if (balance.asset === "native") {
+      resolvedAssetRef = { kind: "native" };
+    } else {
+      const assetSym = resolveTypedAlias(
+        symbolsByAlias,
+        balance.asset,
+        "asset",
+        `${balancePath}.asset`,
+        diagnostics,
+      );
+      if (assetSym !== undefined) {
+        const found = resolvedAssetsByAlias.get(assetSym.alias);
+        if (found !== undefined) {
+          resolvedAssetRef = { kind: "issued", asset: found };
+        }
+      }
+    }
+
+    const claimantsResolved = balance.claimants.every((claimant, claimantIndex) => {
+      const resolved = resolveTypedAlias(
+        symbolsByAlias,
+        claimant.destination,
+        "account",
+        `${balancePath}.claimants[${String(claimantIndex)}].destination`,
+        diagnostics,
+      );
+      return resolved !== undefined;
+    });
+
+    if (resolvedAssetRef !== undefined && claimantsResolved) {
+      resolvedClaimableBalances.push({ ...balance, index, resolvedAsset: resolvedAssetRef });
+    }
+  });
+
+  const seenClaimableClaims = new Map<string, string>();
+  const resolvedClaimableClaims: ResolvedClaimableClaim[] = [];
+
+  manifest.claimableClaims.forEach((claim, index) => {
+    const claimPath = `claimableClaims[${String(index)}]`;
+    const claimantSym = resolveTypedAlias(
+      symbolsByAlias,
+      claim.claimant,
+      "account",
+      `${claimPath}.claimant`,
+      diagnostics,
+    );
+
+    let resolvedBalance: ResolvedClaimBalanceRef | undefined;
+    let balanceIdentity: string | undefined;
+
+    if (/^[0-9a-f]{72}$/.test(claim.balance)) {
+      resolvedBalance = { kind: "balanceId", balanceIdHex: claim.balance };
+      balanceIdentity = `balanceId:${claim.balance}`;
+    } else {
+      const balanceSym = resolveTypedAlias(
+        symbolsByAlias,
+        claim.balance,
+        "claimableBalance",
+        `${claimPath}.balance`,
+        diagnostics,
+      );
+      if (balanceSym !== undefined) {
+        resolvedBalance = {
+          kind: "claimableBalance",
+          alias: balanceSym.alias,
+          index: balanceSym.index,
+        };
+        balanceIdentity = `claimableBalance:${String(balanceSym.index)}`;
+      }
+    }
+
+    if (
+      claimantSym !== undefined &&
+      resolvedBalance !== undefined &&
+      balanceIdentity !== undefined
+    ) {
+      const claimantIdentity =
+        canonicalAccountIdentityByAlias.get(claimantSym.alias) ?? `account:${claim.claimant}`;
+      const key = `${balanceIdentity}|${claimantIdentity}`;
+      const priorPath = seenClaimableClaims.get(key);
+      if (priorPath !== undefined) {
+        addDiag(
+          diagnostics,
+          "DUPLICATE_CLAIMABLE_CLAIM",
+          `${claimPath}.claimant`,
+          `Duplicate claimable balance claim for claimant "${claim.claimant}" and balance "${claim.balance}" (previously declared at ${priorPath}).`,
+        );
+      } else {
+        seenClaimableClaims.set(key, `${claimPath}.claimant`);
+        resolvedClaimableClaims.push({ ...claim, index, resolvedBalance });
+      }
+    }
+  });
+
   if (diagnostics.length > 0) {
     return { ok: false, diagnostics };
   }
@@ -651,6 +792,8 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
       payments: resolvedPayments,
       sacs: resolvedSacs,
       dataEntries: resolvedDataEntries,
+      claimableBalances: resolvedClaimableBalances,
+      claimableClaims: resolvedClaimableClaims,
     },
     diagnostics: [],
   };

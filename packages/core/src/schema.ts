@@ -22,6 +22,10 @@ import {
   type ManifestAccountFunding,
   type ManifestAccountOptions,
   type ManifestAccountThresholds,
+  type ManifestClaimableBalance,
+  type ManifestClaimableClaim,
+  type ManifestClaimPredicate,
+  type ManifestClaimant,
   type ManifestDataEntry,
   type ManifestIssuedAsset,
   type ManifestPayment,
@@ -54,6 +58,8 @@ const TOP_LEVEL_KEYS = new Set([
   "payments",
   "sacs",
   "dataEntries",
+  "claimableBalances",
+  "claimableClaims",
 ]);
 
 const ENV_SEED_KEYS = new Set(["mode", "envVar", "testOnly"]);
@@ -87,6 +93,18 @@ const TRUSTLINE_KEYS = new Set(["alias", "account", "asset", "limit"]);
 const PAYMENT_KEYS = new Set(["alias", "from", "to", "asset", "amount"]);
 const SAC_KEYS = new Set(["alias", "asset", "source"]);
 const DATA_ENTRY_KEYS = new Set(["account", "name", "value"]);
+const CLAIMABLE_BALANCE_KEYS = new Set(["alias", "asset", "amount", "claimants"]);
+const CLAIMANT_KEYS = new Set(["destination", "predicate"]);
+const CLAIMABLE_CLAIM_KEYS = new Set(["claimant", "balance"]);
+const UNCONDITIONAL_PREDICATE_KEYS = new Set(["type"]);
+const BEFORE_ABSOLUTE_TIME_PREDICATE_KEYS = new Set(["type", "timeSeconds"]);
+const BEFORE_RELATIVE_TIME_PREDICATE_KEYS = new Set(["type", "seconds"]);
+const AND_OR_PREDICATE_KEYS = new Set(["type", "predicates"]);
+const NOT_PREDICATE_KEYS = new Set(["type", "predicate"]);
+const MAX_CLAIMABLE_CLAIMANTS = 10;
+const MAX_CLAIM_PREDICATE_DEPTH = 10;
+const MAX_UINT64 = 18446744073709551615n;
+const CLAIMABLE_BALANCE_ID_HEX_PATTERN = /^[0-9a-fA-F]{72}$/;
 const MAX_DATA_NAME_BYTES = 64;
 const MAX_DATA_VALUE_BYTES = 64;
 
@@ -1241,6 +1259,414 @@ function validateSacsArray(
   return parsed;
 }
 
+function validateClaimPredicateUint64Field(
+  value: unknown,
+  path: string,
+  diagnostics: ManifestDiagnostic[],
+): string | undefined {
+  if (typeof value !== "string") {
+    addDiag(diagnostics, "INVALID_TYPE", path, "Claim predicate time value must be a decimal string.");
+    return undefined;
+  }
+  if (!/^\d+$/.test(value)) {
+    addDiag(
+      diagnostics,
+      "INVALID_CLAIMABLE_BALANCE",
+      path,
+      "Claim predicate time value must be a non-negative integer decimal string.",
+    );
+    return undefined;
+  }
+  if (BigInt(value) > MAX_UINT64) {
+    addDiag(
+      diagnostics,
+      "INVALID_CLAIMABLE_BALANCE",
+      path,
+      "Claim predicate time value exceeds the uint64 maximum.",
+    );
+    return undefined;
+  }
+  return value;
+}
+
+function validateClaimPredicate(
+  rawPredicate: unknown,
+  path: string,
+  depth: number,
+  diagnostics: ManifestDiagnostic[],
+): ManifestClaimPredicate | undefined {
+  if (depth > MAX_CLAIM_PREDICATE_DEPTH) {
+    addDiag(
+      diagnostics,
+      "INVALID_CLAIMABLE_BALANCE",
+      path,
+      `Claim predicate nesting must not exceed ${String(MAX_CLAIM_PREDICATE_DEPTH)} levels.`,
+    );
+    return undefined;
+  }
+  if (!isPlainObject(rawPredicate)) {
+    addDiag(diagnostics, "INVALID_TYPE", path, "Claim predicate must be an object.");
+    return undefined;
+  }
+
+  const type = rawPredicate["type"];
+  if (type === undefined) {
+    addDiag(diagnostics, "MISSING_REQUIRED_FIELD", `${path}.type`, "Missing claim predicate type.");
+    return undefined;
+  }
+  if (typeof type !== "string") {
+    addDiag(diagnostics, "INVALID_TYPE", `${path}.type`, "Claim predicate type must be a string.");
+    return undefined;
+  }
+
+  switch (type) {
+    case "unconditional":
+      rejectUnknownKeys(rawPredicate, UNCONDITIONAL_PREDICATE_KEYS, path, diagnostics);
+      return { type: "unconditional" };
+    case "beforeAbsoluteTime": {
+      rejectUnknownKeys(rawPredicate, BEFORE_ABSOLUTE_TIME_PREDICATE_KEYS, path, diagnostics);
+      const rawTime = rawPredicate["timeSeconds"];
+      if (rawTime === undefined) {
+        addDiag(
+          diagnostics,
+          "MISSING_REQUIRED_FIELD",
+          `${path}.timeSeconds`,
+          "Missing claim predicate timeSeconds.",
+        );
+        return undefined;
+      }
+      const timeSeconds = validateClaimPredicateUint64Field(
+        rawTime,
+        `${path}.timeSeconds`,
+        diagnostics,
+      );
+      return timeSeconds === undefined ? undefined : { type, timeSeconds };
+    }
+    case "beforeRelativeTime": {
+      rejectUnknownKeys(rawPredicate, BEFORE_RELATIVE_TIME_PREDICATE_KEYS, path, diagnostics);
+      const rawSeconds = rawPredicate["seconds"];
+      if (rawSeconds === undefined) {
+        addDiag(
+          diagnostics,
+          "MISSING_REQUIRED_FIELD",
+          `${path}.seconds`,
+          "Missing claim predicate seconds.",
+        );
+        return undefined;
+      }
+      const seconds = validateClaimPredicateUint64Field(rawSeconds, `${path}.seconds`, diagnostics);
+      return seconds === undefined ? undefined : { type, seconds };
+    }
+    case "and":
+    case "or": {
+      rejectUnknownKeys(rawPredicate, AND_OR_PREDICATE_KEYS, path, diagnostics);
+      const rawPredicates = rawPredicate["predicates"];
+      if (rawPredicates === undefined) {
+        addDiag(
+          diagnostics,
+          "MISSING_REQUIRED_FIELD",
+          `${path}.predicates`,
+          "Missing claim predicate predicates.",
+        );
+        return undefined;
+      }
+      const predicates = asUnknownArray(rawPredicates);
+      if (predicates === undefined) {
+        addDiag(
+          diagnostics,
+          "INVALID_TYPE",
+          `${path}.predicates`,
+          "Claim predicate predicates must be an array.",
+        );
+        return undefined;
+      }
+      if (predicates.length === 0) {
+        addDiag(
+          diagnostics,
+          "INVALID_CLAIMABLE_BALANCE",
+          `${path}.predicates`,
+          `Claim predicate "${type}" must contain at least one predicate.`,
+        );
+        return undefined;
+      }
+      const parsedPredicates: ManifestClaimPredicate[] = [];
+      let valid = true;
+      for (let i = 0; i < predicates.length; i++) {
+        const nested = validateClaimPredicate(
+          predicates[i],
+          `${path}.predicates[${String(i)}]`,
+          depth + 1,
+          diagnostics,
+        );
+        if (nested === undefined) {
+          valid = false;
+        } else {
+          parsedPredicates.push(nested);
+        }
+      }
+      if (!valid) {
+        return undefined;
+      }
+      return type === "and"
+        ? { type: "and", predicates: parsedPredicates }
+        : { type: "or", predicates: parsedPredicates };
+    }
+    case "not": {
+      rejectUnknownKeys(rawPredicate, NOT_PREDICATE_KEYS, path, diagnostics);
+      if (!Object.prototype.hasOwnProperty.call(rawPredicate, "predicate")) {
+        addDiag(
+          diagnostics,
+          "MISSING_REQUIRED_FIELD",
+          `${path}.predicate`,
+          "Missing claim predicate predicate.",
+        );
+        return undefined;
+      }
+      const inner = validateClaimPredicate(
+        rawPredicate["predicate"],
+        `${path}.predicate`,
+        depth + 1,
+        diagnostics,
+      );
+      return inner === undefined ? undefined : { type: "not", predicate: inner };
+    }
+    default:
+      addDiag(
+        diagnostics,
+        "INVALID_CLAIMABLE_BALANCE",
+        `${path}.type`,
+        'Claim predicate type must be one of "unconditional", "beforeAbsoluteTime", "beforeRelativeTime", "and", "or", or "not".',
+      );
+      return undefined;
+  }
+}
+
+function validateClaimableBalanceClaimants(
+  rawClaimants: unknown,
+  path: string,
+  diagnostics: ManifestDiagnostic[],
+): readonly ManifestClaimant[] | undefined {
+  if (rawClaimants === undefined) {
+    addDiag(
+      diagnostics,
+      "MISSING_REQUIRED_FIELD",
+      path,
+      "Missing claimable balance claimants.",
+    );
+    return undefined;
+  }
+  const claimants = asUnknownArray(rawClaimants);
+  if (claimants === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", path, "claimable balance claimants must be an array.");
+    return undefined;
+  }
+  if (claimants.length < 1 || claimants.length > MAX_CLAIMABLE_CLAIMANTS) {
+    addDiag(
+      diagnostics,
+      "INVALID_CLAIMABLE_BALANCE",
+      path,
+      `Claimable balance claimants must contain between 1 and ${String(MAX_CLAIMABLE_CLAIMANTS)} entries.`,
+    );
+  }
+
+  const parsed: ManifestClaimant[] = [];
+  for (let i = 0; i < claimants.length; i++) {
+    const item = claimants[i];
+    const claimantPath = `${path}[${String(i)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(diagnostics, "INVALID_TYPE", claimantPath, "Claimant entry must be an object.");
+      continue;
+    }
+    rejectUnknownKeys(item, CLAIMANT_KEYS, claimantPath, diagnostics);
+
+    const destination =
+      item["destination"] === undefined
+        ? (addDiag(
+            diagnostics,
+            "MISSING_REQUIRED_FIELD",
+            `${claimantPath}.destination`,
+            "Missing claimant destination.",
+          ),
+          undefined)
+        : validateAliasField(item["destination"], `${claimantPath}.destination`, diagnostics);
+    if (!Object.prototype.hasOwnProperty.call(item, "predicate")) {
+      addDiag(
+        diagnostics,
+        "MISSING_REQUIRED_FIELD",
+        `${claimantPath}.predicate`,
+        "Missing claimant predicate.",
+      );
+      continue;
+    }
+    const predicate = validateClaimPredicate(
+      item["predicate"],
+      `${claimantPath}.predicate`,
+      1,
+      diagnostics,
+    );
+    if (destination !== undefined && predicate !== undefined) {
+      parsed.push({ destination, predicate });
+    }
+  }
+  return parsed;
+}
+
+function validateClaimableBalancesArray(
+  rawClaimableBalances: unknown,
+  diagnostics: ManifestDiagnostic[],
+): readonly ManifestClaimableBalance[] {
+  if (rawClaimableBalances === undefined) {
+    return [];
+  }
+  const balances = asUnknownArray(rawClaimableBalances);
+  if (balances === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "claimableBalances", "claimableBalances must be an array.");
+    return [];
+  }
+
+  const parsed: ManifestClaimableBalance[] = [];
+  for (let i = 0; i < balances.length; i++) {
+    const item = balances[i];
+    const path = `claimableBalances[${String(i)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(diagnostics, "INVALID_TYPE", path, "Claimable balance declaration must be an object.");
+      continue;
+    }
+    rejectUnknownKeys(item, CLAIMABLE_BALANCE_KEYS, path, diagnostics);
+
+    const alias =
+      item["alias"] !== undefined
+        ? validateAliasField(item["alias"], `${path}.alias`, diagnostics)
+        : undefined;
+    const asset =
+      item["asset"] === undefined
+        ? (addDiag(
+            diagnostics,
+            "MISSING_REQUIRED_FIELD",
+            `${path}.asset`,
+            "Missing claimable balance asset.",
+          ),
+          undefined)
+        : validateAssetRefOrNative(item["asset"], `${path}.asset`, diagnostics);
+    const amount =
+      item["amount"] === undefined
+        ? (addDiag(
+            diagnostics,
+            "MISSING_REQUIRED_FIELD",
+            `${path}.amount`,
+            "Missing claimable balance amount.",
+          ),
+          undefined)
+        : validateDecimalAmountField(
+            item["amount"],
+            false,
+            "INVALID_AMOUNT",
+            `${path}.amount`,
+            "claimableBalance.amount",
+            diagnostics,
+          );
+    const claimants = validateClaimableBalanceClaimants(
+      item["claimants"],
+      `${path}.claimants`,
+      diagnostics,
+    );
+
+    if (asset !== undefined && amount !== undefined && claimants !== undefined) {
+      parsed.push({
+        ...(alias !== undefined ? { alias } : {}),
+        asset,
+        amount,
+        claimants,
+      });
+    }
+  }
+  return parsed;
+}
+
+function validateClaimableBalanceReference(
+  value: unknown,
+  path: string,
+  diagnostics: ManifestDiagnostic[],
+): string | undefined {
+  if (typeof value !== "string") {
+    addDiag(diagnostics, "INVALID_TYPE", path, "Claim balance must be a string.");
+    return undefined;
+  }
+  if (CLAIMABLE_BALANCE_ID_HEX_PATTERN.test(value)) {
+    if (!value.startsWith("00000000")) {
+      addDiag(
+        diagnostics,
+        "INVALID_CLAIMABLE_BALANCE",
+        path,
+        "Claim balanceID must use the v0 type discriminator (00000000).",
+      );
+      return undefined;
+    }
+    return value.toLowerCase();
+  }
+  if (RESEED_KDF_ALIAS_PATTERN.test(value) && value !== "native") {
+    return value;
+  }
+  addDiag(
+    diagnostics,
+    "INVALID_CLAIMABLE_BALANCE",
+    path,
+    "Claim balance must be a declared claimable balance alias or a 72-hex v0 BalanceID.",
+  );
+  return undefined;
+}
+
+function validateClaimableClaimsArray(
+  rawClaimableClaims: unknown,
+  diagnostics: ManifestDiagnostic[],
+): readonly ManifestClaimableClaim[] {
+  if (rawClaimableClaims === undefined) {
+    return [];
+  }
+  const claims = asUnknownArray(rawClaimableClaims);
+  if (claims === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "claimableClaims", "claimableClaims must be an array.");
+    return [];
+  }
+
+  const parsed: ManifestClaimableClaim[] = [];
+  for (let i = 0; i < claims.length; i++) {
+    const item = claims[i];
+    const path = `claimableClaims[${String(i)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(diagnostics, "INVALID_TYPE", path, "Claimable balance claim must be an object.");
+      continue;
+    }
+    rejectUnknownKeys(item, CLAIMABLE_CLAIM_KEYS, path, diagnostics);
+
+    const claimant =
+      item["claimant"] === undefined
+        ? (addDiag(
+            diagnostics,
+            "MISSING_REQUIRED_FIELD",
+            `${path}.claimant`,
+            "Missing claimable claim claimant.",
+          ),
+          undefined)
+        : validateAliasField(item["claimant"], `${path}.claimant`, diagnostics);
+    const balance =
+      item["balance"] === undefined
+        ? (addDiag(
+            diagnostics,
+            "MISSING_REQUIRED_FIELD",
+            `${path}.balance`,
+            "Missing claimable claim balance.",
+          ),
+          undefined)
+        : validateClaimableBalanceReference(item["balance"], `${path}.balance`, diagnostics);
+
+    if (claimant !== undefined && balance !== undefined) {
+      parsed.push({ claimant, balance });
+    }
+  }
+  return parsed;
+}
+
 function validateDataEntriesArray(
   rawDataEntries: unknown,
   diagnostics: ManifestDiagnostic[],
@@ -1408,6 +1834,8 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   const payments = validatePaymentsArray(raw["payments"], diagnostics);
   const sacs = validateSacsArray(raw["sacs"], diagnostics);
   const dataEntries = validateDataEntriesArray(raw["dataEntries"], diagnostics);
+  const claimableBalances = validateClaimableBalancesArray(raw["claimableBalances"], diagnostics);
+  const claimableClaims = validateClaimableClaimsArray(raw["claimableClaims"], diagnostics);
 
   if (diagnostics.length > 0 || validVersion === undefined || validNetwork === undefined) {
     return { ok: false, diagnostics };
@@ -1425,6 +1853,8 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
       payments,
       sacs,
       dataEntries,
+      claimableBalances,
+      claimableClaims,
     },
     diagnostics: [],
   };

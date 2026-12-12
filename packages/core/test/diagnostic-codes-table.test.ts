@@ -54,6 +54,7 @@ const MANIFEST_SCHEMA_CODES: Record<ManifestSchemaDiagnosticCode, true> = {
   OVERLAPPING_FLAGS: true,
   INVALID_HOME_DOMAIN: true,
   INVALID_DATA_ENTRY: true,
+  INVALID_CLAIMABLE_BALANCE: true,
 };
 
 const MANIFEST_RESOLVER_CODES: Record<ManifestResolverDiagnosticCode, true> = {
@@ -64,6 +65,7 @@ const MANIFEST_RESOLVER_CODES: Record<ManifestResolverDiagnosticCode, true> = {
   DUPLICATE_TRUSTLINE: true,
   DUPLICATE_SAC_ASSET: true,
   DUPLICATE_DATA_ENTRY: true,
+  DUPLICATE_CLAIMABLE_CLAIM: true,
   DUPLICATE_SIGNER: true,
   MISSING_REFERENCE: true,
   WRONG_RESOURCE_TYPE: true,
@@ -134,8 +136,8 @@ function expectSanitizedMessage(message: string): void {
 
 describe("packages/core diagnostic code tables", () => {
   it("enumerates every code in all five diagnostic unions", () => {
-    expect(codesOf(MANIFEST_SCHEMA_CODES)).toHaveLength(23);
-    expect(codesOf(MANIFEST_RESOLVER_CODES)).toHaveLength(12);
+    expect(codesOf(MANIFEST_SCHEMA_CODES)).toHaveLength(24);
+    expect(codesOf(MANIFEST_RESOLVER_CODES)).toHaveLength(13);
     expect(codesOf(PLAN_CODES)).toHaveLength(3);
     expect(codesOf(RECONCILER_CODES)).toHaveLength(8);
     expect(codesOf(RESET_CODES)).toHaveLength(11);
