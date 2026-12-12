@@ -28,7 +28,7 @@ committed code alone.
 |---|---|---|---|---|
 | 1 | Initial architecture | Complete | — | Approved roadmap baseline; three-package boundaries defined in [AGENTS.md](../../AGENTS.md) and [ADR-0001](../adr/0001-phase1-plan.md). |
 | 2 | Execution engine | Complete | — | Execution engine, evidence store, checkpoint handling, reset recovery, and canonical `reseed apply` merged before phase tracking. Verified at `9e9686a` by 23 test files / 425 tests, build, Linux and Windows CI, and Quickstart E2E. |
-| 3 | Engineering hardening | In progress | [#63](https://github.com/reseed-labs/reseed/issues/63) | Baseline audit recorded in #63. P3-01 adds this roadmap and ledger; Phase 3 completion audit pending. |
+| 3 | Engineering hardening | In progress — implementation complete, merges pending | [#63](https://github.com/reseed-labs/reseed/issues/63) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-3-audit](audits/phase-3-audit.md)). P3-01–P3-16 implemented as open, CI-green PRs awaiting maintainer merge; license merge awaits copyright-holder confirmation. Per the update policy below, Phase 3 is not marked Complete until its implementation has merged. |
 | 4 | Manifest schema and validation | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
 | 5 | Contributor and CI experience | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
 | 6 | Account data management | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
