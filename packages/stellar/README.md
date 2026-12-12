@@ -52,12 +52,13 @@ Sole `@stellar/stellar-sdk` encapsulation package for **Reseed** (pinned to `@st
 ### In-Memory Signing & Bounded RPC Submission (P2-2)
 
 - **In-memory signing (`signTransactionInMemory`):** Decodes base64 classic `TransactionEnvelope` XDR, derives ephemeral Ed25519 keys strictly inside `@reseed/stellar` via `reseed-kdf-v1`, wipes intermediate `ikm` and `derivedBytes` buffers with `.fill(0)` in `finally` blocks (best-effort only under JavaScript/V8 string and GC semantics; never claims process-wide heap erasure), and returns a plain `SignedTransactionResult` (`signed: true`, `submitted: false`, `authorizationVerified: false`, exact `signerPublicKeys`). Never exposes `Keypair`, `S...` seeds, raw private bytes, or `rootSeed`.
-- **External signers (ADR-0006 D2):** `"external"` signer inputs abort before signing with typed `ExternalSignerUnsupportedError`.
+- **External signers (ADR-0006 D2):** `"external"` signer inputs abort before signing with typed `ExternalSignerUnsupportedError`. The error's `alias` is scrubbed in place with the same sanitizer as its message, stack, and cause chain (including candidate root-seed values) before `signTransactionInMemory` rethrows, so secret-shaped alias text never surfaces from the signing boundary.
 - **RPC submission & bounded polling (`StellarRpcClient`):**
   - `sendSignedTransaction` calls Stellar RPC `sendTransaction` at most **once** (`MAX_SEND_TRANSACTION_RETRIES = 0` permanently).
   - `getTransactionStatus` queries `getTransaction` via base64 XDR responses (never RPC JSON views).
   - `submitAndPollTransaction` sends once and polls `getTransaction` strictly on `PENDING` or `DUPLICATE` within bounded `pollIntervalMs`, `maxPollAttempts`, and `timeoutMs`.
   - Outcomes distinguish `"success"`, `"failed"` (only when reliable `TransactionResult` evidence is present), `"pending"` (`PENDING`/`DUPLICATE` or bounded `NOT_FOUND` exhaustion — never treated as proof the transaction was never submitted), and `"unknown"` (`TRY_AGAIN_LATER`, incomplete `ERROR`/`FAILED`, hash mismatches, or RPC/transport errors). Blind resubmission is prohibited (`resubmissionProhibited: true`).
+  - **Agreement-based classification:** `getTransactionStatus` reports `success` only when status `SUCCESS` agrees with a `txSuccess` `TransactionResult` code, and `failed` only when status `FAILED` carries a non-`txSuccess` code; missing or contradictory evidence resolves to `unknown` (`ambiguous: true`). `sendSignedTransaction` applies the same rule to `ERROR`: no reliable evidence, or a contradictory `txSuccess` code, is `unknown`; any other result code is `failed`.
 - **Payment opt-in at every boundary (ADR-0007 D3):** Both `signTransactionInMemory` and submission (`sendSignedTransaction` / `submitAndPollTransaction`) decode envelope XDR independently and throw `PaymentOptInRequiredError` if any `payment` operation lacks explicit `allowPayments: true`.
 
 ## Detailed Documentation

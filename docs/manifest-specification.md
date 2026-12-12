@@ -55,7 +55,7 @@ Used with deterministic HKDF-SHA256 derivation (`reseed-kdf-v1` inside `@reseed/
 
 1. **`mode: "env"` (recommended):**
    - `mode`: `"env"`
-   - `envVar`: string matching `^[A-Z][A-Z0-9_]{0,63}$` (environment variable read only at CLI execution time for `verify` / `seed`, never by `@reseed/core`).
+   - `envVar`: string matching `^[A-Z][A-Z0-9_]{0,63}$` (environment variable read only at CLI execution time for `verify` / `apply` / `seed`, never by `@reseed/core`).
    - `testOnly`: literal boolean `true`
 2. **`mode: "inlineTestSeed"`:**
    - `mode`: `"inlineTestSeed"`
