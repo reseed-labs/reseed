@@ -59,6 +59,9 @@ npm run build
 npm run test:e2e
 ```
 
+See [docs/testing-and-troubleshooting.md](docs/testing-and-troubleshooting.md)
+for single-test runs, E2E prerequisites, and common failure fixes.
+
 ## Pull requests
 
 - Keep one concern per pull request.
