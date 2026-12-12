@@ -143,6 +143,8 @@ function reconciledView(plan: ExecutionPlan): readonly ReconciledPlanStep[] {
         return reconciledStep(step, "present", "none");
       case "payment":
         return reconciledStep(step, "unknown", "none");
+      case "dataEntry":
+        return reconciledStep(step, "present", "none");
     }
   });
 }
@@ -745,6 +747,8 @@ describe("createExecutorComposition execution", () => {
           return reconciledStep(step, "missing", "deploySac");
         case "payment":
           return reconciledStep(step, "unknown", "none");
+        case "dataEntry":
+          return reconciledStep(step, "present", "none");
       }
     });
     const rig = await makeRig({ plan, steps });

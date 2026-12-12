@@ -51,6 +51,12 @@ function decimalAmountToStroops(validatedDecimal: string): bigint {
  * Structurally compatible with `@reseed/stellar`'s `StellarRpcClient` without importing
  * any `@stellar/stellar-sdk` types into `@reseed/core`.
  */
+export interface LedgerDataEntryObservation {
+  readonly accountId: string;
+  readonly name: string;
+  readonly valueBase64: string;
+}
+
 export interface LedgerStateReader {
   getNetwork(): Promise<RpcNetworkInfo>;
   getHealth?(): Promise<RpcHealth>;
@@ -61,6 +67,11 @@ export interface LedgerStateReader {
     contractId: string,
     key: ContractDataKeyInput,
   ): Promise<DecodedContractDataEntry | null>;
+  /**
+   * Optional data-entry reader (ADR-0008 D5). When absent, data steps
+   * reconcile as `unknown` with an `RPC_OBSERVATION_FAILED` diagnostic.
+   */
+  getDataEntry?(accountId: string, name: string): Promise<LedgerDataEntryObservation | null>;
 }
 
 export type ResourceReconciliationStatus = "present" | "missing" | "drifted" | "unknown";
@@ -72,6 +83,7 @@ export type PlannedActionKind =
   | "update"
   | "establishTrustline"
   | "deploySac"
+  | "delete"
   | "payment";
 
 export interface ReconciliationAction {
@@ -503,6 +515,7 @@ export async function reconcileExecutionPlan(
   const accountCache = new Map<string, CachedRpcLookup<DecodedAccountEntry>>();
   const trustlineCache = new Map<string, CachedRpcLookup<DecodedTrustlineEntry>>();
   const sacCache = new Map<string, CachedRpcLookup<DecodedContractDataEntry>>();
+  const dataEntryCache = new Map<string, CachedRpcLookup<LedgerDataEntryObservation>>();
 
   const loadAccount = async (
     accountId: string,
@@ -608,6 +621,47 @@ export async function reconcileExecutionPlan(
           step.id,
           step.path,
           `RPC getContractDataEntry failed for SAC ${sacId}: ${msg}`,
+        ),
+      );
+      return res;
+    }
+  };
+
+  const loadDataEntry = async (
+    accountId: string,
+    name: string,
+    step: ExecutionPlanStep,
+  ): Promise<CachedRpcLookup<LedgerDataEntryObservation>> => {
+    const cacheKey = `${accountId}\u0000${name}`;
+    const cached = dataEntryCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    try {
+      const entry = await reader.getDataEntry?.(accountId, name);
+      const res: CachedRpcLookup<LedgerDataEntryObservation> = {
+        ok: true,
+        value: entry ?? null,
+      };
+      dataEntryCache.set(cacheKey, res);
+      return res;
+    } catch (err) {
+      const msg = sanitizeErrorMessage(
+        err instanceof Error ? err.message : "Failed to query DataEntry from Stellar RPC.",
+      );
+      const res: CachedRpcLookup<LedgerDataEntryObservation> = {
+        ok: false,
+        value: null,
+        errorMessage: msg,
+      };
+      dataEntryCache.set(cacheKey, res);
+      diagnostics.push(
+        createReconciliationDiagnostic(
+          "error",
+          "RPC_OBSERVATION_FAILED",
+          step.id,
+          step.path,
+          `RPC getDataEntry failed for ${accountId}/${name}: ${msg}`,
         ),
       );
       return res;
@@ -887,6 +941,90 @@ export async function reconcileExecutionPlan(
               step.path,
               `Contract ${sacId} executable type is not stellarAsset.`,
             ),
+          );
+        }
+        break;
+      }
+
+      case "dataEntry": {
+        const accountId = accountAddressByAlias.get(step.entry.account);
+        resolvedTargetAddress = accountId;
+        if (accountId === undefined) {
+          status = "unknown";
+          reasons.push("Account public key unavailable without rootSeed.");
+          break;
+        }
+        if (reader.getDataEntry === undefined) {
+          status = "unknown";
+          reasons.push(
+            "Data entry observation unavailable: ledger reader does not expose getDataEntry.",
+          );
+          diagnostics.push(
+            createReconciliationDiagnostic(
+              "error",
+              "RPC_OBSERVATION_FAILED",
+              step.id,
+              step.path,
+              `RPC getDataEntry unavailable for account "${step.entry.account}" data entry "${step.entry.name}".`,
+            ),
+          );
+          break;
+        }
+        const lookup = await loadDataEntry(accountId, step.entry.name, step);
+        if (!lookup.ok) {
+          status = "unknown";
+          reasons.push(`Data entry unavailable: ${lookup.errorMessage ?? "RPC error"}.`);
+          break;
+        }
+        if (step.entry.value === null) {
+          if (lookup.value === null) {
+            status = "present";
+            reasons.push(
+              `Data entry "${step.entry.name}" on account "${step.entry.account}" is absent as desired.`,
+            );
+          } else {
+            status = "drifted";
+            action = stepAction(
+              step,
+              "delete",
+              `Delete data entry "${step.entry.name}" on account "${step.entry.account}".`,
+              accountId,
+            );
+            reasons.push(
+              `Data entry "${step.entry.name}" exists on account "${step.entry.account}" but manifest desires deletion (value: null).`,
+            );
+          }
+          break;
+        }
+        const desiredBase64 = Buffer.from(
+          new TextEncoder().encode(step.entry.value),
+        ).toString("base64");
+        if (lookup.value === null) {
+          status = "missing";
+          action = stepAction(
+            step,
+            "create",
+            `Create data entry "${step.entry.name}" on account "${step.entry.account}".`,
+            accountId,
+          );
+          reasons.push(
+            `Data entry "${step.entry.name}" does not exist on account "${step.entry.account}".`,
+          );
+        } else if (lookup.value.valueBase64 === desiredBase64) {
+          status = "present";
+          reasons.push(
+            `Data entry "${step.entry.name}" on account "${step.entry.account}" matches the desired value.`,
+          );
+        } else {
+          status = "drifted";
+          action = stepAction(
+            step,
+            "update",
+            `Update data entry "${step.entry.name}" on account "${step.entry.account}".`,
+            accountId,
+          );
+          reasons.push(
+            `Data entry "${step.entry.name}" on account "${step.entry.account}" exists with a different value.`,
           );
         }
         break;

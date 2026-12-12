@@ -596,6 +596,12 @@ function assertRecognizedStatusAction(
     case "payment":
       allowed = status === "unknown" && action === "none";
       break;
+    case "dataEntry":
+      allowed =
+        ((status === "missing" || status === "drifted") &&
+          (action === "create" || action === "update" || action === "delete")) ||
+        ((status === "present" || status === "unknown") && action === "none");
+      break;
   }
   if (!allowed) {
     fail(
@@ -970,6 +976,15 @@ function mapStep(
   assertRecognizedStatusAction(step, reconciled);
 
   switch (step.kind) {
+    case "dataEntry": {
+      // Execution wiring lands in P6-07; fail closed until then.
+      fail(
+        "NOT_EXECUTABLE",
+        "Data entry execution mapping is not wired yet; refusing to map this step.",
+        step,
+      );
+      break;
+    }
     case "asset": {
       fail(
         "UNSUPPORTED_ACTION",
