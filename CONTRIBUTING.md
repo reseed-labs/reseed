@@ -34,6 +34,67 @@ Quickstart E2E suite.
 npm ci
 ```
 
+## First contribution walkthrough
+
+1. **Clone and install**
+
+   ```bash
+   git clone https://github.com/reseed-labs/reseed.git
+   cd reseed
+   node --version # must be >= 22.12.0 (see `engines` in package.json)
+   npm ci
+   ```
+
+2. **Build and verify your checkout**
+
+   ```bash
+   npm run build
+   npm run check
+   npm run validate:examples # built CLI validates every shipped example manifest
+   ```
+
+3. **Run a single test**
+
+   ```bash
+   npx vitest run packages/core/test/manifest.test.ts
+   ```
+
+   The full offline suite is `npm test` (part of `npm run check`). The E2E
+   suite (`npm run test:e2e`) additionally needs a running Docker daemon and
+   disposable Quickstart containers; see
+   [docs/quickstart-ci.md](docs/quickstart-ci.md).
+
+4. **Make your change**
+
+   - Branch from `main` as `phase-<N>/<issue-number>-<slug>`
+     (for example `phase-5/<issue>-<slug>`).
+   - Keep one concern per pull request, and include tests and documentation
+     updates with behavior changes. Behavior tests should fail when the
+     behavior is deliberately broken — see [Test quality](#test-quality).
+   - Use only clearly labeled test-only keys/seeds; never real funded keys,
+     production credentials, or mainnet material (see Scope above).
+
+5. **Open a pull request**
+
+   - Use [Conventional Commits](https://www.conventionalcommits.org/) and
+     complete the pull request template: what changed, how it was tested,
+     which commands were run, any `UNVERIFIED` items, and AI-assistance
+     disclosure.
+   - CI must pass on Linux and Windows, Quickstart E2E, CodeQL, and
+     Dependency Review. A maintainer reviews and merges — please do not
+     merge your own pull request.
+
+### Troubleshooting pointers
+
+- `validate:examples` (or CLI tests) report a missing built CLI: run
+  `npm run build` first — workspace packages are consumed via built output.
+- E2E cannot start containers: confirm the Docker daemon is running, then
+  see [docs/quickstart-ci.md](docs/quickstart-ci.md) for the pinned image
+  and cleanup behavior.
+- Node version errors: `node --version` must be `>= 22.12.0`.
+- Windows path quoting and separators: see the path notes in
+  [docs/cli-usage.md](docs/cli-usage.md).
+
 ## Offline checks
 
 Run these before opening a pull request:
