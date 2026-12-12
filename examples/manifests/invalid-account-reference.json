@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "network": "testnet",
+  "accounts": [
+    {
+      "alias": "admin",
+      "source": "external",
+      "publicKey": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
+    }
+  ],
+  "payments": [
+    { "from": "admin", "to": "missing-recipient", "asset": "native", "amount": "1" }
+  ]
+}
