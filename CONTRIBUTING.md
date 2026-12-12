@@ -101,6 +101,13 @@ if this repository participates in that wave. Opening a pull request, reporting
 a bug, or contributing code outside an eligible Drips Wave does not create an
 entitlement to points or payment.
 
+## Releases and maintenance
+
+Release gates and routine maintenance procedures (issue triage, pull request
+review, dependency updates, and security-report handling) are collected in
+[docs/release-readiness.md](docs/release-readiness.md). Nothing is tagged,
+released, or published without explicit maintainer approval.
+
 ## Security reports
 
 Do not report vulnerabilities in a public issue. Follow
