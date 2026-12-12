@@ -1,8 +1,18 @@
 import { Keypair } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import {
+  ExternalSignerUnsupportedError,
+  FriendbotRequestError,
+  InvalidInputError,
+  InvalidRpcUrlError,
+  MainnetRefusedError,
+  NetworkMismatchError,
+  PaymentOptInRequiredError,
   RpcRequestError,
+  SourceAccountNotFoundError,
   StellarBoundaryError,
+  UnsupportedLedgerEntryError,
+  UnsupportedNetworkError,
   sanitizeErrorCause,
   sanitizeErrorMessage,
 } from "../src/index.js";
@@ -128,5 +138,142 @@ describe("packages/stellar error & cause-chain sanitization", () => {
     const sanitizedCycle = sanitizeErrorCause(cyclic) as Error;
     expect(sanitizedCycle.message).toBe("cycle [REDACTED_SECRET]");
     expect(sanitizedCycle.cause).toBe("[CYCLIC_CAUSE]");
+  });
+});
+
+// Test-only, protocol-shaped canaries; never funded, committed, or logged.
+const TEST_ONLY_SECRET = `S${"F".repeat(55)}`;
+const TEST_ONLY_BEARER = "Bearer error-table-bearer-canary";
+const TEST_ONLY_CREDENTIALED_URL =
+  "https://error-user:error-pass@rpc.example.org/rpc?apiKey=error-query-canary#error-fragment-canary";
+const TEST_ONLY_HOSTILE = `${TEST_ONLY_SECRET} ${TEST_ONLY_BEARER} ${TEST_ONLY_CREDENTIALED_URL}`;
+const TEST_ONLY_CANARIES: readonly string[] = [
+  TEST_ONLY_SECRET,
+  "error-table-bearer-canary",
+  "error-user",
+  "error-pass",
+  "error-query-canary",
+  "error-fragment-canary",
+];
+
+interface ErrorInvariantCase {
+  readonly label: string;
+  readonly expectedCode: string;
+  readonly create: (hostile: string) => StellarBoundaryError;
+  readonly acceptsCause?: boolean;
+}
+
+const ERROR_INVARIANT_CASES: readonly ErrorInvariantCase[] = [
+  {
+    label: "MainnetRefusedError",
+    expectedCode: "MAINNET_REFUSED",
+    create: (hostile) => new MainnetRefusedError(hostile),
+  },
+  {
+    label: "UnsupportedNetworkError",
+    expectedCode: "UNSUPPORTED_NETWORK",
+    create: (hostile) => new UnsupportedNetworkError(hostile),
+  },
+  {
+    label: "NetworkMismatchError",
+    expectedCode: "NETWORK_MISMATCH",
+    create: (hostile) => new NetworkMismatchError("testnet", hostile),
+  },
+  {
+    label: "InvalidRpcUrlError",
+    expectedCode: "INVALID_RPC_URL",
+    create: (hostile) => new InvalidRpcUrlError(hostile),
+  },
+  {
+    label: "InvalidInputError",
+    expectedCode: "INVALID_INPUT",
+    create: (hostile) => new InvalidInputError(hostile),
+  },
+  {
+    label: "UnsupportedLedgerEntryError",
+    expectedCode: "UNSUPPORTED_LEDGER_ENTRY",
+    create: (hostile) => new UnsupportedLedgerEntryError(hostile),
+  },
+  {
+    label: "RpcRequestError",
+    expectedCode: "RPC_REQUEST_FAILED",
+    acceptsCause: true,
+    create: (hostile) =>
+      new RpcRequestError("getHealth", hostile, { cause: new Error(hostile) }),
+  },
+  {
+    label: "FriendbotRequestError",
+    expectedCode: "FRIENDBOT_REQUEST_FAILED",
+    acceptsCause: true,
+    create: (hostile) =>
+      new FriendbotRequestError(
+        hostile,
+        { statusCode: 400, attempts: 2, retryable: true },
+        { cause: new Error(hostile) },
+      ),
+  },
+  {
+    label: "SourceAccountNotFoundError",
+    expectedCode: "SOURCE_ACCOUNT_NOT_FOUND",
+    create: (hostile) => new SourceAccountNotFoundError(hostile),
+  },
+  {
+    label: "ExternalSignerUnsupportedError",
+    expectedCode: "EXTERNAL_SIGNER_UNSUPPORTED",
+    create: (hostile) => new ExternalSignerUnsupportedError(hostile, hostile),
+  },
+  {
+    label: "PaymentOptInRequiredError",
+    expectedCode: "PAYMENT_OPT_IN_REQUIRED",
+    create: (hostile) => new PaymentOptInRequiredError(hostile as "sign"),
+  },
+];
+
+describe("packages/stellar typed error subclass invariants", () => {
+  it("table-drives every exported subclass code, name, inheritance, and metadata", () => {
+    const instances = ERROR_INVARIANT_CASES.map((errorCase) => ({
+      errorCase,
+      error: errorCase.create(TEST_ONLY_HOSTILE),
+    }));
+
+    expect(instances).toHaveLength(11);
+
+    const seenCodes = new Set<string>();
+    for (const { errorCase, error } of instances) {
+      expect(error).toBeInstanceOf(Error);
+      expect(error).toBeInstanceOf(StellarBoundaryError);
+      expect(error).toBeInstanceOf(error.constructor);
+      expect(error.name).toBe(error.constructor.name);
+      expect(error.name).toBe(errorCase.label);
+      expect(error.code).toBe(errorCase.expectedCode);
+      expect(error.code).toMatch(/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/);
+      expect(seenCodes.has(error.code)).toBe(false);
+      seenCodes.add(error.code);
+    }
+    expect(seenCodes.size).toBe(ERROR_INVARIANT_CASES.length);
+  });
+
+  it("redacts seeds, Bearer tokens, and URL credentials from messages and accepted causes", () => {
+    for (const errorCase of ERROR_INVARIANT_CASES) {
+      const error = errorCase.create(TEST_ONLY_HOSTILE);
+
+      expect(error.message).toContain("[REDACTED_SECRET]");
+      expect(error.message).toContain("Bearer [REDACTED_TOKEN]");
+      expect(error.message).toContain("https://[REDACTED_USER]@rpc.example.org/rpc");
+      for (const canary of TEST_ONLY_CANARIES) {
+        expect(error.message).not.toContain(canary);
+      }
+
+      if (errorCase.acceptsCause === true) {
+        expect(error.cause).toBeInstanceOf(Error);
+        const causeText = serializeCauseChain(error.cause);
+        for (const canary of TEST_ONLY_CANARIES) {
+          expect(causeText).not.toContain(canary);
+        }
+        expect((error.cause as Error).message).toContain("[REDACTED_SECRET]");
+      } else {
+        expect(error.cause).toBeUndefined();
+      }
+    }
   });
 });
