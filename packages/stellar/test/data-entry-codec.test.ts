@@ -2,7 +2,6 @@ import { Keypair, xdr } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import {
   InvalidInputError,
-  UnsupportedLedgerEntryError,
   buildDataLedgerKeyBase64,
   decodeDataEntryBase64,
   decodeLedgerEntryDataBase64,
@@ -102,12 +101,15 @@ describe("DataEntry decoder (ADR-0008 D2)", () => {
     expect(decoded.valueUtf8).toBe("");
   });
 
-  it("still rejects claimableBalance keys as unsupported (ADR-0009 scope)", () => {
+  it("claimableBalance keys now decode as their own variant (P7-03)", () => {
     const claimableKey = xdr.LedgerKey.claimableBalance(
       new xdr.LedgerKeyClaimableBalance({
         balanceId: xdr.ClaimableBalanceId.claimableBalanceIdTypeV0(Buffer.alloc(32, 2)),
       }),
     ).toXdr("base64");
-    expect(() => decodeLedgerKeyBase64(claimableKey)).toThrow(UnsupportedLedgerEntryError);
+    expect(decodeLedgerKeyBase64(claimableKey)).toEqual({
+      type: "claimableBalance",
+      balanceIdHex: `00000000${Buffer.alloc(32, 2).toString("hex")}`,
+    });
   });
 });
