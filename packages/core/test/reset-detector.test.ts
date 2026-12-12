@@ -8,9 +8,21 @@ import {
   detectNetworkReset,
   inspectNetworkForReset,
   type LedgerCheckpoint,
+  type ResetInspectionRpcReader,
 } from "../src/index.js";
 
 const TEST_ONLY_FAKE_SECRET = `S${"C".repeat(55)}`;
+const RESET_REDACTION_BEARER = "Bearer reset-detector-bearer-canary";
+const RESET_REDACTION_URL =
+  "https://reset-user:reset-pass@rpc.example.org/rpc?apiKey=reset-query-canary#reset-fragment-canary";
+const RESET_REDACTION_CANARIES: readonly string[] = [
+  TEST_ONLY_FAKE_SECRET,
+  "reset-detector-bearer-canary",
+  "reset-user",
+  "reset-pass",
+  "reset-query-canary",
+  "reset-fragment-canary",
+];
 
 const TESTNET_PASSPHRASE = getExpectedPassphrase("testnet");
 const QUICKSTART_PASSPHRASE = getExpectedPassphrase("quickstart");
@@ -24,6 +36,27 @@ const BASE_TESTNET_CHECKPOINT: LedgerCheckpoint = {
   oldestLedger: 400000,
   protocolVersion: "23",
 };
+
+function createResetReader(
+  overrides: Partial<ResetInspectionRpcReader> = {},
+): ResetInspectionRpcReader {
+  return {
+    getNetwork: () =>
+      Promise.resolve({
+        network: "testnet",
+        passphrase: TESTNET_PASSPHRASE,
+        protocolVersion: "23",
+      }),
+    getLatestLedger: () =>
+      Promise.resolve({
+        id: "different-hash-500000",
+        sequence: 500000,
+        protocolVersion: "23",
+        closeTime: "1700500000",
+      }),
+    ...overrides,
+  };
+}
 
 describe("packages/core network reset detection", () => {
   it("returns inconclusive when baseline is absent and never infers reset from missing resources or low sequence alone", () => {
@@ -304,5 +337,86 @@ describe("packages/core network reset detection", () => {
     expect(netSerialized).not.toContain("net-secret");
     expect(netSerialized).not.toContain("a:b");
     expect(netSerialized).not.toContain("x=1");
+  });
+
+  it("redacts exact S..., Bearer, and credentialed URL canaries from summary and every diagnostic", async () => {
+    const failureCases = [
+      {
+        method: "getNetwork",
+        expectedStatus: "inconclusive",
+        expectedCode: "RPC_OBSERVATION_INCOMPLETE",
+      },
+      {
+        method: "getLatestLedger",
+        expectedStatus: "inconclusive",
+        expectedCode: "RPC_OBSERVATION_INCOMPLETE",
+      },
+      {
+        method: "getHealth",
+        expectedStatus: "conflicting_history_detected",
+        expectedCode: "RPC_HEALTH_UNAVAILABLE",
+      },
+    ] as const;
+
+    for (const failureCase of failureCases) {
+      const failure = new Error(
+        `${failureCase.method} failed: ${TEST_ONLY_FAKE_SECRET} ${RESET_REDACTION_BEARER} ${RESET_REDACTION_URL}`,
+      );
+      const reader = createResetReader({
+        ...(failureCase.method === "getNetwork"
+          ? { getNetwork: () => Promise.reject(failure) }
+          : {}),
+        ...(failureCase.method === "getLatestLedger"
+          ? { getLatestLedger: () => Promise.reject(failure) }
+          : {}),
+        ...(failureCase.method === "getHealth"
+          ? { getHealth: () => Promise.reject(failure) }
+          : {}),
+      });
+
+      const result = await inspectNetworkForReset(
+        reader,
+        "testnet",
+        BASE_TESTNET_CHECKPOINT,
+      );
+
+      expect(result.status).toBe(failureCase.expectedStatus);
+      expect(
+        result.diagnostics.some((diagnostic) => diagnostic.code === failureCase.expectedCode),
+      ).toBe(true);
+
+      const observableText = [
+        result.summary,
+        ...result.diagnostics.map((diagnostic) => diagnostic.message),
+      ].join("\n");
+      for (const canary of RESET_REDACTION_CANARIES) {
+        expect(observableText).not.toContain(canary);
+      }
+      expect(JSON.stringify(result)).not.toContain(TEST_ONLY_FAKE_SECRET);
+    }
+  });
+
+  it("propagates MainnetRefusedError and NetworkMismatchError from essential RPC calls without downgrading", async () => {
+    const governanceErrors = [
+      new MainnetRefusedError(),
+      new NetworkMismatchError("testnet", "Mismatched RPC network metadata."),
+    ];
+
+    for (const governanceError of governanceErrors) {
+      for (const failingMethod of ["getNetwork", "getLatestLedger"] as const) {
+        const reader = createResetReader({
+          ...(failingMethod === "getNetwork"
+            ? { getNetwork: () => Promise.reject(governanceError) }
+            : {}),
+          ...(failingMethod === "getLatestLedger"
+            ? { getLatestLedger: () => Promise.reject(governanceError) }
+            : {}),
+        });
+
+        await expect(
+          inspectNetworkForReset(reader, "testnet", BASE_TESTNET_CHECKPOINT),
+        ).rejects.toBe(governanceError);
+      }
+    }
   });
 });
