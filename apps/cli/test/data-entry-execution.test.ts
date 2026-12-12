@@ -249,7 +249,13 @@ describe("data entry adapter preparation (ADR-0008 D6)", () => {
       rootSeed: TEST_ONLY_ROOT_SEED,
     });
 
-    const prepared = await adapter.prepare({ step: dataStep, allowPayments: false });
+    // Freeze wall-clock time so the adapter-built and independently built
+    // transactions share identical time bounds (hashes are time-sensitive).
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    let prepared: Awaited<ReturnType<typeof adapter.prepare>>;
+    let signed: ReturnType<typeof signTransactionInMemory>;
+    try {
+      prepared = await adapter.prepare({ step: dataStep, allowPayments: false });
     expect(prepared.actionKind).toBe("create");
     expect(prepared.operationTypes).toEqual(["manageData"]);
     expect(prepared.sourceAccount).toBe(PK_A);
@@ -260,12 +266,15 @@ describe("data entry adapter preparation (ADR-0008 D6)", () => {
       name: "config",
       valueBase64: Buffer.from("on", "utf8").toString("base64"),
     });
-    const signed = signTransactionInMemory({
+    signed = signTransactionInMemory({
       network: "testnet",
       transactionXdr: built.transactionXdr,
       signers: [{ kind: "derived", alias: "admin", rootSeed: TEST_ONLY_ROOT_SEED }],
     });
     expect(prepared.txHash).toBe(signed.txHash);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
 

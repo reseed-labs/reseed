@@ -29,7 +29,7 @@
           { "type": "account", "alias": "holder", "weight": 1 },
           {
             "type": "ed25519PublicKey",
-            "publicKey": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+            "publicKey": "GBKP4QQRFXLUCG6RF7CLSVQHY74PXKSVCJUEFUYY7WC5AC7UBCTBZWEQ",
             "weight": 1
           }
         ]
