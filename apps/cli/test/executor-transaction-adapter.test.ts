@@ -200,6 +200,9 @@ function reconciledView(plan: ExecutionPlan): readonly ReconciledPlanStep[] {
         return reconciled(step, "unknown", "none");
       case "dataEntry":
         return reconciled(step, "present", "none");
+      case "claimableBalance":
+      case "claimableClaim":
+        return reconciled(step, "present", "none");
     }
   });
 }

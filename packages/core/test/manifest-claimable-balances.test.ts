@@ -538,7 +538,7 @@ describe("claimable balances/claims resolver contract (ADR-0009 D4)", () => {
     expect(diagnostic?.message).toContain("claimableClaims[0].claimant");
   });
 
-  it("leaves planner output unchanged at this stage (claimable steps land in P7-06)", () => {
+  it("plans index-based claimable steps after their dependencies (P7-06)", () => {
     const accounts = [ext(), ext("issuer", PK_B)];
     const trustlineBase = {
       accounts,
@@ -553,9 +553,17 @@ describe("claimable balances/claims resolver contract (ADR-0009 D4)", () => {
       }),
     );
     const withoutClaimable = validateAndBuildExecutionPlan(base(trustlineBase));
-    expect(withClaimable.steps.map((step) => step.id)).toEqual(
-      withoutClaimable.steps.map((step) => step.id),
+    const claimableSteps = withClaimable.steps.filter(
+      (step) => step.kind === "claimableBalance" || step.kind === "claimableClaim",
     );
+    expect(claimableSteps.map((step) => step.id)).toEqual(["claimable:0", "claim:0"]);
+    expect(claimableSteps[0]?.dependsOn).toEqual(["account:admin", "asset:usdc"]);
+    expect(claimableSteps[1]?.dependsOn).toEqual(["account:admin", "claimable:0"]);
+    expect(
+      withClaimable.steps
+        .filter((step) => step.kind !== "claimableBalance" && step.kind !== "claimableClaim")
+        .map((step) => step.id),
+    ).toEqual(withoutClaimable.steps.map((step) => step.id));
     expect(withClaimable.manifest.claimableBalances).toEqual([
       {
         alias: "escrow",

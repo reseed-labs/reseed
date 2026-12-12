@@ -572,6 +572,8 @@ export const EXECUTOR_STEP_KINDS = [
   "dataEntry",
   "sac",
   "payment",
+  "claimableBalance",
+  "claimableClaim",
 ] as const satisfies readonly ExecutionPlanStepKind[];
 
 export const EXECUTOR_ACTION_KINDS = [
@@ -581,6 +583,8 @@ export const EXECUTOR_ACTION_KINDS = [
   "deploySac",
   "delete",
   "payment",
+  "createClaimableBalance",
+  "claimClaimableBalance",
 ] as const;
 
 export type ExecutorActionKind = (typeof EXECUTOR_ACTION_KINDS)[number];
@@ -2115,6 +2119,35 @@ export function scheduleExecutionWaves(
           paymentIdentity: identity,
         });
       }
+      continue;
+    }
+
+    if (
+      step.kind === "claimableBalance" &&
+      reconciled.action.kind === "createClaimableBalance" &&
+      !input.policy.allowPayments
+    ) {
+      // ADR-0009 D6: creating a claimable balance moves value (source is
+      // debited into the entry), so it is gated like a payment. The
+      // payment-opt-in diagnostic code is reused for this block; claim
+      // steps are receipts and are not opt-in gated.
+      diagnostics.push(
+        createExecutorDiagnostic(
+          "EXECUTOR_PAYMENT_OPT_IN_REQUIRED",
+          "error",
+          `Claimable balance create step "${step.id}" moves value and requires explicit payment authorization (--allow-payments).`,
+          { stepId: step.id, path: step.path, blocksRun: false },
+        ),
+      );
+      decisions.push({
+        stepId: step.id,
+        stepKind: step.kind,
+        path: step.path,
+        wave: step.wave,
+        actionKind: reconciled.action.kind,
+        disposition: "blocked",
+        blockReason: "EXECUTOR_PAYMENT_OPT_IN_REQUIRED",
+      });
       continue;
     }
 

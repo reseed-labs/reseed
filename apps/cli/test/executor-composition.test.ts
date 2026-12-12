@@ -145,6 +145,9 @@ function reconciledView(plan: ExecutionPlan): readonly ReconciledPlanStep[] {
         return reconciledStep(step, "unknown", "none");
       case "dataEntry":
         return reconciledStep(step, "present", "none");
+      case "claimableBalance":
+      case "claimableClaim":
+        return reconciledStep(step, "present", "none");
     }
   });
 }
@@ -748,6 +751,9 @@ describe("createExecutorComposition execution", () => {
         case "payment":
           return reconciledStep(step, "unknown", "none");
         case "dataEntry":
+          return reconciledStep(step, "present", "none");
+        case "claimableBalance":
+        case "claimableClaim":
           return reconciledStep(step, "present", "none");
       }
     });

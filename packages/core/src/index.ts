@@ -65,6 +65,8 @@ export {
   accountOptionsNodeId,
   assetNodeId,
   buildExecutionPlan,
+  claimableBalanceNodeId,
+  claimableClaimNodeId,
   dataEntryNodeId,
   paymentNodeId,
   sacNodeId,
@@ -76,6 +78,8 @@ export {
   type ExecutionPlan,
   type ExecutionPlanStep,
   type ExecutionPlanStepKind,
+  type ClaimableBalancePlanStep,
+  type ClaimableClaimPlanStep,
   type DataEntryPlanStep,
   type PaymentPlanStep,
   type PlanBuildResult,
@@ -97,6 +101,7 @@ export {
 } from "./reset-detector.js";
 export {
   reconcileExecutionPlan,
+  type LedgerClaimableBalanceObservation,
   type LedgerDataEntryObservation,
   type LedgerStateReader,
   type PlannedActionKind,

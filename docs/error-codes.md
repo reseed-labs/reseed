@@ -181,7 +181,7 @@ input as `4`/`5` depending on the command.
 | `EXECUTOR_UNKNOWN_REQUIRED_RESOURCE` | `@reseed/core` | error | aggregate | Required resource is `unknown`; abort before mutation. | [executor.test.ts](../packages/core/test/executor.test.ts) |
 | `EXECUTOR_UNACTIONABLE_RESOURCE` | `@reseed/core` | error | aggregate | Resource is missing/drifted with no executable action. | [executor.test.ts](../packages/core/test/executor.test.ts) |
 | `EXECUTOR_PRIOR_ATTEMPT_UNRESOLVED` | `@reseed/core` | error | aggregate | A prior attempt lacks a terminal outcome and must be resolved read-only first. | [executor.test.ts](../packages/core/test/executor.test.ts) |
-| `EXECUTOR_PAYMENT_OPT_IN_REQUIRED` | `@reseed/core` | error | `5` | Payment step blocked because `--allow-payments` was not supplied. | [executor.test.ts](../packages/core/test/executor.test.ts) |
+| `EXECUTOR_PAYMENT_OPT_IN_REQUIRED` | `@reseed/core` | error | `5` | Payment step, or claimable balance create step (value-moving, ADR-0009 D6), blocked because `--allow-payments` was not supplied. | [executor.test.ts](../packages/core/test/executor.test.ts) |
 | `EXECUTOR_PAYMENT_IDENTITY_REQUIRED` | `@reseed/core` | error | aggregate | Payment step has no three-part identity; scheduling is refused. | [executor.test.ts](../packages/core/test/executor.test.ts) |
 | `EXECUTOR_PAYMENT_IDENTITY_CONFLICT` | `@reseed/core` | error | aggregate | Payment payload conflicts with recorded history or suggests a rename bypass. | [executor.test.ts](../packages/core/test/executor.test.ts) |
 | `EXECUTOR_PAYMENT_ATTEMPT_BLOCKING` | `@reseed/core` | error | aggregate | Prior payment attempt is unresolved or already succeeded. | [executor.test.ts](../packages/core/test/executor.test.ts) |
