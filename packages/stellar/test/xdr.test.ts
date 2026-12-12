@@ -393,12 +393,6 @@ describe("packages/stellar XDR LedgerKey builders and decoder", () => {
           offerId: 1n,
         }),
       ),
-      xdr.LedgerKey.data(
-        new xdr.LedgerKeyData({
-          accountId: kp.xdrPublicKey(),
-          dataName: "config",
-        }),
-      ),
       xdr.LedgerKey.claimableBalance(
         new xdr.LedgerKeyClaimableBalance({
           balanceId: xdr.ClaimableBalanceId.claimableBalanceIdTypeV0(Buffer.alloc(32, 2)),
@@ -707,14 +701,6 @@ describe("packages/stellar XDR LedgerEntryData decoders", () => {
           price: new xdr.Price({ n: 1, d: 1 }),
           flags: 0,
           ext: xdr.OfferEntryExt.v0(),
-        }),
-      ),
-      xdr.LedgerEntryData.data(
-        new xdr.DataEntry({
-          accountId: kp.xdrPublicKey(),
-          dataName: "k",
-          dataValue: Buffer.from("v"),
-          ext: xdr.DataEntryExt.v0(),
         }),
       ),
       xdr.LedgerEntryData.claimableBalance(

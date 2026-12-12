@@ -99,14 +99,26 @@ export interface DecodedContractDataEntry {
   readonly instance?: DecodedContractInstance;
 }
 
+export interface DecodedDataEntry {
+  readonly type: "data";
+  readonly accountId: string;
+  readonly name: string;
+  /** Canonical base64 of the raw entry value bytes (always present; may be empty). */
+  readonly valueBase64: string;
+  /** Present only when the raw bytes are valid UTF-8 and round-trip losslessly. */
+  readonly valueUtf8?: string;
+}
+
 export type DecodedLedgerEntryData =
   | DecodedAccountEntry
   | DecodedTrustlineEntry
+  | DecodedDataEntry
   | DecodedContractDataEntry;
 
 export type DecodedLedgerKey =
   | { readonly type: "account"; readonly accountId: string }
   | { readonly type: "trustline"; readonly accountId: string; readonly asset: ClassicAssetRef }
+  | { readonly type: "data"; readonly accountId: string; readonly name: string }
   | {
       readonly type: "contractData";
       readonly contractId: string;
@@ -114,6 +126,20 @@ export type DecodedLedgerKey =
       readonly keyType: string;
       readonly keyXdr: string;
     };
+
+/** Maximum UTF-8 byte length of a data entry name (ADR-0008 D2; official ManageData bound). */
+const MAX_DATA_NAME_BYTES = 64;
+
+const UTF8_ENCODER = new TextEncoder();
+
+function assertDataName(name: string): void {
+  if (typeof name !== "string") {
+    throw new InvalidInputError("Data entry name must be a string.");
+  }
+  if (UTF8_ENCODER.encode(name).length > MAX_DATA_NAME_BYTES) {
+    throw new InvalidInputError("Data entry name must be at most 64 UTF-8 bytes.");
+  }
+}
 
 // RFC 4648 canonical standard Base64: no whitespace, standard alphabet, exact
 // "=" / "==" padding, and zero-valued unused trailing padding bits.
@@ -322,6 +348,15 @@ export function buildContractInstanceLedgerKeyBase64(contractId: string): string
 }
 
 /**
+ * Builds a base64-encoded `LedgerKey.data` XDR string (ADR-0008 D2).
+ *
+ * @see https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries
+ */
+export function buildDataLedgerKeyBase64(accountId: string, name: string): string {
+  return buildDataLedgerKeyXdr(accountId, name).toXdr("base64");
+}
+
+/**
  * Internal SDK-typed builder for `xdr.LedgerKey.account`.
  */
 export function buildAccountLedgerKeyXdr(accountId: string): xdr.LedgerKey {
@@ -343,6 +378,20 @@ export function buildTrustlineLedgerKeyXdr(accountId: string, asset: IssuedAsset
     new xdr.LedgerKeyTrustLine({
       accountId: Keypair.fromPublicKey(accountId).xdrPublicKey(),
       asset: sdkAsset.toTrustLineXdrObject(),
+    }),
+  );
+}
+
+/**
+ * Internal SDK-typed builder for `xdr.LedgerKey.data` (ADR-0008 D2).
+ */
+export function buildDataLedgerKeyXdr(accountId: string, name: string): xdr.LedgerKey {
+  assertValidPublicKey(accountId);
+  assertDataName(name);
+  return xdr.LedgerKey.data(
+    new xdr.LedgerKeyData({
+      accountId: Keypair.fromPublicKey(accountId).xdrPublicKey(),
+      dataName: name,
     }),
   );
 }
@@ -432,6 +481,12 @@ export function decodeLedgerKeyBase64(keyBase64: string): DecodedLedgerKey {
           type: "trustline",
           accountId: encodePublicKeyXdr(key.value.accountId),
           asset: decodeTrustlineAssetXdr(key.value.asset),
+        };
+      case "data":
+        return {
+          type: "data",
+          accountId: encodePublicKeyXdr(key.value.accountId),
+          name: key.value.dataName.toString(),
         };
       case "contractData":
         return {
@@ -524,6 +579,39 @@ export function decodeContractDataEntryXdr(
 }
 
 /**
+ * Internal SDK-typed decoder converting `xdr.DataEntry` to {@link DecodedDataEntry} (ADR-0008 D2).
+ */
+export function decodeDataEntryXdr(entry: xdr.DataEntry): DecodedDataEntry {
+  try {
+    const valueBytes = Uint8Array.from(entry.dataValue.value);
+    const valueBase64 = Buffer.from(valueBytes).toString("base64");
+    let valueUtf8: string | undefined;
+    try {
+      const decoded = new TextDecoder("utf-8", { fatal: true }).decode(valueBytes);
+      if (
+        Buffer.compare(
+          Buffer.from(valueBytes),
+          Buffer.from(UTF8_ENCODER.encode(decoded)),
+        ) === 0
+      ) {
+        valueUtf8 = decoded;
+      }
+    } catch {
+      valueUtf8 = undefined;
+    }
+    return {
+      type: "data",
+      accountId: encodePublicKeyXdr(entry.accountId),
+      name: entry.dataName.toString(),
+      valueBase64,
+      ...(valueUtf8 !== undefined ? { valueUtf8 } : {}),
+    };
+  } catch (error) {
+    throw wrapDecodeError("DataEntry", error);
+  }
+}
+
+/**
  * Internal SDK-typed decoder converting `xdr.LedgerEntryData` to {@link DecodedLedgerEntryData}.
  * Throws {@link UnsupportedLedgerEntryError} for non-MVP entry types.
  */
@@ -534,6 +622,8 @@ export function decodeLedgerEntryDataXdr(data: xdr.LedgerEntryData): DecodedLedg
         return decodeAccountEntryXdr(data.value);
       case "trustline":
         return decodeTrustlineEntryXdr(data.value);
+      case "data":
+        return decodeDataEntryXdr(data.value);
       case "contractData":
         return decodeContractDataEntryXdr(data.value);
       default:
@@ -588,6 +678,17 @@ export function decodeTrustlineEntryBase64(entryBase64: string): DecodedTrustlin
 export function decodeContractDataEntryBase64(entryBase64: string): DecodedContractDataEntry {
   const decoded = decodeLedgerEntryDataBase64(entryBase64);
   if (decoded.type !== "contractData") {
+    throw new UnsupportedLedgerEntryError(decoded.type);
+  }
+  return decoded;
+}
+
+/**
+ * Decodes a base64-encoded `LedgerEntryData` XDR string asserting it is a `data` entry (ADR-0008 D2).
+ */
+export function decodeDataEntryBase64(entryBase64: string): DecodedDataEntry {
+  const decoded = decodeLedgerEntryDataBase64(entryBase64);
+  if (decoded.type !== "data") {
     throw new UnsupportedLedgerEntryError(decoded.type);
   }
   return decoded;
