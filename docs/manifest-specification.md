@@ -30,6 +30,7 @@ Root JSON value must be a plain object containing only the following keys:
 | `trustlines` | `ManifestTrustline[]` | No | Declared issued-asset trustlines (defaults to `[]`). |
 | `payments` | `ManifestPayment[]` | No | Declared native XLM or issued-asset payments (defaults to `[]`). |
 | `sacs` | `ManifestSacDeclaration[]` | No | Declared protocol-native Stellar Asset Contracts (defaults to `[]`). |
+| `dataEntries` | `ManifestDataEntry[]` | No | Declared account data entries (defaults to `[]`). See §4.7. |
 
 Unknown top-level or nested keys produce `[schema:UNKNOWN_FIELD]`.
 
@@ -120,6 +121,16 @@ Declares protocol-native Stellar Asset Contracts only (custom `.wasm` contracts 
 - `alias` (optional): valid unique alias.
 - `asset` (required): `"native"` or declared issued asset alias. Canonical SAC targets must be unique across `sacs[]` (`DUPLICATE_SAC_ASSET`).
 - `source` (optional): declared deployer account alias (defaults to first manifest account if needed during unsigned transaction building).
+
+### 4.7 `dataEntries[]`
+
+Declares account data entries managed via `manageData` (ADR-0008):
+
+- `account` (required): declared account alias whose entry is managed.
+- `name` (required): non-empty data entry name of at most 64 UTF-8 bytes (`INVALID_DATA_ENTRY`).
+- `value` (required): UTF-8 string of at most 64 bytes to set/update the entry, or explicit `null` to delete it. An absent `value` key is a schema error (`MISSING_REQUIRED_FIELD`) — deletion is never implicit.
+- `(account, name)` declarations must be unique, including across distinct aliases that resolve to the same canonical account identity (`DUPLICATE_DATA_ENTRY`).
+- Planner step IDs are index-based (`data:<index>`); reconciliation compares canonical entry bytes (see ADR-0008 D5).
 
 ---
 

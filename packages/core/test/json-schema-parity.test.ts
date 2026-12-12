@@ -249,4 +249,35 @@ describe("invalid-manifest parity between schema and runtime", () => {
       }),
     ).toBe(true);
   });
+
+  it("pins the dataEntry definition and runtime parity for data entries", () => {
+    expect(rootProperties["dataEntries"]).toBeDefined();
+    const dataEntry = asObj(defs["dataEntry"]);
+    expect(asArray(dataEntry["required"])).toEqual(["account", "name", "value"]);
+    expect(dataEntry["additionalProperties"]).toBe(false);
+
+    const properties = asObj(dataEntry["properties"]);
+    const nameSchema = asObj(properties["name"]);
+    expect(nameSchema["minLength"]).toBe(1);
+    expect(nameSchema["maxLength"]).toBe(64);
+
+    const valueSchema = asObj(properties["value"]);
+    const anyOf = asArray(valueSchema["anyOf"]);
+    expect(anyOf.some((part) => asObj(part)["type"] === "null")).toBe(true);
+
+    expect(
+      validateManifestSchema(
+        baseManifest({
+          dataEntries: [
+            { account: "admin", name: "config", value: "on" },
+            { account: "admin", name: "old", value: null },
+          ],
+        }),
+      ).ok,
+    ).toBe(true);
+    expectRuntimeReject(
+      baseManifest({ dataEntries: [{ account: "admin", name: "a".repeat(65), value: "x" }] }),
+      "INVALID_DATA_ENTRY",
+    );
+  });
 });

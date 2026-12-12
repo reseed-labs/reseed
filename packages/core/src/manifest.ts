@@ -125,6 +125,16 @@ export interface ManifestSacDeclaration {
 }
 
 /**
+ * Declarative account data entry (ADR-0008 D4). `value: null` deletes the
+ * entry; a string sets it (UTF-8, at most 64 bytes — enforced by schema.ts).
+ */
+export interface ManifestDataEntry {
+  readonly account: string;
+  readonly name: string;
+  readonly value: string | null;
+}
+
+/**
  * Validated, typed Phase 1 MVP Reseed manifest representing classic Stellar
  * resources and protocol-native Stellar Asset Contracts (no custom WASM).
  */
@@ -137,4 +147,5 @@ export interface ReseedManifest {
   readonly trustlines: readonly ManifestTrustline[];
   readonly payments: readonly ManifestPayment[];
   readonly sacs: readonly ManifestSacDeclaration[];
+  readonly dataEntries: readonly ManifestDataEntry[];
 }

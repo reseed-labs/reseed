@@ -75,6 +75,10 @@
     "sacs": {
       "type": "array",
       "items": { "$ref": "#/$defs/sac" }
+    },
+    "dataEntries": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/dataEntry" }
     }
   },
   "$defs": {
@@ -343,6 +347,32 @@
           "description": "\"native\" for the XLM SAC, otherwise an issued asset alias."
         },
         "source": { "$ref": "#/$defs/alias" }
+      }
+    },
+    "dataEntry": {
+      "title": "Account data entry declaration",
+      "type": "object",
+      "required": ["account", "name", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "account": { "$ref": "#/$defs/alias" },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Data entry name, 1 to 64 UTF-8 bytes (runtime enforces the byte bound; maxLength here counts characters)."
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 64,
+              "description": "UTF-8 value of at most 64 bytes (runtime enforces the byte bound)."
+            },
+            { "type": "null" }
+          ],
+          "description": "Explicit value required: a string sets the entry; null deletes it."
+        }
       }
     }
   }
