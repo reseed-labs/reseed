@@ -50,6 +50,8 @@ Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print `0.1.0`.
 
 Incompatible flags (for example `--dry-run` on `validate`/`verify`, or `--rpc-url` without `--checkpoint` on `plan`) fail immediately with exit `2` (`USAGE_ERROR`).
 
+**Windows / cross-platform path notes:** In PowerShell and CMD, wrap paths that contain spaces in quotes (for example `--manifest "C:\my fixtures\manifest.json"`). Pass file paths, not directories, to `--manifest`, `--checkpoint`, `--write-checkpoint`, and `--evidence-store`; on Windows the filesystem accepts both `\` and `/` separators. `--checkpoint` names an existing baseline checkpoint file, while `--write-checkpoint` names the file promoted only after a clean run — both are plain file paths on every platform.
+
 ---
 
 ## 3. Command Reference & Examples

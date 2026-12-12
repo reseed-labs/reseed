@@ -40,6 +40,15 @@ function makeRawFailureResponse(status: number, rawBodyText: string): FriendbotH
   };
 }
 
+async function captureThrown(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected operation to reject.");
+}
+
 describe("packages/stellar FriendbotClient", () => {
   it("funds accounts cleanly, prefers RPC getNetwork().friendbotUrl, and marks accountVerifiedOnLedger=false", async () => {
     // Test-only ephemeral account public key.
@@ -735,5 +744,117 @@ describe("packages/stellar FriendbotClient", () => {
     await expect(transparentRedirectClient.fundAccount(accountId)).rejects.toThrow(
       FriendbotRequestError,
     );
+  });
+
+  it("accepts IPv6 loopback HTTP on quickstart and rejects non-loopback IPv6/IPv4 HTTP endpoints", () => {
+    // Test-only literal loopback URLs; no network request is made.
+    expect(validateFriendbotUrl("quickstart", "http://[::1]:8000/friendbot")).toBe(
+      "http://[::1]:8000/friendbot",
+    );
+    expect(
+      validateFriendbotUrl("quickstart", "http://[0:0:0:0:0:0:0:1]:8000/friendbot"),
+    ).toBe("http://[::1]:8000/friendbot");
+    expect(validateFriendbotUrl("quickstart", "http://localhost:8000/friendbot")).toBe(
+      "http://localhost:8000/friendbot",
+    );
+    expect(
+      () =>
+        new FriendbotClient("quickstart", {
+          friendbotUrl: "http://[::1]:8000/friendbot",
+        }),
+    ).not.toThrow();
+
+    for (const nonLoopbackUrl of [
+      "http://[2001:db8::1]:8000/friendbot",
+      "http://[fe80::1]:8000/friendbot",
+      "http://192.168.1.10:8000/friendbot",
+      "http://10.0.0.1:8000/friendbot",
+      "http://8.8.8.8:8000/friendbot",
+    ]) {
+      expect(() => validateFriendbotUrl("quickstart", nonLoopbackUrl)).toThrow(
+        InvalidInputError,
+      );
+      expect(
+        () =>
+          new FriendbotClient("quickstart", {
+            friendbotUrl: nonLoopbackUrl,
+          }),
+      ).toThrow(InvalidInputError);
+    }
+
+    // Loopback HTTP remains quickstart-only, even for IPv6.
+    for (const network of ["testnet", "futurenet"] as const) {
+      expect(() =>
+        validateFriendbotUrl(network, "http://[::1]:8000/friendbot"),
+      ).toThrow(InvalidInputError);
+    }
+  });
+
+  it("rejects credentialed or query-bearing RPC friendbot URLs before fetch without echoing secrets", async () => {
+    // Test-only ephemeral account public key.
+    const accountId = Keypair.random().publicKey();
+    const hostileCases = [
+      {
+        url: "https://friendbot-user:friendbot-pass@friendbot.example.org/faucet",
+        secrets: ["friendbot-user", "friendbot-pass"],
+      },
+      {
+        url: "https://friendbot.example.org/faucet?token=friendbot-query-secret",
+        secrets: ["friendbot-query-secret"],
+      },
+      {
+        url: "https://friendbot.example.org/faucet#friendbot-fragment-secret",
+        secrets: ["friendbot-fragment-secret"],
+      },
+    ];
+
+    for (const hostileCase of hostileCases) {
+      const fetchSpy = vi.fn<NonNullable<FriendbotTransportAdapter["fetch"]>>();
+      const client = createFriendbotClientWithTransport(
+        "testnet",
+        { fetch: fetchSpy },
+        {
+          rpcClient: {
+            getNetwork: () =>
+              Promise.resolve({
+                network: "testnet",
+                passphrase: Networks.TESTNET,
+                protocolVersion: "23",
+                friendbotUrl: hostileCase.url,
+              }),
+          },
+        },
+      );
+
+      const endpointError = await captureThrown(client.resolveEndpointUrl());
+      expect(endpointError).toBeInstanceOf(InvalidInputError);
+
+      const fundingError = await captureThrown(client.fundAccount(accountId));
+      expect(fundingError).toBeInstanceOf(InvalidInputError);
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      for (const secret of hostileCase.secrets) {
+        expect((endpointError as Error).message).not.toContain(secret);
+        expect((fundingError as Error).message).not.toContain(secret);
+      }
+    }
+  });
+
+  it("rejects ephemeral S... StrKey account identifiers and redacts them from error text", async () => {
+    // Test-only ephemeral secret seed; never funded or committed.
+    const secret = Keypair.random().secret();
+    expect(StrKey.isValidEd25519SecretSeed(secret)).toBe(true);
+
+    const fetchSpy = vi.fn<NonNullable<FriendbotTransportAdapter["fetch"]>>();
+    const client = createFriendbotClientWithTransport("quickstart", { fetch: fetchSpy });
+
+    const caught = await captureThrown(client.fundAccount(secret));
+    expect(caught).toBeInstanceOf(InvalidInputError);
+    const error = caught as InvalidInputError;
+    expect(error.message).toContain("G...");
+    expect(error.message).not.toContain(secret);
+    expect(error.stack ?? "").not.toContain(secret);
+    expect(error.cause).toBeUndefined();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
