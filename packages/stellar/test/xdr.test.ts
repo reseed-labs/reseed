@@ -393,11 +393,6 @@ describe("packages/stellar XDR LedgerKey builders and decoder", () => {
           offerId: 1n,
         }),
       ),
-      xdr.LedgerKey.claimableBalance(
-        new xdr.LedgerKeyClaimableBalance({
-          balanceId: xdr.ClaimableBalanceId.claimableBalanceIdTypeV0(Buffer.alloc(32, 2)),
-        }),
-      ),
       xdr.LedgerKey.liquidityPool(
         new xdr.LedgerKeyLiquidityPool({
           liquidityPoolId: xdr.PoolId.fromXdrObject(Buffer.alloc(32, 3)),
@@ -701,15 +696,6 @@ describe("packages/stellar XDR LedgerEntryData decoders", () => {
           price: new xdr.Price({ n: 1, d: 1 }),
           flags: 0,
           ext: xdr.OfferEntryExt.v0(),
-        }),
-      ),
-      xdr.LedgerEntryData.claimableBalance(
-        xdr.ClaimableBalanceEntry.fromXdrObject({
-          balanceId: { type: 0, v0: Buffer.alloc(32, 1) },
-          claimants: [],
-          asset: { type: 0 },
-          amount: 100n,
-          ext: { v: 0 },
         }),
       ),
       xdr.LedgerEntryData.liquidityPool(

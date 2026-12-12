@@ -51,11 +51,13 @@ export {
 } from "./rpc-client.js";
 export {
   buildAccountLedgerKeyBase64,
+  buildClaimableBalanceLedgerKeyBase64,
   buildContractDataLedgerKeyBase64,
   buildContractInstanceLedgerKeyBase64,
   buildDataLedgerKeyBase64,
   buildTrustlineLedgerKeyBase64,
   decodeAccountEntryBase64,
+  decodeClaimableBalanceEntryBase64,
   decodeContractDataEntryBase64,
   decodeDataEntryBase64,
   decodeLedgerEntryDataBase64,
@@ -67,6 +69,9 @@ export {
   type DecodedAccountEntry,
   type DecodedAccountSigner,
   type DecodedAccountThresholds,
+  type DecodedClaimableBalanceEntry,
+  type DecodedClaimant,
+  type DecodedClaimPredicate,
   type DecodedContractDataEntry,
   type DecodedContractExecutable,
   type DecodedContractInstance,
