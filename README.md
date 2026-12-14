@@ -4,7 +4,7 @@ Reseed is an open-source developer tool for deterministic Stellar test-environme
 
 Reseed is RPC-only (plus Friendbot funding on supported test networks), supports `quickstart`, `testnet`, and `futurenet` only, and refuses mainnet everywhere. It is an independent community project, not affiliated with the Stellar Development Foundation, and remains pre-1.0.
 
-**Status:** Phase 2 execution is complete — the execution engine and CLI scope are merged. `reseed apply` is the canonical command; `reseed seed` remains supported as a deprecated alias. The project is pre-1.0, and not all backlog work is complete.
+**Status:** Phases 1–7 are merged on `main` (execution engine, engineering hardening, JSON Schema v1, contributor/CI tooling, `dataEntries[]`, and `claimableBalances[]`/`claimableClaims[]`). `reseed apply` is the canonical command; `reseed seed` remains supported as a deprecated alias. Phase 8 (account signer & threshold convergence) is next; the project remains pre-1.0.
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
@@ -114,6 +114,8 @@ Reseed is a strict three-layer TypeScript monorepo:
 - [Backlog Index](./docs/wave-backlog/INDEX.md) — planned work, dependencies, and file ownership.
 - [ADR-0006: Deterministic Identity and In-Memory Signing](./docs/adr/0006-deterministic-identity.md)
 - [ADR-0007: Ledger as Source of Truth and Safe Execution](./docs/adr/0007-ledger-as-source-of-truth.md)
+- [ADR-0008: Account Data Entries via `manageData`](./docs/adr/0008-account-data-entry-manage-data.md)
+- [ADR-0009: Claimable Balances](./docs/adr/0009-claimable-balances.md)
 - Historical records: [ADR-0000 gap memo](./docs/adr/0000-gap-memo.md) and [ADR-0001 Phase 1 plan](./docs/adr/0001-phase1-plan.md) describe the project's origins and are not current-status documents.
 
 ## Testing
@@ -124,6 +126,10 @@ npm run check
 
 # TypeScript build
 npm run build
+
+# Offline example validation and documentation drift check
+npm run validate:examples
+node scripts/check-docs-drift.mjs
 
 # Disposable Docker Quickstart E2E suite (Docker required)
 npm run test:e2e

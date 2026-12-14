@@ -8,7 +8,7 @@
 | **Organization** | reseed-labs |
 | **Document Type** | Master Product & Engineering Roadmap |
 | **Roadmap** | Phase 1–20 |
-| **Current Status** | Phase 2 — Complete |
+| **Current Status** | Phases 1–7 Merged — Phase 8 Next (see [PROGRESS.md](PROGRESS.md)) |
 | **Target Milestone** | Reseed 1.0 |
 | **Planning Horizon** | 2027 onward |
 | **Document Status** | Approved direction — individual phases require issue/ADR scope |
