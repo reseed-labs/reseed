@@ -863,7 +863,7 @@ describe("executor transaction port adapter", () => {
     expect(mockSignTransaction).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects multi-request steps at prepare() while prepareRequests preserves them", async () => {
+  it("maps multi-signer steps to one convergence request; prepare fails closed without observed-entry access", async () => {
     const plan = buildPlan({
       options: {
         signers: [
@@ -879,13 +879,17 @@ describe("executor transaction port adapter", () => {
       steps: [step],
       allowPayments: false,
     });
-    expect(requests).toHaveLength(2);
-    expect(requests.map((entry) => entry.applicationOrder)).toEqual([0, 1]);
+    // ADR-0010 D5: exactly one convergence request (never per-signer txs).
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.kind).toBe("setOptionsConvergence");
+    expect(requests.map((entry) => entry.applicationOrder)).toEqual([0]);
 
+    // Without an RPC client the adapter cannot fetch the observed entry to
+    // compute the differential, so prepare fails closed (BUILD_FAILED).
     const error = await captureAdapterError(
       adapter.prepare({ step, allowPayments: false }),
     );
-    expect(error.code).toBe("MULTI_REQUEST_STEP");
+    expect(error.code).toBe("BUILD_FAILED");
   });
 
   it("accepts canonical plan steps by identity and by structural copy", async () => {
@@ -1080,7 +1084,12 @@ describe("executor transaction port adapter", () => {
     for (const expected of cases) {
       // Fresh adapter per case: the sequence guard blocks a second
       // preparation for a source with a non-terminal prepared transaction.
-      const caseAdapter = makeAdapter(plan, { timeoutSeconds: 600 });
+      // The fake RPC client supplies the observed entry the convergence
+      // path needs to compute its differential (ADR-0010 D5).
+      const caseAdapter = makeAdapter(plan, {
+        timeoutSeconds: 600,
+        rpcClient: makeFakeRpcClient().client,
+      });
       const prepared = await caseAdapter.prepare({
         step: getStep(plan, expected.stepId),
         allowPayments: expected.allowPayments,
@@ -2568,7 +2577,7 @@ describe("executor transaction port adapter", () => {
     });
     expect(created.sourceAccount).toBe(PK_A);
 
-    // Multi-request rejection leaves the same source (carol) usable.
+    // Convergence prepare rejection leaves the same source (carol) usable.
     const multiPlan = buildDerivedPlan({
       options: {
         signers: [
@@ -2582,7 +2591,7 @@ describe("executor transaction port adapter", () => {
     const multiError = await captureAdapterError(
       multiAdapter.prepare({ step: getStep(multiPlan, "account-options:carol"), allowPayments: false }),
     );
-    expect(multiError.code).toBe("MULTI_REQUEST_STEP");
+    expect(multiError.code).toBe("BUILD_FAILED");
     const trustline = await multiAdapter.prepare({
       step: getStep(multiPlan, "trustline:0"),
       allowPayments: false,

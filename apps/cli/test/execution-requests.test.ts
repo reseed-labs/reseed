@@ -1,9 +1,7 @@
 import {
   InvalidInputError,
-  STELLAR_ACCOUNT_FLAGS,
   buildCreateAccountTransaction,
   buildPaymentTransaction,
-  buildSetOptionsTransaction,
   deriveAccountPublicKey,
   type RpcSourceAccountProvider,
   type SetOptionsSignerInput,
@@ -311,7 +309,7 @@ describe("execution request mapping", () => {
     );
   });
 
-  it("maps setOptions base fields and flags without signers", () => {
+  it("maps setOptions fields to a single convergence request (ADR-0010 D5)", () => {
     const plan = buildPlan({
       options: {
         homeDomain: "reseed.local",
@@ -326,20 +324,19 @@ describe("execution request mapping", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const request = result.requests[0];
-    expect(request?.kind).toBe("setOptions");
-    if (request?.kind !== "setOptions") return;
+    expect(request?.kind).toBe("setOptionsConvergence");
+    if (request?.kind !== "setOptionsConvergence") return;
     expect(request.request.sourceAccount).toEqual({
       kind: "snapshot",
       accountId: PK_C,
       sequence: "30",
     });
-    expect(request.request.homeDomain).toBe("reseed.local");
-    expect(request.request.setFlags).toBe(STELLAR_ACCOUNT_FLAGS.required);
-    expect(request.request.masterWeight).toBe(2);
-    expect(request.request.lowThreshold).toBe(1);
-    expect(request.request.medThreshold).toBe(2);
-    expect(request.request.highThreshold).toBe(3);
-    expect(request.request.signer).toBeUndefined();
+    expect(request.request.accountId).toBe(PK_C);
+    expect(request.request.options).toEqual({
+      homeDomain: "reseed.local",
+      setFlags: ["required"],
+      thresholds: { masterWeight: 2, low: 1, medium: 2, high: 3 },
+    });
   });
 
   it("resolves inflationDest through the address map", () => {
@@ -351,13 +348,15 @@ describe("execution request mapping", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const request = result.requests[0];
-    if (request?.kind !== "setOptions") {
-      throw new Error("Expected setOptions request.");
+    if (request?.kind !== "setOptionsConvergence") {
+      throw new Error("Expected setOptionsConvergence request.");
     }
-    expect(request.request.inflationDest).toBe(PK_A);
+    // The alias is validated/resolved at map time; the differential planner
+    // resolves it to PK_A again at prepare time via the address map.
+    expect(request.request.options.inflationDest).toBe("alice");
   });
 
-  it("maps multiple signers preserving the established first-transaction base shape", () => {
+  it("maps multiple signers to one convergence request with a single sequence allocation", () => {
     const plan = buildPlan({
       options: {
         homeDomain: "reseed.local",
@@ -374,42 +373,26 @@ describe("execution request mapping", () => {
     );
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.requests).toHaveLength(3);
-
-    // Snapshot sequences progress per transaction; fee/timeout ride on every request.
-    expect(result.requests.map((entry) => entry.request.sourceAccount)).toEqual([
-      { kind: "snapshot", accountId: PK_C, sequence: "30" },
-      { kind: "snapshot", accountId: PK_C, sequence: "31" },
-      { kind: "snapshot", accountId: PK_C, sequence: "32" },
-    ]);
-    for (const entry of result.requests) {
-      expect(entry.request.feeStroops).toBe("200");
-      expect(entry.request.timeoutSeconds).toBe(600);
-      expect(entry.requiresSequentialSourceFetch).toBeUndefined();
+    // ADR-0010 D5: one atomic convergence request (never per-signer txs);
+    // exactly one snapshot sequence is consumed.
+    expect(result.requests).toHaveLength(1);
+    const entry = result.requests[0];
+    if (entry?.kind !== "setOptionsConvergence") {
+      throw new Error("Expected setOptionsConvergence request.");
     }
-
-    const first = result.requests[0];
-    const second = result.requests[1];
-    const third = result.requests[2];
-    if (first?.kind !== "setOptions" || second?.kind !== "setOptions" || third?.kind !== "setOptions") {
-      throw new Error("Expected setOptions requests.");
-    }
-    expect(first.request.homeDomain).toBe("reseed.local");
-    expect(first.request.signer).toEqual({
-      type: "ed25519PublicKey",
-      publicKey: PK_A,
-      weight: 1,
+    expect(entry.request.sourceAccount).toEqual({
+      kind: "snapshot",
+      accountId: PK_C,
+      sequence: "30",
     });
-    expect(second.request.signer).toEqual({
-      type: "sha256Hash",
-      hashHex: "a".repeat(64),
-      weight: 2,
-    });
-    expect(second.request.homeDomain).toBeUndefined();
-    expect(third.request.signer?.type).toBe("signedPayload");
+    expect(entry.request.feeStroops).toBe("200");
+    expect(entry.request.timeoutSeconds).toBe(600);
+    expect(entry.requiresSequentialSourceFetch).toBeUndefined();
+    expect(entry.request.options.homeDomain).toBe("reseed.local");
+    expect(entry.request.options.signers).toHaveLength(3);
   });
 
-  it("flags multi-request RPC-sourced steps for sequential fetching without calling the provider", () => {
+  it("maps RPC-sourced convergence steps as one request without calling the provider", () => {
     const plan = buildPlan({
       options: {
         signers: [
@@ -430,15 +413,14 @@ describe("execution request mapping", () => {
     );
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.requests).toHaveLength(2);
-    for (const entry of result.requests) {
-      expect(entry.requiresSequentialSourceFetch).toBe(true);
-      expect(entry.request.sourceAccount).toEqual({
-        kind: "rpc",
-        accountId: PK_C,
-        rpcClient: rpcProvider,
-      });
-    }
+    expect(result.requests).toHaveLength(1);
+    const entry = result.requests[0] as (typeof result.requests)[number];
+    expect(entry.requiresSequentialSourceFetch).toBeUndefined();
+    expect(entry.request.sourceAccount).toEqual({
+      kind: "rpc",
+      accountId: PK_C,
+      rpcClient: rpcProvider,
+    });
     expect(getAccountSummary).not.toHaveBeenCalled();
   });
 
@@ -1079,7 +1061,7 @@ describe("execution request mapping", () => {
     expect(new Set(sequences).size).toBe(3);
   });
 
-  it("continues sequence allocation after a multi-signer step from the same source", () => {
+  it("continues sequence allocation after a convergence step from the same source", () => {
     const plan = buildSequencePlan({
       carolOptions: {
         signers: [
@@ -1099,7 +1081,9 @@ describe("execution request mapping", () => {
     );
     expect(batch.ok).toBe(true);
     if (!batch.ok) return;
-    expect(batch.requests).toHaveLength(4);
+    // ADR-0010 D5: the multi-signer step is ONE atomic transaction and
+    // consumes exactly one sequence; the trustline takes the next.
+    expect(batch.requests).toHaveLength(2);
     const sequences = batch.requests.map((entry) => {
       const source = entry.request.sourceAccount;
       if (source.kind !== "snapshot") {
@@ -1108,7 +1092,7 @@ describe("execution request mapping", () => {
       expect(source.accountId).toBe(PK_C);
       return source.sequence;
     });
-    expect(sequences).toEqual(["30", "31", "32", "33"]);
+    expect(sequences).toEqual(["30", "31"]);
   });
 
   it("keeps sequence allocation independent across different sources", () => {
@@ -1700,7 +1684,7 @@ describe("execution request mapping", () => {
     }
   });
 
-  it("integrates mapped payment and multi-signer DTOs with the real unsigned builders", async () => {
+  it("integrates mapped payment DTO with the real builder; options map to one convergence request", async () => {
     const plan = buildPlan({
       options: {
         homeDomain: "reseed.local",
@@ -1716,17 +1700,11 @@ describe("execution request mapping", () => {
     );
     expect(optionsResult.ok).toBe(true);
     if (!optionsResult.ok) return;
-    const builtSequences: string[] = [];
-    for (const entry of optionsResult.requests) {
-      if (entry.kind !== "setOptions") {
-        throw new Error("Expected setOptions request.");
-      }
-      const built = await buildSetOptionsTransaction(entry.request);
-      expect(built.signed).toBe(false);
-      expect(built.submitted).toBe(false);
-      builtSequences.push(built.transactionSequence);
-    }
-    expect(builtSequences).toEqual(["31", "32"]);
+    // Atomic convergence (ADR-0010 D5): exactly one request; the adapter
+    // builds the differential multi-op transaction from it at prepare time
+    // (covered by setoptions-execution.test.ts).
+    expect(optionsResult.requests).toHaveLength(1);
+    expect(optionsResult.requests[0]?.kind).toBe("setOptionsConvergence");
 
     const paymentResult = mapExecutionStepToRequests(
       reconciled(getStep(plan, "payment:0"), "unknown", "none"),
@@ -1839,10 +1817,11 @@ describe("execution request mapping", () => {
     expect(signerResult.ok).toBe(true);
     if (!signerResult.ok) return;
     const signerRequest = signerResult.requests[0];
-    if (signerRequest?.kind !== "setOptions") {
-      throw new Error("Expected setOptions request.");
+    if (signerRequest?.kind !== "setOptionsConvergence") {
+      throw new Error("Expected setOptionsConvergence request.");
     }
-    expect(Object.isFrozen(signerRequest.request.signer)).toBe(true);
+    expect(Object.isFrozen(signerRequest.request.options)).toBe(true);
+    expect(Object.isFrozen(signerRequest.request.options.signers)).toBe(true);
   });
 
   it("rejects fabricated drifted+create and equivalent pairings without producing requests", () => {

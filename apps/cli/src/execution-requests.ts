@@ -52,6 +52,7 @@ import {
   deriveAliasedPaymentLogicalIntentId,
   derivePaymentIdentitiesForManifest,
   type ExecutionPlan,
+  type ManifestAccountOptions,
   type ExecutionPlanStep,
   type ExecutorAssetIdentity,
   type PaymentPlanStep,
@@ -74,7 +75,6 @@ import {
   type BuildDeploySacTxInput,
   type BuildManageDataTxInput,
   type BuildPaymentTxInput,
-  type BuildSetOptionsTxInput,
   type ClassicAssetRef,
   type IssuedAssetRef,
   type RpcSourceAccountProvider,
@@ -216,6 +216,26 @@ interface BaseExecutionRequest {
   readonly requiresSequentialSourceFetch?: boolean;
 }
 
+/**
+ * Deferred differential convergence request for an `accountOptions` step
+ * (ADR-0010 D3/D5). The mapper is pure and has no observed ledger entry, so
+ * it carries the desired options plus the resolved source; the transaction
+ * adapter fetches the observed entry at prepare time, computes the minimal
+ * staged differential via `@reseed/core`, and builds one atomic
+ * multi-operation transaction.
+ */
+export interface SetOptionsConvergenceRequestInput {
+  readonly network: SupportedNetwork;
+  readonly sourceAccount: TransactionSourceInput;
+  readonly feeStroops?: string | number;
+  readonly timeoutSeconds?: number;
+  /** Never set by the mapper (convergence is single-account); kept for DTO symmetry. */
+  readonly operationSource?: string;
+  /** Account (`G...`) whose options converge; also the transaction source. */
+  readonly accountId: string;
+  readonly options: ManifestAccountOptions;
+}
+
 export type ExecutionRequest =
   | (BaseExecutionRequest & {
       readonly kind: "createAccount";
@@ -223,9 +243,9 @@ export type ExecutionRequest =
       readonly request: BuildCreateAccountTxInput;
     })
   | (BaseExecutionRequest & {
-      readonly kind: "setOptions";
+      readonly kind: "setOptionsConvergence";
       readonly actionKind: "update";
-      readonly request: BuildSetOptionsTxInput;
+      readonly request: SetOptionsConvergenceRequestInput;
     })
   | (BaseExecutionRequest & {
       readonly kind: "changeTrust";
@@ -1200,14 +1220,16 @@ function mapStep(
       }
 
       const signers = opts.signers ?? [];
-      const mappedSigners = signers.map((signer) => {
+      // Validate every declared signer maps cleanly (address resolution and
+      // weight bounds). The mapped DTOs themselves are recomputed from the
+      // differential at adapter prepare time (ADR-0010 D5).
+      for (const signer of signers) {
         const mapped = toSetOptionsSignerInput(signer, context.addresses);
         if (mapped === undefined) {
           fail("SIGNER_ADDRESS_UNAVAILABLE", "Unable to resolve a signer address.", step);
         }
         validateMappedSigner(step, mapped);
-        return mapped;
-      });
+      }
 
       for (const [label, value] of [
         ["masterWeight", opts.thresholds?.masterWeight],
@@ -1241,57 +1263,37 @@ function mapStep(
         opts.thresholds?.medium !== undefined ||
         opts.thresholds?.high !== undefined ||
         opts.homeDomain !== undefined ||
-        mappedSigners.length > 0;
+        signers.length > 0;
       if (!hasAnyOption) {
         fail("EMPTY_SET_OPTIONS", "Account options specify no setOptions fields.", step);
       }
 
-      // Resolve the options source exactly once; every signer transaction for
-      // this step allocates its progressed sequence from this same account id.
+      // Resolve the options source exactly once: convergence executes as one
+      // atomic multi-operation transaction (ADR-0010 D5), so exactly one
+      // sequence allocation is consumed for this step.
       const optionsSourceAccountId = resolveAddress(context, step, step.accountAlias, "options source");
-      const rawRequests: ExecutionRequest[] = [];
-      for (const [index, signer] of (mappedSigners.length > 0 ? mappedSigners : [undefined]).entries()) {
-        const request: BuildSetOptionsTxInput = {
-          network: context.network,
-          sourceAccount: resolveSourceAccountForId(
-            context,
-            step,
-            optionsSourceAccountId,
-            "options source",
-            allocation,
-          ),
-          ...options,
-          ...(index === 0
-            ? {
-                ...(inflationDest !== undefined ? { inflationDest } : {}),
-                ...(clearFlags !== undefined ? { clearFlags } : {}),
-                ...(setFlags !== undefined ? { setFlags } : {}),
-                ...(opts.thresholds?.masterWeight !== undefined
-                  ? { masterWeight: opts.thresholds.masterWeight }
-                  : {}),
-                ...(opts.thresholds?.low !== undefined
-                  ? { lowThreshold: opts.thresholds.low }
-                  : {}),
-                ...(opts.thresholds?.medium !== undefined
-                  ? { medThreshold: opts.thresholds.medium }
-                  : {}),
-                ...(opts.thresholds?.high !== undefined
-                  ? { highThreshold: opts.thresholds.high }
-                  : {}),
-                ...(opts.homeDomain !== undefined ? { homeDomain: opts.homeDomain } : {}),
-              }
-            : {}),
-          ...(signer !== undefined ? { signer } : {}),
-        };
-        rawRequests.push({
+      return withStepMetadata([
+        {
           stepId: step.id,
           path: step.path,
-          kind: "setOptions",
+          kind: "setOptionsConvergence",
           actionKind: "update",
-          request,
-        });
-      }
-      return withStepMetadata(rawRequests);
+          request: {
+            network: context.network,
+            sourceAccount: resolveSourceAccountForId(
+              context,
+              step,
+              optionsSourceAccountId,
+              "options source",
+              allocation,
+            ),
+            ...options,
+            accountId: optionsSourceAccountId,
+            // Deep copy: request metadata freezing must never mutate the plan.
+            options: structuredClone(opts),
+          },
+        } satisfies ExecutionRequest,
+      ]);
     }
     case "trustline": {
       assertConsistentAction(step, reconciled, "establishTrustline");
@@ -1479,10 +1481,21 @@ function mapStep(
 
 function freezeExecutionRequest(entry: ExecutionRequest): ExecutionRequest {
   const request = entry.request as unknown as Record<string, unknown>;
-  for (const key of ["sourceAccount", "asset", "signer"] as const) {
+  for (const key of ["sourceAccount", "asset", "signer", "options"] as const) {
     const nested = request[key];
     if (nested !== null && typeof nested === "object") {
       Object.freeze(nested);
+      if (key === "options") {
+        const nestedSigners = (nested as { readonly signers?: unknown }).signers;
+        if (Array.isArray(nestedSigners)) {
+          for (const signer of nestedSigners) {
+            if (signer !== null && typeof signer === "object") {
+              Object.freeze(signer);
+            }
+          }
+          Object.freeze(nestedSigners);
+        }
+      }
     }
   }
   Object.freeze(entry.request);
