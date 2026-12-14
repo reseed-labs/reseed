@@ -22,6 +22,7 @@ export type ManifestSchemaDiagnosticCode =
   | "INVALID_LIMIT"
   | "INVALID_THRESHOLD"
   | "INVALID_WEIGHT"
+  | "INVALID_SIGNER"
   | "INVALID_FLAGS"
   | "OVERLAPPING_FLAGS"
   | "INVALID_HOME_DOMAIN"
@@ -157,7 +158,9 @@ export type ReconcilerDiagnosticCode =
   | "MISSING_EXTERNAL_FUNDING"
   | "UNOBSERVABLE_INFLATION_DEST"
   | "PAYMENT_UNVERIFIABLE"
-  | "SAC_TARGET_MISMATCH";
+  | "SAC_TARGET_MISMATCH"
+  | "UNLISTED_SIGNER_PRESENT"
+  | "SIGNER_LOCKOUT_RISK";
 
 export interface ReconciliationDiagnostic {
   readonly severity: ReconcilerDiagnosticSeverity;

@@ -44,6 +44,8 @@ import {
 
 /** Max signed 64-bit trustline limit in Stellar stroops when `trustline.limit` is omitted. */
 const MAX_STELLAR_LIMIT_STROOPS = "9223372036854775807";
+/** Maximum active (additional) signers per Stellar account (ADR-0010 D2/D4). */
+const MAX_ACTIVE_SIGNERS = 20;
 const STROOPS_PER_UNIT = 10_000_000n;
 const RFC4648_BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
@@ -289,6 +291,8 @@ function compareAccountOptions(
   readonly drifts: string[];
   readonly unobservable: string[];
   readonly unknownSignerAlias: string | undefined;
+  readonly unlistedSignerCount: number;
+  readonly lockoutReason: string | undefined;
 } {
   const drifts: string[] = [];
   const unobservable: string[] = [];
@@ -358,13 +362,91 @@ function compareAccountOptions(
     }
   }
 
+  // ADR-0010 D1: inflationDest is decoded on DecodedAccountEntry, so compare
+  // it strictly whenever the target alias resolves to a public key. Only an
+  // unresolvable target (e.g. env-seed derived account without rootSeed)
+  // keeps the step unobservable.
   if (options.inflationDest !== undefined) {
-    unobservable.push(
-      "AccountEntry DTO does not expose inflationDest; inflationDest drift could not be verified.",
-    );
+    const targetAddress = accountAddressByAlias.get(options.inflationDest);
+    if (targetAddress === undefined) {
+      unobservable.push(
+        "inflationDest target address unavailable without rootSeed; inflationDest drift could not be verified.",
+      );
+    } else if (entry.inflationDest !== targetAddress) {
+      drifts.push(
+        `inflationDest is ${entry.inflationDest ?? "null"}, expected "${targetAddress}" (${options.inflationDest}).`,
+      );
+    }
   }
 
-  return { drifts, unobservable, unknownSignerAlias };
+  // ADR-0010 D2/D4: resulting active signer set = observed signers adjusted
+  // by declared additions/updates and weight-0 removals (additive policy:
+  // unlisted on-ledger signers are preserved and reported, never deleted).
+  const declaredEd25519Keys = new Set<string>();
+  const resultingSigners = new Map<string, number>();
+  for (const observed of entry.signers) {
+    if (observed.weight > 0) {
+      // Normalize hash signer keys to hex so they identity-match resolved
+      // declarations (same normalization as observedSignerMatches).
+      const normalizedKey =
+        observed.type === "sha256Hash" || observed.type === "preAuthTx"
+          ? (decodeStrKeyHashHex(observed.key) ?? observed.key)
+          : observed.key;
+      resultingSigners.set(`${observed.type}:${normalizedKey}`, observed.weight);
+    }
+  }
+  for (const signer of options.signers ?? []) {
+    const resolved = resolveSignerSpec(signer, accountAddressByAlias);
+    if (resolved === undefined) {
+      continue;
+    }
+    if (resolved.type === "ed25519") {
+      declaredEd25519Keys.add(resolved.key);
+    }
+    const identityKey = `${resolved.type}:${resolved.key}`;
+    if (signer.weight === 0) {
+      resultingSigners.delete(identityKey);
+    } else {
+      resultingSigners.set(identityKey, signer.weight);
+    }
+  }
+  let unlistedSignerCount = 0;
+  for (const observed of entry.signers) {
+    if (
+      observed.type === "ed25519" &&
+      observed.weight > 0 &&
+      !declaredEd25519Keys.has(observed.key)
+    ) {
+      unlistedSignerCount += 1;
+    }
+  }
+
+  // Threshold satisfiability + protocol signer cap (ADR-0010 D4.1). Skipped
+  // when a declared account signer cannot be resolved, because the
+  // resulting set is then unknowable (the step already reconciles unknown).
+  let lockoutReason: string | undefined;
+  if (unknownSignerAlias === undefined) {
+    const resultingMasterWeight =
+      options.thresholds?.masterWeight ?? entry.thresholds.masterWeight;
+    let reachableEd25519Weight = resultingMasterWeight;
+    for (const [identityKey, weight] of resultingSigners) {
+      if (identityKey.startsWith("ed25519:")) {
+        reachableEd25519Weight += weight;
+      }
+    }
+    const requiredThreshold = Math.max(
+      options.thresholds?.low ?? entry.thresholds.low,
+      options.thresholds?.medium ?? entry.thresholds.medium,
+      options.thresholds?.high ?? entry.thresholds.high,
+    );
+    if (resultingSigners.size > MAX_ACTIVE_SIGNERS) {
+      lockoutReason = `Resulting active signer count ${String(resultingSigners.size)} exceeds the Stellar protocol maximum of ${String(MAX_ACTIVE_SIGNERS)}; applying these options would lock the account.`;
+    } else if (requiredThreshold > reachableEd25519Weight) {
+      lockoutReason = `Desired thresholds require weight ${String(requiredThreshold)} but the resulting signer set reaches only ${String(reachableEd25519Weight)} (master ${String(resultingMasterWeight)} + ed25519 signers); applying these options would lock the account.`;
+    }
+  }
+
+  return { drifts, unobservable, unknownSignerAlias, unlistedSignerCount, lockoutReason };
 }
 
 function stepAction(
@@ -878,12 +960,34 @@ export async function reconcileExecutionPlan(
                   "UNOBSERVABLE_INFLATION_DEST",
                   step.id,
                   `${step.path}.inflationDest`,
-                  "DecodedAccountEntry does not expose inflationDest; inflationDest comparison skipped.",
+                  "inflationDest target address unavailable; inflationDest comparison skipped.",
                 ),
               );
             }
-
-            if (cmp.drifts.length > 0) {
+            if (cmp.unlistedSignerCount > 0) {
+              diagnostics.push(
+                createReconciliationDiagnostic(
+                  "info",
+                  "UNLISTED_SIGNER_PRESENT",
+                  step.id,
+                  `${step.path}.signers`,
+                  `Account "${step.accountAlias}" has ${String(cmp.unlistedSignerCount)} unlisted signer(s) on ledger not declared in the manifest; they are preserved (additive policy).`,
+                ),
+              );
+            }
+            if (cmp.lockoutReason !== undefined) {
+              diagnostics.push(
+                createReconciliationDiagnostic(
+                  "error",
+                  "SIGNER_LOCKOUT_RISK",
+                  step.id,
+                  step.path,
+                  cmp.lockoutReason,
+                ),
+              );
+              status = "drifted";
+              reasons.push(cmp.lockoutReason, ...cmp.drifts, ...cmp.unobservable);
+            } else if (cmp.drifts.length > 0) {
               status = "drifted";
               reasons.push(...cmp.drifts, ...cmp.unobservable);
               action = stepAction(

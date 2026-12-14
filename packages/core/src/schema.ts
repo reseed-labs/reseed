@@ -107,6 +107,8 @@ const MAX_UINT64 = 18446744073709551615n;
 const CLAIMABLE_BALANCE_ID_HEX_PATTERN = /^[0-9a-fA-F]{72}$/;
 const MAX_DATA_NAME_BYTES = 64;
 const MAX_DATA_VALUE_BYTES = 64;
+/** Maximum active (positive-weight) additional signers per account (ADR-0010 D2). */
+const MAX_ACTIVE_SIGNERS = 20;
 
 export type ManifestSchemaValidationResult =
   | { readonly ok: true; readonly manifest: ReseedManifest; readonly diagnostics: readonly [] }
@@ -872,6 +874,38 @@ function validateAccountOptions(
         if (s !== undefined) {
           parsedSigners.push(s);
         }
+      }
+      // ADR-0010 D2: at most 20 active (positive-weight) additional signers
+      // may be declared; weight-0 removals do not count and duplicate
+      // identities count once (duplicate declarations are rejected at
+      // resolution time by DUPLICATE_SIGNER).
+      const activeIdentities = new Set<string>();
+      for (const signer of parsedSigners) {
+        if (signer.weight === 0) {
+          continue;
+        }
+        switch (signer.type) {
+          case "account":
+            activeIdentities.add(`account:${signer.alias}`);
+            break;
+          case "ed25519PublicKey":
+            activeIdentities.add(`ed25519:${signer.publicKey}`);
+            break;
+          case "signedPayload":
+            activeIdentities.add(`signedPayload:${signer.payloadStrKey}`);
+            break;
+          default:
+            activeIdentities.add(`${signer.type}:${signer.hashHex.toLowerCase()}`);
+            break;
+        }
+      }
+      if (activeIdentities.size > MAX_ACTIVE_SIGNERS) {
+        addDiag(
+          diagnostics,
+          "INVALID_SIGNER",
+          `${path}.signers`,
+          `Account signers must not exceed ${String(MAX_ACTIVE_SIGNERS)} active (positive-weight) signers.`,
+        );
       }
       signers = parsedSigners;
     }
