@@ -77,12 +77,12 @@ At least one account is required (`accounts.length >= 1`):
   - `{ "method": "friendbot" }`
   - `{ "method": "createAccount", "from": "<account-alias>", "startingBalance": "<decimal>" }` (`startingBalance` must be strictly `> 0`, canonical decimal string, max 7 decimals, `<= 922337203685.4775807`).
 - `options` (optional — at least one option key must be present when `options` is specified):
-  - `inflationDest`: declared account alias (cannot self-reference the same account/canonical identity).
+  - `inflationDest`: declared account alias (cannot self-reference the same account/canonical identity). Reconciled strictly against `DecodedAccountEntry.inflationDest` when the target alias resolves to a public key; an unresolvable target (e.g. env-seed derived account without a root seed) leaves the step `unknown` with `UNOBSERVABLE_INFLATION_DEST` (ADR-0010 D1).
   - `setFlags`: array of unique strings from `"required" | "revocable" | "immutable" | "clawbackEnabled"`.
   - `clearFlags`: array of unique strings from `"required" | "revocable" | "immutable" | "clawbackEnabled"`. Cannot overlap with `setFlags` (`OVERLAPPING_FLAGS`).
   - `thresholds`: object specifying at least one of `masterWeight`, `low`, `medium`, `high` as integers in `0..255`.
   - `homeDomain`: string with at most `32` UTF-8 bytes (`INVALID_HOME_DOMAIN`).
-  - `signers`: array of signer entries, each with `weight` (integer `0..255`; `0` removes the signer) and one of:
+  - `signers`: array of signer entries, each with `weight` (integer `0..255`; `0` removes the signer). At most 20 active (positive-weight) signers may be declared (`INVALID_SIGNER`; ADR-0010 D2). Convergence is additive: on-ledger signers the manifest does not declare are preserved and reported (`UNLISTED_SIGNER_PRESENT`, informational). If the resulting active signer set would exceed 20 signers or cannot reach the desired thresholds counting every signer type plus master weight, reconciliation fails closed with `SIGNER_LOCKOUT_RISK` and proposes no update. Targets reachable only via non-ed25519 signers (`preAuthTx`/`sha256Hash`/`signedPayload` — protocol-valid when their authorization is present, e.g. pre-authorized escrow) emit informational `NON_ED25519_AUTHORIZATION_REQUIRED`, since Reseed in-process signing produces ed25519 signatures only (ADR-0010 D4). One of:
     - `{ "type": "account", "alias": "<account-alias>", "weight": 0..255 }` (cannot self-reference)
     - `{ "type": "ed25519PublicKey", "publicKey": "G...", "weight": 0..255 }` (cannot match account's own known public key)
     - `{ "type": "sha256Hash", "hashHex": "<64 hex chars>", "weight": 0..255 }`
@@ -250,7 +250,7 @@ Produces deterministic schema diagnostics (`UNSUPPORTED_VERSION`, `MAINNET_REFUS
 - **No floating-point money math:** Amounts and limits validate exact base-10 decimals and convert using `BigInt` stroops inside `@reseed/core` and `@reseed/stellar`.
 - **Execution limitations (current Phase 2 boundary):**
   - `payments[]` cannot be verified from Ledger-as-Truth `getAccountEntry` / `getTrustlineEntry` balances alone and are classified conservatively as `unknown` (`PAYMENT_UNVERIFIABLE`) during reconciliation. Live payment execution additionally requires explicit `--allow-payments`; payment steps remain canonically `unknown` even after execution, with ADR-0007 D6.4 evidence-based discharge applying only to checkpoint promotion.
-  - `account.options.inflationDest` is classified `unknown` (`UNOBSERVABLE_INFLATION_DEST`) because drift comparison for `inflationDest` is not yet implemented in the reconciler (backlog item 023), even though the `@reseed/stellar` DTO decodes the field.
+  - `account.options.inflationDest` drift comparison is implemented against the decoded entry field (ADR-0010 D1); it remains `unknown` (`UNOBSERVABLE_INFLATION_DEST`) only when the target alias cannot be resolved to a public key (e.g. env-seed derived account without a root seed). Differential `setOptions` planning and multi-signer execution land in later Phase 8 PRs (ADR-0010 D3/D5); until then, options execution keeps its existing single-request-per-signer behavior.
   - Transaction signing and RPC submission are implemented in `@reseed/stellar` and executed by the CLI (`reseed apply`, canonical; `reseed seed`, deprecated alias) under ADR-0007 safety rules (intent-first durable evidence, at-most-once submission, no automatic resubmission). `@reseed/core` itself remains pure and never signs or submits. SAC deployment and multi-request steps are unsupported in live execution (exit `7`); custom smart contract (`.wasm`) deployment, Horizon APIs, and mainnet support remain excluded.
 
 ---
