@@ -5,22 +5,25 @@ phase is marked **Complete** only after its implementation has merged and its
 completion audit has recorded evidence. Phase status is not inferred from
 committed code alone.
 
-**Last verified:** 2026-12-12
+**Last verified:** 2026-12-15
 
 ## Verified baseline
 
 | Check | Result |
 |---|---|
-| `main` SHA | `9e9686af423a73490c1bb6f5266e6bcdc4f8d3e2` |
+| `main` SHA | `e5ce91d767dca768fda6f80a27a9635989a26c27` |
 | Working tree | Clean; `HEAD == origin/main` |
-| `npm run check` | Passed — 23 test files / 425 tests |
+| `npm run check` | Passed — 54 test files / 687 tests |
 | `npm run build` | Passed |
+| `npm run validate:examples` | Passed — 5 example manifest files |
+| `node scripts/check-docs-drift.mjs` | Passed — 52 files / 459 relative links |
 | `npm audit --audit-level=high` | 0 vulnerabilities |
-| Linux CI | Passed on `9e9686a` |
-| Windows CI | Passed on `9e9686a` |
-| Quickstart E2E | Passed on `9e9686a` |
-| Open pull requests | 0 |
-| License | Pending — no `LICENSE` file; Apache-2.0 selected in Phase 3 |
+| Linux CI | Passed on `e5ce91d` |
+| Windows CI | Passed on `e5ce91d` |
+| Quickstart E2E (CI) | Passed on `e5ce91d` |
+| CodeQL | Passed on `e5ce91d` |
+| Open pull requests | 2 automated Dependabot PRs (`#154`, `#155`); 0 pending Phase 1–7 PRs |
+| License | Apache-2.0 (`LICENSE` + `package.json`, merged via PR `#69`) |
 
 ## Phase ledger
 
@@ -30,10 +33,10 @@ committed code alone.
 | 2 | Execution engine | Complete | — | Execution engine, evidence store, checkpoint handling, reset recovery, and canonical `reseed apply` merged before phase tracking. Verified at `9e9686a` by 23 test files / 425 tests, build, Linux and Windows CI, and Quickstart E2E. |
 | 3 | Engineering hardening | Complete | [#63](https://github.com/reseed-labs/reseed/issues/63) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-3-audit](audits/phase-3-audit.md)). Merged 2026-12-12 via PRs #65, #67, #69–#75, #77, #79, #81, #83–#85, #87, #89; integrated `main` verified after merges (39 test files / 561 tests). |
 | 4 | Manifest schema and validation | Complete | [#90](https://github.com/reseed-labs/reseed/issues/90) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-4-audit](audits/phase-4-audit.md)), under the documented Phase 3-gate exception in #90. Merged 2026-12-12 via PRs #91, #92, #94, #96, #98, #100, #102. |
-| 5 | Contributor and CI experience | In progress — implementation complete, merges pending | [#103](https://github.com/reseed-labs/reseed/issues/103) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-5-audit](audits/phase-5-audit.md)). P5-00–P5-08 implemented; #105/#106/#107 merged, #109/#111/#113/#115/#117/#119 open awaiting maintainer merge. Per the update policy below, Phase 5 is not marked Complete until its implementation has merged. |
-| 6 | Account data management | In progress — implementation complete, merges pending | [#122](https://github.com/reseed-labs/reseed/issues/122) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-6-audit](audits/phase-6-audit.md)), under the documented Phase 5-gate exception in #122. P6-01–P6-07 implemented as stacked, CI-green PRs awaiting maintainer merge; per the update policy below, Phase 6 is not marked Complete until its implementation has merged. |
-| 7 | Claimable balance management | In progress — implementation complete, merges pending | [#139](https://github.com/reseed-labs/reseed/issues/139) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-7-audit](audits/phase-7-audit.md)), under the documented Phase 6-gate exception in #139. P7-01–P7-07 implemented as stacked, CI-green PRs awaiting maintainer merge; per the update policy below, Phase 7 is not marked Complete until its implementation has merged. |
-| 8 | Signer and threshold convergence | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
+| 5 | Contributor and CI experience | Complete | [#103](https://github.com/reseed-labs/reseed/issues/103) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-5-audit](audits/phase-5-audit.md)). Merged 2026-12-12 via PRs #105–#107, #109, #111, #113, #115, #117, #119, #121. Deferred non-critical follow-ups remain documented in §5 (`validate:examples` CI composition decision). |
+| 6 | Account data management | Complete | [#122](https://github.com/reseed-labs/reseed/issues/122) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-6-audit](audits/phase-6-audit.md)), under the documented Phase 5-gate exception in #122. Merged 2026-12-12 via PRs #124, #126, #128, #130, #132, #134, #136, #138 (`ADR-0008` `dataEntries[]` end-to-end). |
+| 7 | Claimable balance management | Complete | [#139](https://github.com/reseed-labs/reseed/issues/139) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-7-audit](audits/phase-7-audit.md)), under the documented Phase 6-gate exception in #139. Merged 2026-12-12 via PRs #141, #143, #145, #147, #149, #151, #153 (`ADR-0009` `claimableBalances[]` / `claimableClaims[]` end-to-end). |
+| 8 | Signer and threshold convergence | Planned — Next | — | Requires ADR-0010 and scoped PRs before implementation (`Phases 1–7` merged on `main@e5ce91d`). |
 | 9 | Classic operation coverage | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
 | 10 | Manifest profiles and environments | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
 | 11 | Advanced planning and preview | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
