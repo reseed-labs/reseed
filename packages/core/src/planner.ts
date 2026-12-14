@@ -647,8 +647,13 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
   // whose declared resulting signer set cannot reach a declared threshold
   // category needed downstream would strand those steps. The guard is
   // provable-only: it fires only when masterWeight and the relevant
-  // threshold category are both declared, using an upper bound on reachable
-  // weight (desired master + every declared positive ed25519 weight).
+  // threshold category are both declared, using an upper bound on protocol
+  // reachable weight (desired master + every declared positive signer
+  // weight, all signer types — matching the reconciler's protocol tier).
+  // Targets reachable only via non-ed25519 signers are protocol-valid; the
+  // Reseed-signable limitation is surfaced at reconciliation
+  // (NON_ED25519_AUTHORIZATION_REQUIRED) and enforced fail-closed by the
+  // sequential authorization simulation in the execution layer.
   const firstAccountAlias = canonical.accounts[0]?.alias;
   const downstreamSources = new Map<string, Set<"low" | "medium">>();
   const noteDownstreamSource = (alias: string | undefined, category: "low" | "medium") => {
@@ -699,10 +704,7 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
     }
     let reachableUpperBound = thresholds.masterWeight;
     for (const signer of account.options?.signers ?? []) {
-      if (
-        signer.weight > 0 &&
-        (signer.type === "account" || signer.type === "ed25519PublicKey")
-      ) {
+      if (signer.weight > 0) {
         reachableUpperBound += signer.weight;
       }
     }
@@ -711,7 +713,7 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
         createPlanDiagnostic(
           "PLAN_INVALID_INPUT",
           `accounts[${String(account.index)}].options.thresholds`,
-          `SIGNER_LOCKOUT_RISK: account "${account.alias}" downstream operations require weight ${String(required)} but the declared resulting signer set reaches at most ${String(reachableUpperBound)} (master ${String(thresholds.masterWeight)} + declared ed25519 signers); applying these options would strand downstream steps.`,
+          `SIGNER_LOCKOUT_RISK: account "${account.alias}" downstream operations require weight ${String(required)} but the declared resulting signer set reaches at most ${String(reachableUpperBound)} (master ${String(thresholds.masterWeight)} + declared signers of all types); applying these options would strand downstream steps.`,
         ),
       );
     }

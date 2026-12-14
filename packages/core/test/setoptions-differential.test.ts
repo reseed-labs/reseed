@@ -23,6 +23,8 @@ const PK_OTHER = pk("other");
 // Known StrKey vector for sha256Hash("aa...a") (see reconciler.test.ts).
 const SHA256_STRKEY = "XCVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKV6IF";
 
+type Obj = Record<string, unknown>;
+
 const ADDRESSES = new Map<string, string>([
   ["admin", PK_ADMIN],
   ["holder", PK_HOLDER],
@@ -245,6 +247,96 @@ describe("planner downstream lockout guard (ADR-0010 D4.2)", () => {
       }),
     );
     expect(result.ok).toBe(true);
+  });
+
+  // Protocol reachability counts every signer type (PR #159 two-tier model):
+  // maxed-out master (0) + a weight-5 non-ed25519 signer reaches medium 5,
+  // so the planner guard must stay silent; PR4's simulation fails closed at
+  // execution time for the Reseed-signable shortfall instead.
+  const protocolReachableCases: readonly { readonly label: string; readonly signer: Obj }[] = [
+    { label: "sha256Hash", signer: { type: "sha256Hash", hashHex: "a".repeat(64), weight: 5 } },
+    { label: "preAuthTx", signer: { type: "preAuthTx", hashHex: "b".repeat(64), weight: 5 } },
+    {
+      label: "signedPayload",
+      signer: {
+        type: "signedPayload",
+        payloadStrKey:
+          "PDCXGR75VMRZBKBQ44J6W7KWYTQ2OD2JHH2QZ3OACCYXUJFCFL7PIAAAAACWQZLMNRXQAAAA2D3Q",
+        weight: 5,
+      },
+    },
+  ];
+  for (const { label, signer } of protocolReachableCases) {
+    it(`does not fire when a ${label} signer alone reaches the downstream threshold`, () => {
+      const result = planOrError(
+        guardManifest({
+          accounts: [
+            {
+              alias: "admin",
+              source: "external",
+              publicKey: PK_ADMIN,
+              options: {
+                thresholds: { masterWeight: 0, medium: 5 },
+                signers: [signer],
+              },
+            },
+            { alias: "holder", source: "external", publicKey: PK_HOLDER },
+          ],
+          trustlines: [{ account: "admin", asset: "usdc" }],
+        }),
+      );
+      expect(result.ok).toBe(true);
+    });
+  }
+
+  it("does not fire for mixed ed25519 + hash protocol reachability", () => {
+    const result = planOrError(
+      guardManifest({
+        accounts: [
+          {
+            alias: "admin",
+            source: "external",
+            publicKey: PK_ADMIN,
+            options: {
+              thresholds: { masterWeight: 0, medium: 5 },
+              signers: [
+                { type: "account", alias: "holder", weight: 2 },
+                { type: "sha256Hash", hashHex: "a".repeat(64), weight: 3 },
+              ],
+            },
+          },
+          { alias: "holder", source: "external", publicKey: PK_HOLDER },
+        ],
+        trustlines: [{ account: "admin", asset: "usdc" }],
+      }),
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it("still fires when even all signer types cannot reach the downstream threshold", () => {
+    const result = planOrError(
+      guardManifest({
+        accounts: [
+          {
+            alias: "admin",
+            source: "external",
+            publicKey: PK_ADMIN,
+            options: {
+              thresholds: { masterWeight: 0, medium: 5 },
+              signers: [{ type: "sha256Hash", hashHex: "a".repeat(64), weight: 2 }],
+            },
+          },
+          { alias: "holder", source: "external", publicKey: PK_HOLDER },
+        ],
+        trustlines: [{ account: "admin", asset: "usdc" }],
+      }),
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(
+        result.diagnostics.some((d) => d.message.includes("SIGNER_LOCKOUT_RISK")),
+      ).toBe(true);
+    }
   });
 
   it("does not fire when masterWeight is not declared", () => {
