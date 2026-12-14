@@ -50,7 +50,9 @@ describe("validate:examples automation", () => {
     expect(run.stdout).toContain("examples/manifests/invalid-network.json");
     expect(run.stdout).toContain("examples/manifests/invalid-account-reference.json");
     expect(run.stdout).toContain("examples/recipes/asset-and-sac.manifest.json");
-  });
+    // Spawns the built CLI over every example; Windows CI exceeded the
+    // default 5s test timeout at ~5.02s (observed in PR #163 CI).
+  }, 30_000);
 
   it("fails with build instructions when the built CLI is missing", async () => {
     const emptyRoot = await mkdtemp(join(tmpdir(), "reseed-validate-examples-"));

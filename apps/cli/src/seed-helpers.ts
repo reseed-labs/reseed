@@ -361,6 +361,19 @@ export async function buildPendingUnsignedTransactions(
               )
             : null;
         if (observedEntry === null || observedEntry.accountId !== accountId) {
+          // Account not on ledger yet (pending precursor): defer like the
+          // builder SourceAccountNotFound path below instead of failing.
+          if (hasPendingPrecursorAccount(step.accountAlias)) {
+            results.push({
+              stepId: step.id,
+              path: step.path,
+              actionKind: "update",
+              status: "deferred",
+              reason: `Deferred until precursor account "${step.accountAlias}" is created/funded on ledger.`,
+              transactions: [],
+            });
+            continue;
+          }
           results.push({
             stepId: step.id,
             path: step.path,

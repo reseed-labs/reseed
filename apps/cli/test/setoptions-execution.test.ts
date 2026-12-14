@@ -576,4 +576,102 @@ describe("dry-run SetOptions convergence preview (ADR-0010 D5)", () => {
     expect(preview?.transactions[0]?.signed).toBe(false);
     expect(preview?.transactions[0]?.submitted).toBe(false);
   });
+
+  it("defers the preview when the account is not on ledger yet (pending precursor)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "reseed-setoptions-dryrun-deferred-"));
+    tempDirs.push(dir);
+    const manifestPath = join(dir, "options-manifest.json");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "testnet",
+        seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+        accounts: [
+          {
+            alias: "admin",
+            source: "derived",
+            funding: { method: "friendbot" },
+            options: { homeDomain: "new.example" },
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const sendSpy = vi.fn(() => Promise.reject(new Error("must not submit")));
+    const fakeRpc: CliRpcClient = {
+      config: { name: "testnet", rpcUrl: "https://soroban-testnet.stellar.org" },
+      getNetwork: () =>
+        Promise.resolve({
+          network: "testnet" as const,
+          passphrase: getExpectedPassphrase("testnet"),
+          protocolVersion: "23",
+        }),
+      getHealth: () =>
+        Promise.resolve({
+          status: "healthy",
+          latestLedger: 1200,
+          oldestLedger: 100,
+          ledgerRetentionWindow: 120960,
+        }),
+      getLatestLedger: () =>
+        Promise.resolve({
+          id: "ledger-1200",
+          sequence: 1200,
+          protocolVersion: "23",
+          closeTime: "1700001000",
+        }),
+      // Account does not exist on ledger yet.
+      getAccountEntry: () => Promise.resolve(null),
+      getTrustlineEntry: () => Promise.resolve(null),
+      getContractDataEntry: () => Promise.resolve(null),
+      getAccountSummary: (accountId: string) =>
+        Promise.resolve({
+          accountId,
+          sequence: "100",
+          balanceStroops: "100000000",
+          numSubEntries: 0,
+        }),
+      sendSignedTransaction: sendSpy,
+      getTransactionStatus: (txHash) =>
+        Promise.resolve({
+          outcome: "success" as const,
+          ambiguous: false,
+          network: "testnet" as const,
+          txHash,
+          getStatus: "SUCCESS" as const,
+          resultCode: "txSuccess",
+          ledger: 1200,
+          diagnostic: "",
+        }),
+    };
+
+    const stdoutLines: string[] = [];
+    const exit = await runCli(
+      [
+        "apply",
+        manifestPath,
+        "--dry-run",
+        "--rpc-url",
+        "https://soroban-testnet.stellar.org",
+        "--json",
+      ],
+      { stdout: (line) => stdoutLines.push(line), stderr: () => undefined },
+      {
+        env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
+        createRpcClient: () => fakeRpc,
+      },
+    );
+
+    expect(exit).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(sendSpy).not.toHaveBeenCalled();
+    const payload = JSON.parse(stdoutLines.join("\n")) as {
+      unsignedTransactions?: { stepId: string; status: string }[];
+    };
+    const preview = payload.unsignedTransactions?.find(
+      (entry) => entry.stepId === "account-options:admin",
+    );
+    expect(preview?.status).toBe("deferred");
+  });
 });
