@@ -379,6 +379,126 @@ describe("multi-op SetOptions adapter preparation (ADR-0010 D5)", () => {
     vi.useRealTimers();
     expect(prepared.txHash).toBe(signed.txHash);
   });
+
+  it("authorizes signer removal with the pre-removal weight and no surplus signatures", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-12T15:00:00.000Z"));
+    // Holder (derived, weight 5) is removed via weight: 0 while high drops
+    // 5 -> 1. The thresholds op needs the full pre-removal weight (5) to
+    // authorize; the removal op then needs only the lowered threshold (1).
+    // Selection must include master + holder — and NOT the unrelated derived
+    // "extra" account — proven by exact signed-XDR equality at submit.
+    const manifest = {
+      version: 1,
+      network: "testnet",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [
+        {
+          alias: "admin",
+          source: "derived",
+          options: {
+            thresholds: { high: 1 },
+            signers: [{ type: "account", alias: "holder", weight: 0 }],
+          },
+        },
+        { alias: "holder", source: "derived" },
+        { alias: "extra", source: "derived" },
+        { alias: "outsider", source: "external", publicKey: PK_OTHER },
+      ],
+    };
+    const plan = validateAndBuildExecutionPlan(manifest);
+    const step = plan.steps.find((candidate) => candidate.kind === "accountOptions");
+    expect(step).toBeDefined();
+    const entry = observedEntry({
+      thresholds: { masterWeight: 1, low: 0, medium: 0, high: 5 },
+      signers: [{ type: "ed25519", key: PK_HOLDER, weight: 5 }],
+    });
+    const report = await reconcileExecutionPlan(plan, makeCoreReader(entry), {
+      rootSeed: TEST_ONLY_ROOT_SEED,
+    });
+    const reconciled = report.steps.find((s) => s.step.id === "account-options:admin");
+    expect(reconciled?.status).toBe("drifted");
+    expect(reconciled?.action.kind).toBe("update");
+
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpc(entry);
+    const adapter = createExecutorTransactionPortAdapter({
+      network: "testnet",
+      plan,
+      reconciledSteps: [reconciled as NonNullable<typeof reconciled>],
+      addresses: new Map([
+        ["admin", PK_ADMIN],
+        ["holder", PK_HOLDER],
+        ["extra", pk("extra")],
+      ]),
+      sourceAccountSequences: new Map([[PK_ADMIN, "100"]]),
+      rootSeed: TEST_ONLY_ROOT_SEED,
+      evidenceStore: memory.store,
+      rpcClient: fake.client,
+      now: () => "2026-12-12T00:00:00.000Z",
+    });
+    const prepared = await adapter.prepare({
+      step: step as NonNullable<typeof step>,
+      allowPayments: false,
+    });
+    expect(prepared.operationTypes).toEqual(["setOptions", "setOptions"]);
+
+    const built = await buildClassicOperationsTransaction({
+      network: "testnet",
+      sourceAccount: { kind: "snapshot", accountId: PK_ADMIN, sequence: "100" },
+      operations: [
+        { kind: "setOptions", highThreshold: 1 },
+        {
+          kind: "setOptions",
+          signer: { type: "ed25519PublicKey", publicKey: PK_HOLDER, weight: 0 },
+        },
+      ],
+    });
+    const minimalSigned = signTransactionInMemory({
+      network: "testnet",
+      transactionXdr: built.transactionXdr,
+      signers: [
+        { kind: "derived", alias: "admin", rootSeed: TEST_ONLY_ROOT_SEED },
+        { kind: "derived", alias: "holder", rootSeed: TEST_ONLY_ROOT_SEED },
+      ],
+    });
+    const surplusSigned = signTransactionInMemory({
+      network: "testnet",
+      transactionXdr: built.transactionXdr,
+      signers: [
+        { kind: "derived", alias: "admin", rootSeed: TEST_ONLY_ROOT_SEED },
+        { kind: "derived", alias: "holder", rootSeed: TEST_ONLY_ROOT_SEED },
+        { kind: "derived", alias: "extra", rootSeed: TEST_ONLY_ROOT_SEED },
+      ],
+    });
+    vi.useRealTimers();
+    expect(prepared.txHash).toBe(minimalSigned.txHash);
+
+    fake.sendSignedTransaction.mockResolvedValue({
+      outcome: "pending",
+      ambiguous: true,
+      resubmissionProhibited: true,
+      network: "testnet",
+      txHash: prepared.txHash,
+      sourceAccount: prepared.sourceAccount,
+      transactionSequence: prepared.transactionSequence,
+      operationCount: 2,
+      sendAttempts: 1,
+      pollAttempts: 0,
+      sendStatus: "PENDING",
+      diagnostic: "",
+    });
+    await adapter.submit({ prepared, allowPayments: false });
+    const submittedXdr = fake.sendSignedTransaction.mock.calls[0]?.[0]
+      ?.signedTransactionXdr as string;
+    // Exact signer set: master + pre-removal holder weight, nothing surplus.
+    expect(submittedXdr).toBe(minimalSigned.transactionXdr);
+    expect(submittedXdr).not.toBe(surplusSigned.transactionXdr);
+    expect(memory.getHistory().attempts[0]?.operationTypes).toEqual([
+      "setOptions",
+      "setOptions",
+    ]);
+  });
 });
 
 describe("sequential ledger authorization simulation (ADR-0010 D5)", () => {
