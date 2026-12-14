@@ -100,7 +100,9 @@ export {
   type ResetReasonCode,
 } from "./reset-detector.js";
 export {
+  computeDifferentialSetOptionsOperations,
   reconcileExecutionPlan,
+  type DifferentialSetOptionsOperation,
   type LedgerClaimableBalanceObservation,
   type LedgerDataEntryObservation,
   type LedgerStateReader,
