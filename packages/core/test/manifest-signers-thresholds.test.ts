@@ -302,3 +302,99 @@ describe("lockout and signer-count guards (ADR-0010 D4)", () => {
     ).toBe(false);
   });
 });
+
+describe("non-ed25519 signer reachability (protocol semantics, ADR-0010 D4 review)", () => {
+  // Official semantics: every signer type contributes its weight when its
+  // authorization is present (ed25519 signature, preAuthTx transaction-hash
+  // signature, hashX preimage, signedPayload approval). Reseed in-process
+  // signing can only produce ed25519 signatures, so targets reachable only
+  // via non-ed25519 signers are protocol-valid but not Reseed-executable:
+  // info diagnostic, no lockout error. Targets unreachable even counting
+  // every signer type remain fail-closed lockout errors.
+  const SIGNED_PAYLOAD =
+    "PDCXGR75VMRZBKBQ44J6W7KWYTQ2OD2JHH2QZ3OACCYXUJFCFL7PIAAAAACWQZLMNRXQAAAA2D3Q";
+
+  const cases: readonly { readonly label: string; readonly signer: Obj }[] = [
+    { label: "sha256Hash", signer: { type: "sha256Hash", hashHex: "a".repeat(64), weight: 5 } },
+    { label: "preAuthTx", signer: { type: "preAuthTx", hashHex: "b".repeat(64), weight: 5 } },
+    { label: "signedPayload", signer: { type: "signedPayload", payloadStrKey: SIGNED_PAYLOAD, weight: 5 } },
+  ];
+
+  for (const { label, signer } of cases) {
+    it(`treats a ${label}-only reachable target as protocol-valid with an info diagnostic`, async () => {
+      const { report, step } = await reconcileAdminOptions(
+        optionsManifest({
+          thresholds: { masterWeight: 0, high: 5 },
+          signers: [signer],
+        }),
+        accountEntry(),
+      );
+      expect(step.status).toBe("drifted");
+      expect(step.action.kind).toBe("update");
+      expect(
+        report.diagnostics.some((d) => d.code === "SIGNER_LOCKOUT_RISK"),
+      ).toBe(false);
+      const diagnostic = report.diagnostics.find(
+        (d) => d.code === "NON_ED25519_AUTHORIZATION_REQUIRED",
+      );
+      expect(diagnostic?.severity).toBe("info");
+      expect(diagnostic?.message).toContain("non-ed25519");
+    });
+  }
+
+  it("treats mixed ed25519 + hash reachability as protocol-valid with the info diagnostic", async () => {
+    const { report, step } = await reconcileAdminOptions(
+      optionsManifest({
+        thresholds: { masterWeight: 0, high: 5 },
+        signers: [
+          { type: "account", alias: "holder", weight: 2 },
+          { type: "sha256Hash", hashHex: "a".repeat(64), weight: 3 },
+        ],
+      }),
+      accountEntry(),
+    );
+    expect(step.status).toBe("drifted");
+    expect(step.action.kind).toBe("update");
+    expect(
+      report.diagnostics.some((d) => d.code === "SIGNER_LOCKOUT_RISK"),
+    ).toBe(false);
+    expect(
+      report.diagnostics.some((d) => d.code === "NON_ED25519_AUTHORIZATION_REQUIRED"),
+    ).toBe(true);
+  });
+
+  it("still fails closed when even all signer types cannot reach the threshold", async () => {
+    const { report, step } = await reconcileAdminOptions(
+      optionsManifest({
+        thresholds: { masterWeight: 0, high: 5 },
+        signers: [{ type: "sha256Hash", hashHex: "a".repeat(64), weight: 2 }],
+      }),
+      accountEntry(),
+    );
+    expect(step.status).toBe("drifted");
+    expect(step.action.kind).toBe("none");
+    expect(
+      report.diagnostics.some((d) => d.code === "SIGNER_LOCKOUT_RISK"),
+    ).toBe(true);
+    expect(
+      report.diagnostics.some((d) => d.code === "NON_ED25519_AUTHORIZATION_REQUIRED"),
+    ).toBe(false);
+  });
+
+  it("emits no non-ed25519 diagnostic when ed25519 weight alone reaches the target", async () => {
+    const { report, step } = await reconcileAdminOptions(
+      optionsManifest({
+        thresholds: { masterWeight: 0, high: 2 },
+        signers: [{ type: "account", alias: "holder", weight: 2 }],
+      }),
+      accountEntry(),
+    );
+    expect(step.action.kind).toBe("update");
+    expect(
+      report.diagnostics.some((d) => d.code === "NON_ED25519_AUTHORIZATION_REQUIRED"),
+    ).toBe(false);
+    expect(
+      report.diagnostics.some((d) => d.code === "SIGNER_LOCKOUT_RISK"),
+    ).toBe(false);
+  });
+});

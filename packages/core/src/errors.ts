@@ -160,7 +160,8 @@ export type ReconcilerDiagnosticCode =
   | "PAYMENT_UNVERIFIABLE"
   | "SAC_TARGET_MISMATCH"
   | "UNLISTED_SIGNER_PRESENT"
-  | "SIGNER_LOCKOUT_RISK";
+  | "SIGNER_LOCKOUT_RISK"
+  | "NON_ED25519_AUTHORIZATION_REQUIRED";
 
 export interface ReconciliationDiagnostic {
   readonly severity: ReconcilerDiagnosticSeverity;

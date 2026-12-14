@@ -293,6 +293,7 @@ function compareAccountOptions(
   readonly unknownSignerAlias: string | undefined;
   readonly unlistedSignerCount: number;
   readonly lockoutReason: string | undefined;
+  readonly nonEd25519AuthorizationRequired: boolean;
 } {
   const drifts: string[] = [];
   const unobservable: string[] = [];
@@ -424,12 +425,25 @@ function compareAccountOptions(
   // Threshold satisfiability + protocol signer cap (ADR-0010 D4.1). Skipped
   // when a declared account signer cannot be resolved, because the
   // resulting set is then unknowable (the step already reconciles unknown).
+  //
+  // Two reachability tiers, per Stellar authorization semantics
+  // (https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-multisig):
+  // every signer type (ed25519, preAuthTx, hashX, signedPayload) contributes
+  // its weight when its signature/preimage/payload authorization is present,
+  // so protocol reachability counts all resulting signer weights. Reseed's
+  // in-process signing can only produce ed25519 signatures, so ed25519-only
+  // reachability is reported separately: a target reachable only via
+  // non-ed25519 signers is protocol-valid (e.g. pre-authorized escrow) but
+  // cannot be authorized by Reseed execution alone.
   let lockoutReason: string | undefined;
+  let nonEd25519AuthorizationRequired = false;
   if (unknownSignerAlias === undefined) {
     const resultingMasterWeight =
       options.thresholds?.masterWeight ?? entry.thresholds.masterWeight;
     let reachableEd25519Weight = resultingMasterWeight;
+    let reachableProtocolWeight = resultingMasterWeight;
     for (const [identityKey, weight] of resultingSigners) {
+      reachableProtocolWeight += weight;
       if (identityKey.startsWith("ed25519:")) {
         reachableEd25519Weight += weight;
       }
@@ -441,12 +455,21 @@ function compareAccountOptions(
     );
     if (resultingSigners.size > MAX_ACTIVE_SIGNERS) {
       lockoutReason = `Resulting active signer count ${String(resultingSigners.size)} exceeds the Stellar protocol maximum of ${String(MAX_ACTIVE_SIGNERS)}; applying these options would lock the account.`;
+    } else if (requiredThreshold > reachableProtocolWeight) {
+      lockoutReason = `Desired thresholds require weight ${String(requiredThreshold)} but the resulting signer set reaches only ${String(reachableProtocolWeight)} (master ${String(resultingMasterWeight)} + all signers); applying these options would lock the account.`;
     } else if (requiredThreshold > reachableEd25519Weight) {
-      lockoutReason = `Desired thresholds require weight ${String(requiredThreshold)} but the resulting signer set reaches only ${String(reachableEd25519Weight)} (master ${String(resultingMasterWeight)} + ed25519 signers); applying these options would lock the account.`;
+      nonEd25519AuthorizationRequired = true;
     }
   }
 
-  return { drifts, unobservable, unknownSignerAlias, unlistedSignerCount, lockoutReason };
+  return {
+    drifts,
+    unobservable,
+    unknownSignerAlias,
+    unlistedSignerCount,
+    lockoutReason,
+    nonEd25519AuthorizationRequired,
+  };
 }
 
 function stepAction(
@@ -972,6 +995,17 @@ export async function reconcileExecutionPlan(
                   step.id,
                   `${step.path}.signers`,
                   `Account "${step.accountAlias}" has ${String(cmp.unlistedSignerCount)} unlisted signer(s) on ledger not declared in the manifest; they are preserved (additive policy).`,
+                ),
+              );
+            }
+            if (cmp.nonEd25519AuthorizationRequired) {
+              diagnostics.push(
+                createReconciliationDiagnostic(
+                  "info",
+                  "NON_ED25519_AUTHORIZATION_REQUIRED",
+                  step.id,
+                  step.path,
+                  `Account "${step.accountAlias}" thresholds are reachable only with non-ed25519 signer authorization (preAuthTx/hashX/signedPayload); Reseed execution cannot produce those signatures in-process.`,
                 ),
               );
             }
