@@ -263,6 +263,122 @@ describe("multi-op SetOptions adapter preparation (ADR-0010 D5)", () => {
       adapter.prepare({ step: step as NonNullable<typeof step>, allowPayments: false }),
     ).rejects.toThrow(/Insufficient derived signer weight/);
   });
+
+  it("authorizes via an existing derived signer the desired options do not redeclare", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-12T15:00:00.000Z"));
+    // Master weight 0, medium/high 5, and holder (derived) already on-ledger
+    // with weight 5. Desired options only change homeDomain and do NOT
+    // redeclare the holder signer — it must still be an eligible candidate.
+    const manifest = derivedManifest({ homeDomain: "new.example" });
+    const plan = validateAndBuildExecutionPlan(manifest);
+    const step = plan.steps.find((candidate) => candidate.kind === "accountOptions");
+    expect(step).toBeDefined();
+    const entry = observedEntry({
+      thresholds: { masterWeight: 0, low: 0, medium: 5, high: 5 },
+      signers: [{ type: "ed25519", key: PK_HOLDER, weight: 5 }],
+    });
+    const report = await reconcileExecutionPlan(plan, makeCoreReader(entry), {
+      rootSeed: TEST_ONLY_ROOT_SEED,
+    });
+    const reconciled = report.steps.find((s) => s.step.id === "account-options:admin");
+    expect(reconciled?.status).toBe("drifted");
+
+    const adapter = createExecutorTransactionPortAdapter({
+      network: "testnet",
+      plan,
+      reconciledSteps: [reconciled as NonNullable<typeof reconciled>],
+      addresses: new Map([
+        ["admin", PK_ADMIN],
+        ["holder", PK_HOLDER],
+      ]),
+      sourceAccountSequences: new Map([[PK_ADMIN, "100"]]),
+      rootSeed: TEST_ONLY_ROOT_SEED,
+      rpcClient: makeFakeRpc(entry).client,
+    });
+    const prepared = await adapter.prepare({
+      step: step as NonNullable<typeof step>,
+      allowPayments: false,
+    });
+    expect(prepared.operationTypes).toEqual(["setOptions"]);
+
+    const built = await buildClassicOperationsTransaction({
+      network: "testnet",
+      sourceAccount: { kind: "snapshot", accountId: PK_ADMIN, sequence: "100" },
+      operations: [{ kind: "setOptions", homeDomain: "new.example" }],
+    });
+    const signed = signTransactionInMemory({
+      network: "testnet",
+      transactionXdr: built.transactionXdr,
+      signers: [{ kind: "derived", alias: "holder", rootSeed: TEST_ONLY_ROOT_SEED }],
+    });
+    vi.useRealTimers();
+    // Signed by the existing holder signer alone (master weight is 0).
+    expect(prepared.txHash).toBe(signed.txHash);
+  });
+
+  it("handles existing-signer weight reduction and removal in sequence", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-12T15:00:00.000Z"));
+    const manifest = derivedManifest({
+      thresholds: { high: 3 },
+      signers: [{ type: "account", alias: "holder", weight: 3 }],
+    });
+    const plan = validateAndBuildExecutionPlan(manifest);
+    const step = plan.steps.find((candidate) => candidate.kind === "accountOptions");
+    expect(step).toBeDefined();
+    const entry = observedEntry({
+      thresholds: { masterWeight: 1, low: 0, medium: 0, high: 5 },
+      signers: [{ type: "ed25519", key: PK_HOLDER, weight: 5 }],
+    });
+    const report = await reconcileExecutionPlan(plan, makeCoreReader(entry), {
+      rootSeed: TEST_ONLY_ROOT_SEED,
+    });
+    const reconciled = report.steps.find((s) => s.step.id === "account-options:admin");
+    expect(reconciled?.status).toBe("drifted");
+    expect(reconciled?.action.kind).toBe("update");
+
+    const adapter = createExecutorTransactionPortAdapter({
+      network: "testnet",
+      plan,
+      reconciledSteps: [reconciled as NonNullable<typeof reconciled>],
+      addresses: new Map([
+        ["admin", PK_ADMIN],
+        ["holder", PK_HOLDER],
+      ]),
+      sourceAccountSequences: new Map([[PK_ADMIN, "100"]]),
+      rootSeed: TEST_ONLY_ROOT_SEED,
+      rpcClient: makeFakeRpc(entry).client,
+    });
+    const prepared = await adapter.prepare({
+      step: step as NonNullable<typeof step>,
+      allowPayments: false,
+    });
+    // Stage-3 threshold op, then holder weight reduction 5 -> 3.
+    expect(prepared.operationTypes).toEqual(["setOptions", "setOptions"]);
+
+    const built = await buildClassicOperationsTransaction({
+      network: "testnet",
+      sourceAccount: { kind: "snapshot", accountId: PK_ADMIN, sequence: "100" },
+      operations: [
+        { kind: "setOptions", highThreshold: 3 },
+        {
+          kind: "setOptions",
+          signer: { type: "ed25519PublicKey", publicKey: PK_HOLDER, weight: 3 },
+        },
+      ],
+    });
+    const signed = signTransactionInMemory({
+      network: "testnet",
+      transactionXdr: built.transactionXdr,
+      signers: [
+        { kind: "derived", alias: "admin", rootSeed: TEST_ONLY_ROOT_SEED },
+        { kind: "derived", alias: "holder", rootSeed: TEST_ONLY_ROOT_SEED },
+      ],
+    });
+    vi.useRealTimers();
+    expect(prepared.txHash).toBe(signed.txHash);
+  });
 });
 
 describe("sequential ledger authorization simulation (ADR-0010 D5)", () => {

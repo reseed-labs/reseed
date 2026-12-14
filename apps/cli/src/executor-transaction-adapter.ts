@@ -433,7 +433,6 @@ function selectConvergenceSigners(
   accountId: string,
   observed: DecodedAccountEntry,
   differential: readonly DifferentialSetOptionsOperation[],
-  optionsSigners: readonly { readonly type: string; readonly weight: number }[],
 ): string[] {
   const derivedByAlias = new Map<string, string>();
   for (const account of deps.plan.manifest.accounts) {
@@ -445,26 +444,24 @@ function selectConvergenceSigners(
     }
   }
   const derivedKeys = new Set(derivedByAlias.values());
+  // Deterministic candidate order (ADR-0010 D5 review fix): derived master
+  // first, then every derived manifest account in declaration order. This
+  // covers both signers the differential is about to add/update AND existing
+  // observed ed25519 signers belonging to derived accounts that the desired
+  // options do not redeclare — they remain eligible to authorize. Zero
+  // simulated-weight candidates are skipped at selection time below, so
+  // including the full derived universe cannot add surplus signatures.
   const candidates: string[] = [];
-  const pushCandidate = (key: string | undefined) => {
+  if (derivedKeys.has(accountId)) {
+    candidates.push(accountId);
+  }
+  for (const account of deps.plan.manifest.accounts) {
+    if (account.source !== "derived") {
+      continue;
+    }
+    const key = derivedByAlias.get(account.alias);
     if (key !== undefined && !candidates.includes(key)) {
       candidates.push(key);
-    }
-  };
-  if (derivedKeys.has(accountId)) {
-    pushCandidate(accountId);
-  }
-  for (const signer of optionsSigners) {
-    if (signer.type === "account") {
-      const alias = (signer as { readonly alias?: string }).alias;
-      if (alias !== undefined && derivedByAlias.has(alias)) {
-        pushCandidate(derivedByAlias.get(alias));
-      }
-    } else if (signer.type === "ed25519PublicKey") {
-      const key = (signer as { readonly publicKey?: string }).publicKey;
-      if (key !== undefined && derivedKeys.has(key)) {
-        pushCandidate(key);
-      }
     }
   }
 
@@ -486,7 +483,11 @@ function selectConvergenceSigners(
     selected.reduce((total, key) => total + weightOf(key), 0);
   const ensureWeight = (required: number) => {
     while (selectedWeight() <= 0 || selectedWeight() < required) {
-      const next = candidates.find((candidate) => !selected.includes(candidate));
+      // Never select a signer whose current simulated weight is zero: it
+      // cannot contribute to this operation and would be a surplus signature.
+      const next = candidates.find(
+        (candidate) => !selected.includes(candidate) && weightOf(candidate) > 0,
+      );
       if (next === undefined) {
         adapterFail(
           "SIGNING_FAILED",
@@ -583,13 +584,7 @@ async function buildSetOptionsConvergence(
         ...(op.highThreshold !== undefined ? { highThreshold: op.highThreshold } : {}),
       },
     })),
-    signerPublicKeys: selectConvergenceSigners(
-      deps,
-      accountId,
-      entry,
-      differential,
-      options.signers ?? [],
-    ),
+    signerPublicKeys: selectConvergenceSigners(deps, accountId, entry, differential),
   };
 }
 
