@@ -24,6 +24,7 @@ import {
   type ReconciliationDiagnostic,
 } from "./errors.js";
 import type {
+  ManifestAccountFlagName,
   ManifestAccountOptions,
   ManifestClaimPredicate,
   ManifestSigner,
@@ -470,6 +471,157 @@ function compareAccountOptions(
     lockoutReason,
     nonEd25519AuthorizationRequired,
   };
+}
+
+/**
+ * One differential `setOptions` operation computed by
+ * {@link computeDifferentialSetOptionsOperations} (ADR-0010 D3). SDK-free
+ * DTO mirroring the stellar `BuildSetOptionsTxInput` fields; signer keys
+ * use the resolved spec form (ed25519 `G...`, hash/preAuthTx lowercase hex,
+ * signedPayload `P...`).
+ */
+export interface DifferentialSetOptionsOperation {
+  readonly signer?: {
+    readonly type: DecodedAccountEntry["signers"][number]["type"];
+    readonly key: string;
+    readonly weight: number;
+  };
+  readonly masterWeight?: number;
+  readonly lowThreshold?: number;
+  readonly medThreshold?: number;
+  readonly highThreshold?: number;
+  readonly setFlags?: readonly ManifestAccountFlagName[];
+  readonly clearFlags?: readonly ManifestAccountFlagName[];
+  readonly homeDomain?: string;
+  readonly inflationDest?: string;
+}
+
+/**
+ * Computes the minimal, lockout-safe differential `setOptions` operation
+ * sequence converging `observed` to `options` (ADR-0010 D3). Pure and
+ * deterministic; emits zero operations when already converged.
+ *
+ * Stage order is safety-critical (operations execute sequentially):
+ * 1. signer additions/increases (so new weight exists before thresholds rise),
+ * 2. one bundled medium-threshold op with only drifted flags/homeDomain/inflationDest,
+ * 3. threshold updates (incl. masterWeight increases), then signer reductions/deletions,
+ * 4. masterWeight decreases alone, last.
+ *
+ * Undeclared on-ledger signers are never touched (additive policy, D2).
+ * Declared account signers whose alias cannot be resolved to a public key
+ * are skipped; callers surface those steps as `unknown` separately.
+ */
+export function computeDifferentialSetOptionsOperations(
+  observed: DecodedAccountEntry,
+  options: ManifestAccountOptions,
+  accountAddressByAlias: ReadonlyMap<string, string>,
+): readonly DifferentialSetOptionsOperation[] {
+  const operations: DifferentialSetOptionsOperation[] = [];
+
+  const findObserved = (
+    resolved: { readonly type: DecodedAccountEntry["signers"][number]["type"]; readonly key: string },
+  ) =>
+    observed.signers.find((obs) => observedSignerMatches(obs, resolved.type, resolved.key));
+
+  // Stage 1 — signer additions/increases.
+  for (const signer of options.signers ?? []) {
+    if (signer.weight === 0) {
+      continue;
+    }
+    const resolved = resolveSignerSpec(signer, accountAddressByAlias);
+    if (resolved === undefined) {
+      continue;
+    }
+    const existing = findObserved(resolved);
+    if (existing === undefined || existing.weight < signer.weight) {
+      operations.push({
+        signer: { type: resolved.type, key: resolved.key, weight: signer.weight },
+      });
+    }
+  }
+
+  // Stage 2 — bundled drifted medium-threshold fields.
+  const setFlags = (options.setFlags ?? []).filter(
+    (flag) => (observed.flags & STELLAR_ACCOUNT_FLAGS[flag]) !== STELLAR_ACCOUNT_FLAGS[flag],
+  );
+  const clearFlags = (options.clearFlags ?? []).filter(
+    (flag) => (observed.flags & STELLAR_ACCOUNT_FLAGS[flag]) !== 0,
+  );
+  const inflationTarget =
+    options.inflationDest !== undefined
+      ? accountAddressByAlias.get(options.inflationDest)
+      : undefined;
+  const stage2: {
+    setFlags?: readonly ManifestAccountFlagName[];
+    clearFlags?: readonly ManifestAccountFlagName[];
+    homeDomain?: string;
+    inflationDest?: string;
+  } = {
+    ...(setFlags.length > 0 ? { setFlags } : {}),
+    ...(clearFlags.length > 0 ? { clearFlags } : {}),
+    ...(options.homeDomain !== undefined && observed.homeDomain !== options.homeDomain
+      ? { homeDomain: options.homeDomain }
+      : {}),
+    ...(inflationTarget !== undefined && observed.inflationDest !== inflationTarget
+      ? { inflationDest: inflationTarget }
+      : {}),
+  };
+  if (Object.keys(stage2).length > 0) {
+    operations.push(stage2);
+  }
+
+  // Stage 3a — threshold updates (masterWeight increases ride along here).
+  const thresholds = options.thresholds;
+  const stage3Thresholds: {
+    masterWeight?: number;
+    lowThreshold?: number;
+    medThreshold?: number;
+    highThreshold?: number;
+  } = {
+    ...(thresholds?.masterWeight !== undefined &&
+    thresholds.masterWeight > observed.thresholds.masterWeight
+      ? { masterWeight: thresholds.masterWeight }
+      : {}),
+    ...(thresholds?.low !== undefined && thresholds.low !== observed.thresholds.low
+      ? { lowThreshold: thresholds.low }
+      : {}),
+    ...(thresholds?.medium !== undefined && thresholds.medium !== observed.thresholds.medium
+      ? { medThreshold: thresholds.medium }
+      : {}),
+    ...(thresholds?.high !== undefined && thresholds.high !== observed.thresholds.high
+      ? { highThreshold: thresholds.high }
+      : {}),
+  };
+  if (Object.keys(stage3Thresholds).length > 0) {
+    operations.push(stage3Thresholds);
+  }
+
+  // Stage 3b — signer reductions and weight-0 deletions.
+  for (const signer of options.signers ?? []) {
+    const resolved = resolveSignerSpec(signer, accountAddressByAlias);
+    if (resolved === undefined) {
+      continue;
+    }
+    const existing = findObserved(resolved);
+    if (existing === undefined) {
+      continue;
+    }
+    if (signer.weight === 0 ? existing.weight > 0 : signer.weight < existing.weight) {
+      operations.push({
+        signer: { type: resolved.type, key: resolved.key, weight: signer.weight },
+      });
+    }
+  }
+
+  // Stage 4 — masterWeight decrease alone, last.
+  if (
+    thresholds?.masterWeight !== undefined &&
+    thresholds.masterWeight < observed.thresholds.masterWeight
+  ) {
+    operations.push({ masterWeight: thresholds.masterWeight });
+  }
+
+  return operations;
 }
 
 function stepAction(

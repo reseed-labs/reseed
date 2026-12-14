@@ -642,6 +642,83 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
     });
   }
 
+  // 9. Downstream lockout guard (ADR-0010 D4.2): accountOptions execute in an
+  // earlier wave than the steps sourced by the same account, so a manifest
+  // whose declared resulting signer set cannot reach a declared threshold
+  // category needed downstream would strand those steps. The guard is
+  // provable-only: it fires only when masterWeight and the relevant
+  // threshold category are both declared, using an upper bound on protocol
+  // reachable weight (desired master + every declared positive signer
+  // weight, all signer types — matching the reconciler's protocol tier).
+  // Targets reachable only via non-ed25519 signers are protocol-valid; the
+  // Reseed-signable limitation is surfaced at reconciliation
+  // (NON_ED25519_AUTHORIZATION_REQUIRED) and enforced fail-closed by the
+  // sequential authorization simulation in the execution layer.
+  const firstAccountAlias = canonical.accounts[0]?.alias;
+  const downstreamSources = new Map<string, Set<"low" | "medium">>();
+  const noteDownstreamSource = (alias: string | undefined, category: "low" | "medium") => {
+    if (alias === undefined) {
+      return;
+    }
+    const categories = downstreamSources.get(alias) ?? new Set<"low" | "medium">();
+    categories.add(category);
+    downstreamSources.set(alias, categories);
+  };
+  for (const trustline of canonical.trustlines) {
+    noteDownstreamSource(trustline.account, "medium");
+  }
+  for (const payment of canonical.payments) {
+    noteDownstreamSource(payment.from, "medium");
+  }
+  for (const sac of canonical.sacs) {
+    noteDownstreamSource(sac.source ?? firstAccountAlias, "medium");
+  }
+  for (const entry of canonical.dataEntries) {
+    noteDownstreamSource(entry.account, "medium");
+  }
+  if (canonical.claimableBalances.length > 0) {
+    noteDownstreamSource(firstAccountAlias, "medium");
+  }
+  for (const claim of canonical.claimableClaims) {
+    noteDownstreamSource(claim.claimant, "low");
+  }
+
+  for (const account of canonical.accounts) {
+    const thresholds = account.options?.thresholds;
+    if (thresholds?.masterWeight === undefined) {
+      continue;
+    }
+    const categories = downstreamSources.get(account.alias);
+    if (categories === undefined) {
+      continue;
+    }
+    let required: number | undefined;
+    for (const category of categories) {
+      const declared = category === "low" ? thresholds.low : thresholds.medium;
+      if (declared !== undefined) {
+        required = required === undefined ? declared : Math.max(required, declared);
+      }
+    }
+    if (required === undefined) {
+      continue;
+    }
+    let reachableUpperBound = thresholds.masterWeight;
+    for (const signer of account.options?.signers ?? []) {
+      if (signer.weight > 0) {
+        reachableUpperBound += signer.weight;
+      }
+    }
+    if (reachableUpperBound < required) {
+      prerequisiteDiagnostics.push(
+        createPlanDiagnostic(
+          "PLAN_INVALID_INPUT",
+          `accounts[${String(account.index)}].options.thresholds`,
+          `SIGNER_LOCKOUT_RISK: account "${account.alias}" downstream operations require weight ${String(required)} but the declared resulting signer set reaches at most ${String(reachableUpperBound)} (master ${String(thresholds.masterWeight)} + declared signers of all types); applying these options would strand downstream steps.`,
+        ),
+      );
+    }
+  }
+
   if (prerequisiteDiagnostics.length > 0) {
     return { ok: false, diagnostics: prerequisiteDiagnostics };
   }

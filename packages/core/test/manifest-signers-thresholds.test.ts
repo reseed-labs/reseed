@@ -266,7 +266,7 @@ describe("lockout and signer-count guards (ADR-0010 D4)", () => {
 
   it("normalizes hash signer identities in the resulting set (no false cap overflow)", async () => {
     // Known StrKey vector for sha256Hash("aa...a") (see reconciler.test.ts).
-    const SHA256_STRKEY = "XCVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKV6IF";
+    const SHA256_STRKEY = "XCVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKV6IF";
     const observedSigners = Array.from({ length: 20 }, () => ({
       type: "sha256Hash" as const,
       key: SHA256_STRKEY,
