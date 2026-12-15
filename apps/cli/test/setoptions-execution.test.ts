@@ -34,6 +34,10 @@ import {
 } from "../src/executor-evidence-store.js";
 import type { ExecutorRpcClient } from "../src/executor-rpc-client.js";
 import { differentialSetOptionsToClassicInputs } from "../src/seed-helpers.js";
+import {
+  compareSignerHints,
+  signerHintBytes,
+} from "../src/executor-transaction-adapter.js";
 import { computeDifferentialSetOptionsOperations } from "@reseed/core";
 
 // Test-only values; never funded keys or production secrets.
@@ -576,6 +580,38 @@ describe("multi-op SetOptions adapter preparation (ADR-0010 D5)", () => {
     vi.useRealTimers();
     expect(submittedXdr).toBe(holderSigned.transactionXdr);
     expect(submittedXdr).not.toBe(masterSigned.transactionXdr);
+  });
+});
+
+describe("signer hint ordering (byte-wise, PR #165 final review)", () => {
+  it("orders hints by numeric bytes even when decimal-string order differs", () => {
+    // Find a derived-key pair whose first hint byte crosses a digit-count
+    // boundary (e.g. 9 vs 10), where ","-joined decimal-string comparison
+    // ("9,..." > "10,...") disagrees with true byte ordering (9 < 10).
+    const keys = Array.from({ length: 400 }, (_, i) => pk(`hint-${String(i)}`));
+    let pair: readonly [string, string] | undefined;
+    for (const a of keys) {
+      for (const b of keys) {
+        if (a === b) continue;
+        const ha = signerHintBytes(a);
+        const hb = signerHintBytes(b);
+        const byteOrder = (ha[0] ?? 0) - (hb[0] ?? 0);
+        const stringOrder = ha.join(",") < hb.join(",") ? -1 : ha.join(",") > hb.join(",") ? 1 : 0;
+        if (byteOrder !== 0 && Math.sign(byteOrder) !== Math.sign(stringOrder)) {
+          pair = [a, b];
+          break;
+        }
+      }
+      if (pair !== undefined) break;
+    }
+    expect(pair, "a digit-boundary hint pair exists in the deterministic key stream").toBeDefined();
+    const [a, b] = pair as readonly [string, string];
+    const ha = signerHintBytes(a);
+    const hb = signerHintBytes(b);
+    // Byte order decides; string order would give the opposite answer.
+    expect(Math.sign(compareSignerHints(a, b))).toBe(Math.sign((ha[0] ?? 0) - (hb[0] ?? 0)));
+    expect(Math.sign(compareSignerHints(b, a))).toBe(-Math.sign(compareSignerHints(a, b)));
+    expect(compareSignerHints(a, a)).toBe(0);
   });
 });
 

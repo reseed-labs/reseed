@@ -484,15 +484,7 @@ function selectConvergenceSigners(
         ?.weight ?? 0
     );
   };
-  const hintOf = (key: string): string => {
-    const bytes = decodeStrKeyBytes(key);
-    return bytes === undefined ? key : bytes.slice(29, 33).join(",");
-  };
-  const compareByHint = (a: string, b: string): number => {
-    const ha = hintOf(a);
-    const hb = hintOf(b);
-    return ha < hb ? -1 : ha > hb ? 1 : a < b ? -1 : a > b ? 1 : 0;
-  };
+  const compareByHint = compareSignerHints;
   const matchesStage = (
     subset: readonly string[],
     required: number,
@@ -613,6 +605,41 @@ function combinations(
       indices[j] = (indices[j - 1] as number) + 1;
     }
   }
+}
+
+/**
+ * Stellar signer hint for an ed25519 public key: the last four bytes of the
+ * decoded key. Falls back to the key's character codes for non-StrKey input
+ * (defensive; validated account keys always decode).
+ */
+export function signerHintBytes(key: string): readonly number[] {
+  const bytes = decodeStrKeyBytes(key);
+  return bytes === undefined
+    ? Array.from(key).map((ch) => ch.charCodeAt(0))
+    : bytes.slice(29, 33);
+}
+
+/**
+ * Signer-hint ordering matching Stellar's decorated-signature consumption
+ * order: numeric byte-by-byte comparison of the four hint bytes (NOT
+ * lexicographic comparison of decimal-string renderings, whose digit-count
+ * differences reorder values such as 9 vs 10), with the full key as a
+ * deterministic tie-break.
+ */
+export function compareSignerHints(a: string, b: string): number {
+  const ha = signerHintBytes(a);
+  const hb = signerHintBytes(b);
+  const len = Math.min(ha.length, hb.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (ha[i] ?? 0) - (hb[i] ?? 0);
+    if (diff !== 0) {
+      return diff;
+    }
+  }
+  if (ha.length !== hb.length) {
+    return ha.length - hb.length;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function decodeStrKeyBytes(strKey: string): number[] | undefined {
