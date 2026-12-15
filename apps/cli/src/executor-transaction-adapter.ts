@@ -465,48 +465,203 @@ function selectConvergenceSigners(
     }
   }
 
-  const simulated: SimulatedAccountEntryState = {
-    thresholds: { ...observed.thresholds },
-    signers: observed.signers.map((signer) => ({ ...signer })),
-  };
-  const selected: string[] = [];
-  const weightOf = (key: string): number => {
+  // Envelope signer selection must satisfy Stellar's exact-consumption
+  // rule at EVERY operation stage: signatures are consumed in signer-hint
+  // order against the state left by previous ops, and any matched signature
+  // beyond the crossing point fails the transaction (txBadAuthExtra). A
+  // greedy accumulate-until-threshold set can therefore be invalid mid-
+  // transaction (e.g. a signer added in stage 1 whose signature is surplus
+  // at a later threshold-0 stage). Search for the smallest candidate subset
+  // (candidate order = master, then declaration order) satisfying the
+  // per-stage consumption condition under sequential simulation; fail
+  // closed when none exists.
+  const weightInState = (key: string, state: SimulatedAccountEntryState): number => {
     if (key === accountId) {
-      return simulated.thresholds.masterWeight;
+      return state.thresholds.masterWeight;
     }
     return (
-      simulated.signers.find((signer) => signer.type === "ed25519" && signer.key === key)
+      state.signers.find((signer) => signer.type === "ed25519" && signer.key === key)
         ?.weight ?? 0
     );
   };
-  const selectedWeight = (): number =>
-    selected.reduce((total, key) => total + weightOf(key), 0);
-  const ensureWeight = (required: number) => {
-    while (selectedWeight() <= 0 || selectedWeight() < required) {
-      // Never select a signer whose current simulated weight is zero: it
-      // cannot contribute to this operation and would be a surplus signature.
-      const next = candidates.find(
-        (candidate) => !selected.includes(candidate) && weightOf(candidate) > 0,
-      );
-      if (next === undefined) {
-        adapterFail(
-          "SIGNING_FAILED",
-          "Insufficient derived signer weight to authorize SetOptions convergence.",
-        );
-      }
-      selected.push(next);
+  const compareByHint = compareSignerHints;
+  const matchesStage = (
+    subset: readonly string[],
+    required: number,
+    state: SimulatedAccountEntryState,
+  ): boolean => {
+    const matched = subset
+      .map((key) => ({ key, weight: weightInState(key, state) }))
+      .filter((entry) => entry.weight > 0)
+      .sort((a, b) => compareByHint(a.key, b.key));
+    if (matched.length === 0) {
+      return required === 0;
     }
+    const total = matched.reduce((sum, entry) => sum + entry.weight, 0);
+    if (total < required) {
+      return false;
+    }
+    if (required === 0) {
+      return matched.length <= 1;
+    }
+    const beforeLast = total - (matched[matched.length - 1]?.weight ?? 0);
+    return beforeLast < required;
+  };
+  const satisfiesAllStages = (subset: readonly string[]): boolean => {
+    const state: SimulatedAccountEntryState = {
+      thresholds: { ...observed.thresholds },
+      signers: observed.signers.map((signer) => ({ ...signer })),
+    };
+    // The envelope must carry at least one positive-weight signature from
+    // the source account's signers at the initial state (a zero-weight
+    // master key alone never authorizes, even at threshold 0).
+    if (!subset.some((key) => weightInState(key, state) > 0)) {
+      return false;
+    }
+    if (!matchesStage(subset, state.thresholds.low, state)) {
+      return false;
+    }
+    for (const op of differential) {
+      const required = differentialOpRequiresHigh(op)
+        ? state.thresholds.high
+        : state.thresholds.medium;
+      if (!matchesStage(subset, required, state)) {
+        return false;
+      }
+      applySetOptionsPayload(state, op);
+    }
+    return true;
   };
 
-  ensureWeight(simulated.thresholds.low);
-  for (const op of differential) {
-    const required = differentialOpRequiresHigh(op)
-      ? simulated.thresholds.high
-      : simulated.thresholds.medium;
-    ensureWeight(required);
-    applySetOptionsPayload(simulated, op);
+  const insufficient = (): never =>
+    adapterFail(
+      "SIGNING_FAILED",
+      "Insufficient derived signer weight to authorize SetOptions convergence.",
+    );
+
+  if (candidates.length <= 12) {
+    for (let size = 1; size <= candidates.length; size++) {
+      for (const subset of combinations(candidates, size)) {
+        if (satisfiesAllStages(subset)) {
+          return [...subset];
+        }
+      }
+    }
+    return insufficient();
   }
-  return selected;
+  // Large derived-account universes: greedy accumulation in candidate order
+  // (skipping zero-weight candidates), verified against every stage;
+  // fail closed when the greedy set does not satisfy exact consumption.
+  const greedy: string[] = [];
+  {
+    const state: SimulatedAccountEntryState = {
+      thresholds: { ...observed.thresholds },
+      signers: observed.signers.map((signer) => ({ ...signer })),
+    };
+    const greedyWeight = (): number =>
+      greedy.reduce((total, key) => total + weightInState(key, state), 0);
+    const ensure = (required: number) => {
+      while (greedyWeight() <= 0 || greedyWeight() < required) {
+        const next = candidates.find(
+          (candidate) => !greedy.includes(candidate) && weightInState(candidate, state) > 0,
+        );
+        if (next === undefined) {
+          return insufficient();
+        }
+        greedy.push(next);
+      }
+    };
+    ensure(state.thresholds.low);
+    for (const op of differential) {
+      ensure(
+        differentialOpRequiresHigh(op) ? state.thresholds.high : state.thresholds.medium,
+      );
+      applySetOptionsPayload(state, op);
+    }
+  }
+  if (!satisfiesAllStages(greedy)) {
+    return insufficient();
+  }
+  return greedy;
+}
+
+function combinations(
+  items: readonly string[],
+  size: number,
+): readonly (readonly string[])[] {
+  const result: string[][] = [];
+  const indices = Array.from({ length: size }, (_, i) => i);
+  for (;;) {
+    result.push(indices.map((i) => items[i] as string));
+    let pivot = size - 1;
+    while (pivot >= 0 && indices[pivot] === items.length - size + pivot) {
+      pivot -= 1;
+    }
+    if (pivot < 0) {
+      return result;
+    }
+    indices[pivot] = (indices[pivot] as number) + 1;
+    for (let j = pivot + 1; j < size; j++) {
+      indices[j] = (indices[j - 1] as number) + 1;
+    }
+  }
+}
+
+/**
+ * Stellar signer hint for an ed25519 public key: the last four bytes of the
+ * decoded key. Falls back to the key's character codes for non-StrKey input
+ * (defensive; validated account keys always decode).
+ */
+export function signerHintBytes(key: string): readonly number[] {
+  const bytes = decodeStrKeyBytes(key);
+  return bytes === undefined
+    ? Array.from(key).map((ch) => ch.charCodeAt(0))
+    : bytes.slice(29, 33);
+}
+
+/**
+ * Signer-hint ordering matching Stellar's decorated-signature consumption
+ * order: numeric byte-by-byte comparison of the four hint bytes (NOT
+ * lexicographic comparison of decimal-string renderings, whose digit-count
+ * differences reorder values such as 9 vs 10), with the full key as a
+ * deterministic tie-break.
+ */
+export function compareSignerHints(a: string, b: string): number {
+  const ha = signerHintBytes(a);
+  const hb = signerHintBytes(b);
+  const len = Math.min(ha.length, hb.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (ha[i] ?? 0) - (hb[i] ?? 0);
+    if (diff !== 0) {
+      return diff;
+    }
+  }
+  if (ha.length !== hb.length) {
+    return ha.length - hb.length;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function decodeStrKeyBytes(strKey: string): number[] | undefined {
+  if (!/^[A-Z2-7]{56}$/.test(strKey)) {
+    return undefined;
+  }
+  const bytes: number[] = [];
+  let bitBuffer = 0;
+  let bitCount = 0;
+  for (let i = 0; i < strKey.length; i++) {
+    const val = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(strKey.charAt(i));
+    if (val < 0) {
+      return undefined;
+    }
+    bitBuffer = (bitBuffer << 5) | val;
+    bitCount += 5;
+    if (bitCount >= 8) {
+      bitCount -= 8;
+      bytes.push((bitBuffer >>> bitCount) & 0xff);
+    }
+  }
+  return bytes.length === 35 ? bytes : undefined;
 }
 
 async function buildSetOptionsConvergence(

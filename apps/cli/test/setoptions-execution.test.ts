@@ -34,6 +34,10 @@ import {
 } from "../src/executor-evidence-store.js";
 import type { ExecutorRpcClient } from "../src/executor-rpc-client.js";
 import { differentialSetOptionsToClassicInputs } from "../src/seed-helpers.js";
+import {
+  compareSignerHints,
+  signerHintBytes,
+} from "../src/executor-transaction-adapter.js";
 import { computeDifferentialSetOptionsOperations } from "@reseed/core";
 
 // Test-only values; never funded keys or production secrets.
@@ -457,10 +461,10 @@ describe("multi-op SetOptions adapter preparation (ADR-0010 D5)", () => {
     const minimalSigned = signTransactionInMemory({
       network: "testnet",
       transactionXdr: built.transactionXdr,
-      signers: [
-        { kind: "derived", alias: "admin", rootSeed: TEST_ONLY_ROOT_SEED },
-        { kind: "derived", alias: "holder", rootSeed: TEST_ONLY_ROOT_SEED },
-      ],
+      // Holder alone is the minimal exact-consumption subset: its weight 5
+      // authorizes the thresholds op at working high 5 and the removal op
+      // at lowered high 1; adding the master signature would be surplus.
+      signers: [{ kind: "derived", alias: "holder", rootSeed: TEST_ONLY_ROOT_SEED }],
     });
     const surplusSigned = signTransactionInMemory({
       network: "testnet",
@@ -498,6 +502,116 @@ describe("multi-op SetOptions adapter preparation (ADR-0010 D5)", () => {
       "setOptions",
       "setOptions",
     ]);
+  });
+
+  it("selects the existing derived signer alone when master weight is 0", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-12T15:00:00.000Z"));
+    // Master weight already 0 on ledger; holder (derived, weight 5) is the
+    // only positive-weight signature available. Selection must not pick the
+    // zero-weight master key as a sufficient subset.
+    const manifest = derivedManifest({ homeDomain: "rotated.example" });
+    const plan = validateAndBuildExecutionPlan(manifest);
+    const step = plan.steps.find((candidate) => candidate.kind === "accountOptions");
+    expect(step).toBeDefined();
+    const entry = observedEntry({
+      thresholds: { masterWeight: 0, low: 0, medium: 0, high: 0 },
+      signers: [{ type: "ed25519", key: PK_HOLDER, weight: 5 }],
+    });
+    const report = await reconcileExecutionPlan(plan, makeCoreReader(entry), {
+      rootSeed: TEST_ONLY_ROOT_SEED,
+    });
+    const reconciled = report.steps.find((s) => s.step.id === "account-options:admin");
+    expect(reconciled?.status).toBe("drifted");
+
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpc(entry);
+    const adapter = createExecutorTransactionPortAdapter({
+      network: "testnet",
+      plan,
+      reconciledSteps: [reconciled as NonNullable<typeof reconciled>],
+      addresses: new Map([
+        ["admin", PK_ADMIN],
+        ["holder", PK_HOLDER],
+      ]),
+      sourceAccountSequences: new Map([[PK_ADMIN, "100"]]),
+      rootSeed: TEST_ONLY_ROOT_SEED,
+      evidenceStore: memory.store,
+      rpcClient: fake.client,
+      now: () => "2026-12-12T00:00:00.000Z",
+    });
+    const prepared = await adapter.prepare({
+      step: step as NonNullable<typeof step>,
+      allowPayments: false,
+    });
+    fake.sendSignedTransaction.mockResolvedValue({
+      outcome: "pending",
+      ambiguous: true,
+      resubmissionProhibited: true,
+      network: "testnet",
+      txHash: prepared.txHash,
+      sourceAccount: prepared.sourceAccount,
+      transactionSequence: prepared.transactionSequence,
+      operationCount: 1,
+      sendAttempts: 1,
+      pollAttempts: 0,
+      sendStatus: "PENDING",
+      diagnostic: "",
+    });
+    await adapter.submit({ prepared, allowPayments: false });
+    const submittedXdr = fake.sendSignedTransaction.mock.calls[0]?.[0]
+      ?.signedTransactionXdr as string;
+
+    const built = await buildClassicOperationsTransaction({
+      network: "testnet",
+      sourceAccount: { kind: "snapshot", accountId: PK_ADMIN, sequence: "100" },
+      operations: [{ kind: "setOptions", homeDomain: "rotated.example" }],
+    });
+    const holderSigned = signTransactionInMemory({
+      network: "testnet",
+      transactionXdr: built.transactionXdr,
+      signers: [{ kind: "derived", alias: "holder", rootSeed: TEST_ONLY_ROOT_SEED }],
+    });
+    const masterSigned = signTransactionInMemory({
+      network: "testnet",
+      transactionXdr: built.transactionXdr,
+      signers: [{ kind: "derived", alias: "admin", rootSeed: TEST_ONLY_ROOT_SEED }],
+    });
+    vi.useRealTimers();
+    expect(submittedXdr).toBe(holderSigned.transactionXdr);
+    expect(submittedXdr).not.toBe(masterSigned.transactionXdr);
+  });
+});
+
+describe("signer hint ordering (byte-wise, PR #165 final review)", () => {
+  it("orders hints by numeric bytes even when decimal-string order differs", () => {
+    // Find a derived-key pair whose first hint byte crosses a digit-count
+    // boundary (e.g. 9 vs 10), where ","-joined decimal-string comparison
+    // ("9,..." > "10,...") disagrees with true byte ordering (9 < 10).
+    const keys = Array.from({ length: 400 }, (_, i) => pk(`hint-${String(i)}`));
+    let pair: readonly [string, string] | undefined;
+    for (const a of keys) {
+      for (const b of keys) {
+        if (a === b) continue;
+        const ha = signerHintBytes(a);
+        const hb = signerHintBytes(b);
+        const byteOrder = (ha[0] ?? 0) - (hb[0] ?? 0);
+        const stringOrder = ha.join(",") < hb.join(",") ? -1 : ha.join(",") > hb.join(",") ? 1 : 0;
+        if (byteOrder !== 0 && Math.sign(byteOrder) !== Math.sign(stringOrder)) {
+          pair = [a, b];
+          break;
+        }
+      }
+      if (pair !== undefined) break;
+    }
+    expect(pair, "a digit-boundary hint pair exists in the deterministic key stream").toBeDefined();
+    const [a, b] = pair as readonly [string, string];
+    const ha = signerHintBytes(a);
+    const hb = signerHintBytes(b);
+    // Byte order decides; string order would give the opposite answer.
+    expect(Math.sign(compareSignerHints(a, b))).toBe(Math.sign((ha[0] ?? 0) - (hb[0] ?? 0)));
+    expect(Math.sign(compareSignerHints(b, a))).toBe(-Math.sign(compareSignerHints(a, b)));
+    expect(compareSignerHints(a, a)).toBe(0);
   });
 });
 
