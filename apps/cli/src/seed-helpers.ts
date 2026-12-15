@@ -1,4 +1,6 @@
+import { computeDifferentialSetOptionsOperations } from "@reseed/core";
 import type {
+  DifferentialSetOptionsOperation,
   ExecutionPlan,
   ExecutionPlanStep,
   ManifestDiagnostic,
@@ -19,11 +21,13 @@ import {
   buildCreateAccountTransaction,
   buildCreateClaimableBalanceTransaction,
   buildDeploySacTransaction,
+  buildClassicOperationsTransaction,
   buildManageDataTransaction,
-  buildSetOptionsTransaction,
   deriveAccountPublicKey,
-  type BuildSetOptionsTxInput,
   type ClassicAssetRef,
+  type ClassicOperationInput,
+  type DecodedAccountEntry,
+  type MultiOperationTransactionResult,
   type IssuedAssetRef,
   type RpcSourceAccountProvider,
   type SetOptionsSignerInput,
@@ -144,6 +148,60 @@ export function toSetOptionsSignerInput(
         weight: signer.weight,
       };
   }
+}
+
+/**
+ * Maps core differential `setOptions` operations (ADR-0010 D3) to stellar
+ * classic multi-operation inputs, preserving stage order. Shared by the
+ * dry-run preview and the execution adapter so both build identical
+ * transactions from the same differential sequence.
+ */
+export function differentialSetOptionsToClassicInputs(
+  operations: readonly DifferentialSetOptionsOperation[],
+): ClassicOperationInput[] {
+  return operations.map((op) => ({
+    kind: "setOptions",
+    ...(op.signer !== undefined
+      ? {
+          signer:
+            op.signer.type === "ed25519"
+              ? { type: "ed25519PublicKey" as const, publicKey: op.signer.key, weight: op.signer.weight }
+              : op.signer.type === "signedPayload"
+                ? { type: "signedPayload" as const, payloadStrKey: op.signer.key, weight: op.signer.weight }
+                : {
+                    type: op.signer.type,
+                    hashHex: op.signer.key,
+                    weight: op.signer.weight,
+                  },
+        }
+      : {}),
+    ...(op.masterWeight !== undefined ? { masterWeight: op.masterWeight } : {}),
+    ...(op.lowThreshold !== undefined ? { lowThreshold: op.lowThreshold } : {}),
+    ...(op.medThreshold !== undefined ? { medThreshold: op.medThreshold } : {}),
+    ...(op.highThreshold !== undefined ? { highThreshold: op.highThreshold } : {}),
+    ...(op.setFlags !== undefined && op.setFlags.length > 0
+      ? { setFlags: mapFlagListToMask(op.setFlags) }
+      : {}),
+    ...(op.clearFlags !== undefined && op.clearFlags.length > 0
+      ? { clearFlags: mapFlagListToMask(op.clearFlags) }
+      : {}),
+    ...(op.homeDomain !== undefined ? { homeDomain: op.homeDomain } : {}),
+    ...(op.inflationDest !== undefined ? { inflationDest: op.inflationDest } : {}),
+  }));
+}
+
+/**
+ * Adapts a stellar multi-operation result to the single-transaction DTO
+ * shape used by previews and the adapter (operationType/feeStroops views).
+ */
+export function adaptMultiOperationResult(
+  multi: MultiOperationTransactionResult,
+): UnsignedTransactionResult {
+  return {
+    ...multi,
+    operationType: "setOptions",
+    feeStroops: multi.totalFeeStroops,
+  };
 }
 
 /**
@@ -274,9 +332,10 @@ export async function buildPendingUnsignedTransactions(
           continue;
         }
         const opts = step.options;
-        const inflationDest =
-          opts.inflationDest !== undefined ? addresses.get(opts.inflationDest) : undefined;
-        if (opts.inflationDest !== undefined && inflationDest === undefined) {
+        if (
+          opts.inflationDest !== undefined &&
+          addresses.get(opts.inflationDest) === undefined
+        ) {
           results.push({
             stepId: step.id,
             path: step.path,
@@ -288,52 +347,60 @@ export async function buildPendingUnsignedTransactions(
           });
           continue;
         }
-        const setFlags =
-          opts.setFlags !== undefined && opts.setFlags.length > 0
-            ? mapFlagListToMask(opts.setFlags)
-            : undefined;
-        const clearFlags =
-          opts.clearFlags !== undefined && opts.clearFlags.length > 0
-            ? mapFlagListToMask(opts.clearFlags)
-            : undefined;
-
-        const signers = opts.signers ?? [];
-        const baseInput: BuildSetOptionsTxInput = {
-          network: plan.network,
-          sourceAccount: { kind: "rpc", accountId, rpcClient: rpcProvider },
-          ...(inflationDest !== undefined ? { inflationDest } : {}),
-          ...(setFlags !== undefined ? { setFlags } : {}),
-          ...(clearFlags !== undefined ? { clearFlags } : {}),
-          ...(opts.thresholds?.masterWeight !== undefined
-            ? { masterWeight: opts.thresholds.masterWeight }
-            : {}),
-          ...(opts.thresholds?.low !== undefined ? { lowThreshold: opts.thresholds.low } : {}),
-          ...(opts.thresholds?.medium !== undefined
-            ? { medThreshold: opts.thresholds.medium }
-            : {}),
-          ...(opts.thresholds?.high !== undefined ? { highThreshold: opts.thresholds.high } : {}),
-          ...(opts.homeDomain !== undefined ? { homeDomain: opts.homeDomain } : {}),
-        };
-
-        const builtTxs: UnsignedTransactionResult[] = [];
-        if (signers.length === 0) {
-          builtTxs.push(await buildSetOptionsTransaction(baseInput));
-        } else {
-          for (const [idx, signer] of signers.entries()) {
-            const mapped = toSetOptionsSignerInput(signer, addresses);
-            if (mapped === undefined) {
-              throw new Error(`Unable to resolve signer address for "${step.accountAlias}".`);
-            }
-            const txInput: BuildSetOptionsTxInput =
-              idx === 0
-                ? { ...baseInput, signer: mapped }
-                : {
-                    network: plan.network,
-                    sourceAccount: { kind: "rpc", accountId, rpcClient: rpcProvider },
-                    signer: mapped,
-                  };
-            builtTxs.push(await buildSetOptionsTransaction(txInput));
+        // Differential preview (ADR-0010 D3/D5): fetch the observed entry
+        // when the provider exposes it, compute the staged differential in
+        // core, and build ONE atomic multi-operation transaction.
+        const entryFetcher = (
+          rpcProvider as { getAccountEntry?: unknown }
+        ).getAccountEntry;
+        const observedEntry =
+          typeof entryFetcher === "function"
+            ? await (entryFetcher as (id: string) => Promise<DecodedAccountEntry | null>).call(
+                rpcProvider,
+                accountId,
+              )
+            : null;
+        if (observedEntry === null || observedEntry.accountId !== accountId) {
+          // Account not on ledger yet (pending precursor): defer like the
+          // builder SourceAccountNotFound path below instead of failing.
+          if (hasPendingPrecursorAccount(step.accountAlias)) {
+            results.push({
+              stepId: step.id,
+              path: step.path,
+              actionKind: "update",
+              status: "deferred",
+              reason: `Deferred until precursor account "${step.accountAlias}" is created/funded on ledger.`,
+              transactions: [],
+            });
+            continue;
           }
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "update",
+            status: "failed",
+            errorCode: "BUILDER_ERROR",
+            reason: "Observed account entry unavailable for differential preview.",
+            transactions: [],
+          });
+          continue;
+        }
+        const differential = computeDifferentialSetOptionsOperations(
+          observedEntry,
+          opts,
+          addresses,
+        );
+        const builtTxs: UnsignedTransactionResult[] = [];
+        if (differential.length > 0) {
+          builtTxs.push(
+            adaptMultiOperationResult(
+              await buildClassicOperationsTransaction({
+                network: plan.network,
+                sourceAccount: { kind: "rpc", accountId, rpcClient: rpcProvider },
+                operations: differentialSetOptionsToClassicInputs(differential),
+              }),
+            ),
+          );
         }
         results.push({
           stepId: step.id,

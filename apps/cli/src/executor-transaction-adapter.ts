@@ -37,10 +37,12 @@
 import { createHash } from "node:crypto";
 import {
   deriveAttemptId,
+  computeDifferentialSetOptionsOperations,
   evaluateNewPaymentAttempt,
   isUnresolvedAttemptStage,
   normalizePaymentAmountToStroops,
   transitionAttempt,
+  type DifferentialSetOptionsOperation,
   type ExecutionPlan,
   type ExecutionPlanStep,
   type ExecutorPreparedTransaction,
@@ -57,17 +59,18 @@ import {
   assertSupportedNetworkName,
   buildChangeTrustTransaction,
   buildClaimClaimableBalanceTransaction,
+  buildClassicOperationsTransaction,
   buildCreateAccountTransaction,
   buildCreateClaimableBalanceTransaction,
   buildManageDataTransaction,
   buildPaymentTransaction,
-  buildSetOptionsTransaction,
   decodeClaimableBalanceResultIdHex,
   deriveAccountPublicKey,
   getExpectedPassphrase,
   parseStellarAmountString,
   sanitizeErrorMessage,
   signTransactionInMemory,
+  type DecodedAccountEntry,
   type RpcSourceAccountProvider,
   type SupportedNetwork,
   type TransactionExecutionResult,
@@ -77,7 +80,16 @@ import {
 } from "@reseed/stellar";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
-import { evaluateLedgerAuthorization } from "./ledger-authorization.js";
+import {
+  applySetOptionsPayload,
+  evaluateLedgerAuthorization,
+  type LedgerAuthorizationOperation,
+  type SimulatedAccountEntryState,
+} from "./ledger-authorization.js";
+import {
+  adaptMultiOperationResult,
+  differentialSetOptionsToClassicInputs,
+} from "./seed-helpers.js";
 import {
   mapExecutionStepsToRequests,
   type ExecutionRequest,
@@ -343,28 +355,14 @@ export function deriveNonPaymentAttemptIdentity(input: {
         stroopNormalize(request.request.startingBalance, false),
       );
       break;
-    case "setOptions": {
-      const dto = request.request;
+    case "setOptionsConvergence": {
+      // Fingerprint covers the desired options (stable across observed
+      // states); the effective differential is observed-dependent but the
+      // atomic transaction either lands whole or not at all.
       payloadFields.push(
-        dto.inflationDest ?? "",
-        dto.clearFlags !== undefined ? String(dto.clearFlags) : "",
-        dto.setFlags !== undefined ? String(dto.setFlags) : "",
-        dto.masterWeight !== undefined ? String(dto.masterWeight) : "",
-        dto.lowThreshold !== undefined ? String(dto.lowThreshold) : "",
-        dto.medThreshold !== undefined ? String(dto.medThreshold) : "",
-        dto.highThreshold !== undefined ? String(dto.highThreshold) : "",
-        dto.homeDomain ?? "",
+        request.request.accountId,
+        JSON.stringify(request.request.options),
       );
-      if (dto.signer !== undefined) {
-        const signer = dto.signer;
-        const keyMaterial =
-          signer.type === "ed25519PublicKey"
-            ? signer.publicKey
-            : signer.type === "signedPayload"
-              ? signer.payloadStrKey
-              : signer.hashHex.toLowerCase();
-        payloadFields.push(`${signer.type}:${keyMaterial}:${String(signer.weight)}`);
-      }
       break;
     }
     case "changeTrust":
@@ -409,14 +407,200 @@ export function deriveNonPaymentAttemptIdentity(input: {
   };
 }
 
+function differentialOpRequiresHigh(
+  op: DifferentialSetOptionsOperation,
+): boolean {
+  return (
+    op.signer !== undefined ||
+    op.masterWeight !== undefined ||
+    op.lowThreshold !== undefined ||
+    op.medThreshold !== undefined ||
+    op.highThreshold !== undefined
+  );
+}
+
+/**
+ * Minimal sufficient derived signer selection for a differential
+ * `setOptions` convergence transaction (ADR-0010 D5). Candidates, in
+ * deterministic order: the derived master key, then derived co-signers in
+ * manifest declaration order. Signers are added only while the simulated
+ * sequential state falls short of each operation's threshold, so the
+ * envelope never carries surplus signatures (`txBadAuthExtra`). Fails
+ * closed when derived weight cannot reach a required threshold.
+ */
+function selectConvergenceSigners(
+  deps: ExecutorTransactionAdapterDeps,
+  accountId: string,
+  observed: DecodedAccountEntry,
+  differential: readonly DifferentialSetOptionsOperation[],
+): string[] {
+  const derivedByAlias = new Map<string, string>();
+  for (const account of deps.plan.manifest.accounts) {
+    if (account.source === "derived") {
+      const publicKey = deps.addresses.get(account.alias);
+      if (publicKey !== undefined) {
+        derivedByAlias.set(account.alias, publicKey);
+      }
+    }
+  }
+  const derivedKeys = new Set(derivedByAlias.values());
+  // Deterministic candidate order (ADR-0010 D5 review fix): derived master
+  // first, then every derived manifest account in declaration order. This
+  // covers both signers the differential is about to add/update AND existing
+  // observed ed25519 signers belonging to derived accounts that the desired
+  // options do not redeclare — they remain eligible to authorize. Zero
+  // simulated-weight candidates are skipped at selection time below, so
+  // including the full derived universe cannot add surplus signatures.
+  const candidates: string[] = [];
+  if (derivedKeys.has(accountId)) {
+    candidates.push(accountId);
+  }
+  for (const account of deps.plan.manifest.accounts) {
+    if (account.source !== "derived") {
+      continue;
+    }
+    const key = derivedByAlias.get(account.alias);
+    if (key !== undefined && !candidates.includes(key)) {
+      candidates.push(key);
+    }
+  }
+
+  const simulated: SimulatedAccountEntryState = {
+    thresholds: { ...observed.thresholds },
+    signers: observed.signers.map((signer) => ({ ...signer })),
+  };
+  const selected: string[] = [];
+  const weightOf = (key: string): number => {
+    if (key === accountId) {
+      return simulated.thresholds.masterWeight;
+    }
+    return (
+      simulated.signers.find((signer) => signer.type === "ed25519" && signer.key === key)
+        ?.weight ?? 0
+    );
+  };
+  const selectedWeight = (): number =>
+    selected.reduce((total, key) => total + weightOf(key), 0);
+  const ensureWeight = (required: number) => {
+    while (selectedWeight() <= 0 || selectedWeight() < required) {
+      // Never select a signer whose current simulated weight is zero: it
+      // cannot contribute to this operation and would be a surplus signature.
+      const next = candidates.find(
+        (candidate) => !selected.includes(candidate) && weightOf(candidate) > 0,
+      );
+      if (next === undefined) {
+        adapterFail(
+          "SIGNING_FAILED",
+          "Insufficient derived signer weight to authorize SetOptions convergence.",
+        );
+      }
+      selected.push(next);
+    }
+  };
+
+  ensureWeight(simulated.thresholds.low);
+  for (const op of differential) {
+    const required = differentialOpRequiresHigh(op)
+      ? simulated.thresholds.high
+      : simulated.thresholds.medium;
+    ensureWeight(required);
+    applySetOptionsPayload(simulated, op);
+  }
+  return selected;
+}
+
+async function buildSetOptionsConvergence(
+  request: Extract<ExecutionRequest, { readonly kind: "setOptionsConvergence" }>,
+  deps: ExecutorTransactionAdapterDeps,
+): Promise<{
+  readonly built: UnsignedTransactionResult;
+  readonly authorizationOperations: readonly LedgerAuthorizationOperation[];
+  readonly signerPublicKeys: readonly string[];
+}> {
+  const { accountId, options } = request.request;
+  const rpcClient = deps.rpcClient;
+  if (rpcClient === undefined) {
+    adapterFail(
+      "BUILD_FAILED",
+      "Observed account entry unavailable for SetOptions convergence.",
+    );
+  }
+  let entry: DecodedAccountEntry | null;
+  try {
+    entry = await rpcClient.getAccountEntry(accountId);
+  } catch (error) {
+    adapterFail("BUILD_FAILED", "Failed to fetch observed account entry for SetOptions convergence.", {
+      causeCode: stellarCauseCode(error),
+    });
+  }
+  if (entry === null || entry.accountId !== accountId) {
+    adapterFail(
+      "BUILD_FAILED",
+      "Observed account entry unavailable for SetOptions convergence.",
+    );
+  }
+  const differential = computeDifferentialSetOptionsOperations(
+    entry,
+    options,
+    deps.addresses,
+  );
+  if (differential.length === 0) {
+    adapterFail(
+      "BUILD_FAILED",
+      "Account options already converged; no transaction to prepare.",
+    );
+  }
+  let built: UnsignedTransactionResult;
+  try {
+    built = adaptMultiOperationResult(
+      await buildClassicOperationsTransaction({
+        network: deps.network,
+        sourceAccount: request.request.sourceAccount,
+        operations: differentialSetOptionsToClassicInputs(differential),
+        ...(request.request.feeStroops !== undefined
+          ? { feeStroops: request.request.feeStroops }
+          : {}),
+        ...(request.request.timeoutSeconds !== undefined
+          ? { timeoutSeconds: request.request.timeoutSeconds }
+          : {}),
+      }),
+    );
+  } catch (error) {
+    adapterFail("BUILD_FAILED", "Transaction build failed.", {
+      causeCode: stellarCauseCode(error),
+    });
+  }
+  return {
+    built,
+    authorizationOperations: differential.map((op) => ({
+      operationType: "setOptions",
+      sourceAccountId: accountId,
+      requiresHighThreshold: differentialOpRequiresHigh(op),
+      setOptions: {
+        ...(op.signer !== undefined ? { signer: op.signer } : {}),
+        ...(op.masterWeight !== undefined ? { masterWeight: op.masterWeight } : {}),
+        ...(op.lowThreshold !== undefined ? { lowThreshold: op.lowThreshold } : {}),
+        ...(op.medThreshold !== undefined ? { medThreshold: op.medThreshold } : {}),
+        ...(op.highThreshold !== undefined ? { highThreshold: op.highThreshold } : {}),
+      },
+    })),
+    signerPublicKeys: selectConvergenceSigners(deps, accountId, entry, differential),
+  };
+}
+
 async function buildMappedRequest(
   request: ExecutionRequest,
 ): Promise<UnsignedTransactionResult> {
   switch (request.kind) {
     case "createAccount":
       return buildCreateAccountTransaction(request.request);
-    case "setOptions":
-      return buildSetOptionsTransaction(request.request);
+    case "setOptionsConvergence":
+      // Defense in depth: prepare() builds convergence requests through the
+      // observed-entry differential path, never this generic switch.
+      return adapterFail(
+        "UNSUPPORTED_OPERATION",
+        "SetOptions convergence must be built via the differential prepare path.",
+      );
     case "changeTrust":
       return buildChangeTrustTransaction(request.request);
     case "payment":
@@ -623,7 +807,7 @@ export function createExecutorTransactionPortAdapter(
     readonly timeoutSeconds?: number;
     readonly operationSourceAccount?: string;
     readonly signerPublicKeys: readonly string[];
-    readonly requiresHighThreshold?: boolean;
+    readonly authorizationOperations?: readonly LedgerAuthorizationOperation[];
     readonly identity: NonPaymentAttemptIdentity;
     readonly paymentDetails?: PaymentEvidenceDetails;
     /**
@@ -804,15 +988,14 @@ export function createExecutorTransactionPortAdapter(
     }
     const decision = evaluateLedgerAuthorization({
       transactionSourceAccountId: record.sourceAccount,
-      operations: [
-        {
-          operationType: record.operationTypes[0] ?? "",
-          sourceAccountId: record.operationSourceAccount ?? record.sourceAccount,
-          ...(record.requiresHighThreshold !== undefined
-            ? { requiresHighThreshold: record.requiresHighThreshold }
-            : {}),
-        },
-      ],
+      operations:
+        record.authorizationOperations ??
+        [
+          {
+            operationType: record.operationTypes[0] ?? "",
+            sourceAccountId: record.operationSourceAccount ?? record.sourceAccount,
+          },
+        ],
       entriesByAccountId,
       signerPublicKeys: record.signerPublicKeys,
     });
@@ -905,18 +1088,26 @@ export function createExecutorTransactionPortAdapter(
       sourceReservations.set(sourceAccountId, { token: reservationToken });
       try {
       let built: UnsignedTransactionResult;
-      try {
-        built = await buildMappedRequest(request);
-      } catch (error) {
-        adapterFail("BUILD_FAILED", "Transaction build failed.", {
-          causeCode: stellarCauseCode(error),
-        });
+      let authorizationOperations: readonly LedgerAuthorizationOperation[] | undefined;
+      let signerPublicKeysOverride: readonly string[] | undefined;
+      if (request.kind === "setOptionsConvergence") {
+        const convergence = await buildSetOptionsConvergence(request, deps);
+        built = convergence.built;
+        authorizationOperations = convergence.authorizationOperations;
+        signerPublicKeysOverride = convergence.signerPublicKeys;
+      } else {
+        try {
+          built = await buildMappedRequest(request);
+        } catch (error) {
+          adapterFail("BUILD_FAILED", "Transaction build failed.", {
+            causeCode: stellarCauseCode(error),
+          });
+        }
       }
 
-      const requiredPublicKeys = collectRequiredSignerPublicKeys(
-        built,
-        request.request.operationSource,
-      );
+      const requiredPublicKeys =
+        signerPublicKeysOverride ??
+        collectRequiredSignerPublicKeys(built, request.request.operationSource);
       const signers = resolveRequiredSigners(requiredPublicKeys);
 
       let signed;
@@ -976,14 +1167,6 @@ export function createExecutorTransactionPortAdapter(
         typeof built.predictedBalanceIdHex === "string"
           ? built.predictedBalanceIdHex
           : undefined;
-      const requiresHighThreshold =
-        request.kind === "setOptions"
-          ? request.request.signer !== undefined ||
-            request.request.masterWeight !== undefined ||
-            request.request.lowThreshold !== undefined ||
-            request.request.medThreshold !== undefined ||
-            request.request.highThreshold !== undefined
-          : undefined;
       const signedRecord: SignedTransactionRecordInternal = {
         signedTransactionXdr: signed.transactionXdr,
         txHash: signed.txHash,
@@ -995,7 +1178,7 @@ export function createExecutorTransactionPortAdapter(
           ? { operationSourceAccount: built.operationSourceAccount }
           : {}),
         signerPublicKeys: Object.freeze([...signed.signerPublicKeys]),
-        ...(requiresHighThreshold !== undefined ? { requiresHighThreshold } : {}),
+        ...(authorizationOperations !== undefined ? { authorizationOperations } : {}),
         identity,
         ...(paymentDetails !== undefined ? { paymentDetails } : {}),
         ...(predictedBalanceIdHex !== undefined ? { predictedBalanceIdHex } : {}),
