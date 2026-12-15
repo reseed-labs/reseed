@@ -520,6 +520,12 @@ function selectConvergenceSigners(
       thresholds: { ...observed.thresholds },
       signers: observed.signers.map((signer) => ({ ...signer })),
     };
+    // The envelope must carry at least one positive-weight signature from
+    // the source account's signers at the initial state (a zero-weight
+    // master key alone never authorizes, even at threshold 0).
+    if (!subset.some((key) => weightInState(key, state) > 0)) {
+      return false;
+    }
     if (!matchesStage(subset, state.thresholds.low, state)) {
       return false;
     }

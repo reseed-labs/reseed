@@ -499,6 +499,84 @@ describe("multi-op SetOptions adapter preparation (ADR-0010 D5)", () => {
       "setOptions",
     ]);
   });
+
+  it("selects the existing derived signer alone when master weight is 0", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-12T15:00:00.000Z"));
+    // Master weight already 0 on ledger; holder (derived, weight 5) is the
+    // only positive-weight signature available. Selection must not pick the
+    // zero-weight master key as a sufficient subset.
+    const manifest = derivedManifest({ homeDomain: "rotated.example" });
+    const plan = validateAndBuildExecutionPlan(manifest);
+    const step = plan.steps.find((candidate) => candidate.kind === "accountOptions");
+    expect(step).toBeDefined();
+    const entry = observedEntry({
+      thresholds: { masterWeight: 0, low: 0, medium: 0, high: 0 },
+      signers: [{ type: "ed25519", key: PK_HOLDER, weight: 5 }],
+    });
+    const report = await reconcileExecutionPlan(plan, makeCoreReader(entry), {
+      rootSeed: TEST_ONLY_ROOT_SEED,
+    });
+    const reconciled = report.steps.find((s) => s.step.id === "account-options:admin");
+    expect(reconciled?.status).toBe("drifted");
+
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpc(entry);
+    const adapter = createExecutorTransactionPortAdapter({
+      network: "testnet",
+      plan,
+      reconciledSteps: [reconciled as NonNullable<typeof reconciled>],
+      addresses: new Map([
+        ["admin", PK_ADMIN],
+        ["holder", PK_HOLDER],
+      ]),
+      sourceAccountSequences: new Map([[PK_ADMIN, "100"]]),
+      rootSeed: TEST_ONLY_ROOT_SEED,
+      evidenceStore: memory.store,
+      rpcClient: fake.client,
+      now: () => "2026-12-12T00:00:00.000Z",
+    });
+    const prepared = await adapter.prepare({
+      step: step as NonNullable<typeof step>,
+      allowPayments: false,
+    });
+    fake.sendSignedTransaction.mockResolvedValue({
+      outcome: "pending",
+      ambiguous: true,
+      resubmissionProhibited: true,
+      network: "testnet",
+      txHash: prepared.txHash,
+      sourceAccount: prepared.sourceAccount,
+      transactionSequence: prepared.transactionSequence,
+      operationCount: 1,
+      sendAttempts: 1,
+      pollAttempts: 0,
+      sendStatus: "PENDING",
+      diagnostic: "",
+    });
+    await adapter.submit({ prepared, allowPayments: false });
+    const submittedXdr = fake.sendSignedTransaction.mock.calls[0]?.[0]
+      ?.signedTransactionXdr as string;
+
+    const built = await buildClassicOperationsTransaction({
+      network: "testnet",
+      sourceAccount: { kind: "snapshot", accountId: PK_ADMIN, sequence: "100" },
+      operations: [{ kind: "setOptions", homeDomain: "rotated.example" }],
+    });
+    const holderSigned = signTransactionInMemory({
+      network: "testnet",
+      transactionXdr: built.transactionXdr,
+      signers: [{ kind: "derived", alias: "holder", rootSeed: TEST_ONLY_ROOT_SEED }],
+    });
+    const masterSigned = signTransactionInMemory({
+      network: "testnet",
+      transactionXdr: built.transactionXdr,
+      signers: [{ kind: "derived", alias: "admin", rootSeed: TEST_ONLY_ROOT_SEED }],
+    });
+    vi.useRealTimers();
+    expect(submittedXdr).toBe(holderSigned.transactionXdr);
+    expect(submittedXdr).not.toBe(masterSigned.transactionXdr);
+  });
 });
 
 describe("sequential ledger authorization simulation (ADR-0010 D5)", () => {

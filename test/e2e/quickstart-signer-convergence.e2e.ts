@@ -105,23 +105,37 @@ describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
   ): Promise<CliExecResult> {
     const manifestPath = join(workDir, `${name}.json`);
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
-    const result = await runCliSubprocess(
-      [
-        "apply",
-        "--evidence-store",
-        evidenceStorePath,
-        manifestPath,
-        "--rpc-url",
-        instance.rpcUrl,
-        "--friendbot-url",
-        instance.friendbotUrl,
-        "--json",
-      ],
-      { RESEED_TEST_SEED: TEST_ONLY_E2E_ROOT_SEED },
-    );
+    // Fresh evidence store per stage: each stage is a distinct operator
+    // intent with a changed payload, which the ADR-0007 identity model
+    // blocks under a prior stage's store by design. Within a stage,
+    // re-invocation recovers pending observations with the same store
+    // (mirrors quickstart-reset-recovery.e2e.ts), so loop until success.
+    evidenceStorePath = join(workDir, `evidence-${name}.json`);
+    let result: CliExecResult | undefined;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      result = await runCliSubprocess(
+        [
+          "apply",
+          "--evidence-store",
+          evidenceStorePath,
+          manifestPath,
+          "--rpc-url",
+          instance.rpcUrl,
+          "--friendbot-url",
+          instance.friendbotUrl,
+          "--json",
+        ],
+        { RESEED_TEST_SEED: TEST_ONLY_E2E_ROOT_SEED },
+      );
+      if (result.exitCode === CLI_EXIT_CODES.SUCCESS) {
+        break;
+      }
+      const latest = await rpc.getLatestLedger();
+      await instance.waitForNextLedgers(latest.sequence + 2, 60_000);
+    }
     const latest = await rpc.getLatestLedger();
     await instance.waitForNextLedgers(latest.sequence + 2, 60_000);
-    return result;
+    return result as CliExecResult;
   }
 
   function baseAccounts(options: Record<string, unknown>): Record<string, unknown>[] {
