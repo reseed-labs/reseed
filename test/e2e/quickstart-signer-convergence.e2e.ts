@@ -143,7 +143,7 @@ describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
       seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
       accounts: baseAccounts({
         signers: [{ type: "account", alias: "holder", weight: 5 }],
-        thresholds: { masterWeight: 0, high: 5 },
+        thresholds: { high: 5 },
         homeDomain: "converged.example",
         inflationDest: "holder",
       }),
@@ -153,7 +153,10 @@ describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
     const entry = await rpc.getAccountEntry(adminPk);
     expect(entry).not.toBeNull();
     if (entry !== null) {
-      expect(entry.thresholds.masterWeight).toBe(0);
+      // Master removal is a separate apply below: including the holder
+      // signature in this envelope for the final stage would surplus at
+      // earlier threshold-0 stages (txBadAuthExtra).
+      expect(entry.thresholds.masterWeight).toBe(1);
       expect(entry.thresholds.high).toBe(5);
       expect(entry.homeDomain).toBe("converged.example");
       expect(entry.inflationDest).toBe(holderPk);
@@ -161,6 +164,20 @@ describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
         entry.signers.some((signer) => signer.type === "ed25519" && signer.key === holderPk && signer.weight === 5),
       ).toBe(true);
     }
+  });
+
+  it("removes master weight authorized by the co-signer alone", async () => {
+    const result = await applyManifest("remove-master", {
+      version: 1,
+      network: "quickstart",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: baseAccounts({ thresholds: { masterWeight: 0 } }),
+    });
+    expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+
+    const entry = await rpc.getAccountEntry(adminPk);
+    expect(entry?.thresholds.masterWeight).toBe(0);
+    expect(entry?.thresholds.high).toBe(5);
   });
 
   it("executes the next change with the co-signer alone (master weight 0)", async () => {

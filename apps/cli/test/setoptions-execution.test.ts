@@ -457,10 +457,10 @@ describe("multi-op SetOptions adapter preparation (ADR-0010 D5)", () => {
     const minimalSigned = signTransactionInMemory({
       network: "testnet",
       transactionXdr: built.transactionXdr,
-      signers: [
-        { kind: "derived", alias: "admin", rootSeed: TEST_ONLY_ROOT_SEED },
-        { kind: "derived", alias: "holder", rootSeed: TEST_ONLY_ROOT_SEED },
-      ],
+      // Holder alone is the minimal exact-consumption subset: its weight 5
+      // authorizes the thresholds op at working high 5 and the removal op
+      // at lowered high 1; adding the master signature would be surplus.
+      signers: [{ kind: "derived", alias: "holder", rootSeed: TEST_ONLY_ROOT_SEED }],
     });
     const surplusSigned = signTransactionInMemory({
       network: "testnet",
