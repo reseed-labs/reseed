@@ -1513,15 +1513,32 @@ export async function reconcileExecutionPlan(
         }
         if (lookup.value === null) {
           status = "missing";
-          action = stepAction(
-            step,
-            "setTrustlineFlags",
-            `Set trustline flags for trustor "${step.change.trustor}" asset "${step.change.asset}".`,
-            trustorId,
+          // SetTrustLineFlags cannot create a trustline. Only suggest the
+          // action when a matching trustline creation step is planned
+          // (the planner DAG edge guarantees it executes first); otherwise
+          // report the missing prerequisite with no executable action.
+          const hasMatchingTrustlineStep = plan.steps.some(
+            (candidate) =>
+              candidate.kind === "trustline" &&
+              candidate.trustline.account === step.change.trustor &&
+              candidate.trustline.resolvedAsset.canonicalIdentity ===
+                step.change.resolvedAsset.canonicalIdentity,
           );
-          reasons.push(
-            `Trustline for trustor "${step.change.trustor}" and asset "${step.change.asset}" does not exist on ledger.`,
-          );
+          if (hasMatchingTrustlineStep) {
+            action = stepAction(
+              step,
+              "setTrustlineFlags",
+              `Set trustline flags for trustor "${step.change.trustor}" asset "${step.change.asset}".`,
+              trustorId,
+            );
+            reasons.push(
+              `Trustline for trustor "${step.change.trustor}" and asset "${step.change.asset}" does not exist on ledger.`,
+            );
+          } else {
+            reasons.push(
+              `Trustline for trustor "${step.change.trustor}" and asset "${step.change.asset}" does not exist on ledger and no trustline creation step is planned; create the trustline before changing its flags.`,
+            );
+          }
           break;
         }
         const flagDefs = [

@@ -592,8 +592,16 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
     });
   }
 
-  // 3b. Trustline flag changes depend on issuer, trustor, and the issued asset.
+  // 3b. Trustline flag changes depend on issuer, trustor, and the issued
+  // asset — and, when a matching trustline declaration exists, on that
+  // trustline step itself: stage order alone is only a tie-breaker, so the
+  // DAG edge is what guarantees creation executes in an earlier wave.
   for (const change of canonical.trustlineFlags) {
+    const matchingTrustline = canonical.trustlines.find(
+      (trustline) =>
+        trustline.account === change.trustor &&
+        trustline.resolvedAsset.canonicalIdentity === change.resolvedAsset.canonicalIdentity,
+    );
     draftSteps.push({
       id: trustlineFlagsNodeId(change.index),
       kind: "trustlineFlags",
@@ -603,6 +611,9 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
         accountNodeId(change.issuer),
         accountNodeId(change.trustor),
         assetNodeId(change.resolvedAsset.alias),
+        ...(matchingTrustline !== undefined
+          ? [trustlineNodeId(matchingTrustline.index)]
+          : []),
       ],
       change,
     });

@@ -22,6 +22,11 @@ const PK_B = deriveAccountPublicKey({
   network: "testnet",
   alias: "bump-holder",
 }).publicKey;
+const PK_OTHER = deriveAccountPublicKey({
+  rootSeed: "reseed-bump-trustline-plan-test-seed",
+  network: "testnet",
+  alias: "bump-other",
+}).publicKey;
 
 type Obj = Record<string, unknown>;
 
@@ -130,15 +135,53 @@ describe("bump/trustline-flags planning (ADR-0011 T1)", () => {
       kind: "trustlineFlags",
       path: "trustlineFlags[0]",
       declarationIndex: 0,
-      dependsOn: ["account:admin", "account:holder", "asset:usdc"],
+      // DAG edge on the matching trustline step (not just stage order).
+      dependsOn: ["account:admin", "account:holder", "asset:usdc", "trustline:0"],
     });
 
     const accountWave = plan.steps.find((step) => step.id === "account:admin")?.wave ?? -1;
     expect(bumpSteps[0]?.wave).toBeGreaterThan(accountWave);
     const trustlineWave = plan.steps.find((step) => step.id === "trustline:0")?.wave ?? -1;
-    // Flags step shares dependency depth with the trustline step itself.
-    expect(flagSteps[0]?.wave).toBeGreaterThanOrEqual(trustlineWave);
+    // The DAG edge guarantees a strictly later wave than the trustline step.
+    expect(flagSteps[0]?.wave).toBeGreaterThan(trustlineWave);
     expect(flagSteps[0]?.wave).toBeGreaterThan(accountWave);
+  });
+
+  it("depends on the correct trustline index when several trustlines are declared", () => {
+    const plan = validateAndBuildExecutionPlan({
+      version: 1,
+      network: "testnet",
+      accounts: [
+        { alias: "admin", source: "external", publicKey: PK_A },
+        { alias: "holder", source: "external", publicKey: PK_B },
+        { alias: "other", source: "external", publicKey: PK_OTHER },
+      ],
+      assets: [{ alias: "usdc", code: "USDC", issuer: "admin" }],
+      trustlines: [
+        { account: "other", asset: "usdc", limit: "10" },
+        { account: "holder", asset: "usdc", limit: "100" },
+      ],
+      trustlineFlags: [
+        { issuer: "admin", trustor: "holder", asset: "usdc", flags: { authorized: true } },
+      ],
+    });
+    const flagStep = plan.steps.find((step) => step.kind === "trustlineFlags");
+    expect(flagStep?.dependsOn).toContain("trustline:1");
+    expect(flagStep?.dependsOn).not.toContain("trustline:0");
+    const matchingWave = plan.steps.find((step) => step.id === "trustline:1")?.wave ?? -1;
+    expect(flagStep?.wave).toBeGreaterThan(matchingWave);
+  });
+
+  it("adds no trustline dependency when no matching declaration exists", () => {
+    const plan = validateAndBuildExecutionPlan(
+      baseManifest({
+        trustlineFlags: [
+          { issuer: "admin", trustor: "holder", asset: "usdc", flags: { authorized: true } },
+        ],
+      }),
+    );
+    const flagStep = plan.steps.find((step) => step.kind === "trustlineFlags");
+    expect(flagStep?.dependsOn).toEqual(["account:admin", "account:holder", "asset:usdc"]);
   });
 
   it("leaves plans unchanged when no bump/trustline-flag declarations exist", () => {
@@ -248,12 +291,35 @@ describe("trustline flags reconciliation (ADR-0011 T1)", () => {
     );
   });
 
-  it("classifies a missing trustline as missing with action", async () => {
-    const plan = validateAndBuildExecutionPlan(manifest());
+  it("classifies a missing trustline with a planned creation step as missing with action", async () => {
+    const plan = validateAndBuildExecutionPlan(
+      baseManifest({
+        trustlines: [{ account: "holder", asset: "usdc", limit: "100" }],
+        trustlineFlags: [
+          {
+            issuer: "admin",
+            trustor: "holder",
+            asset: "usdc",
+            flags: { authorized: true, clawbackEnabled: false },
+          },
+        ],
+      }),
+    );
     const report = await reconcileExecutionPlan(plan, fakeReader({ trustline: null }));
     const step = report.steps.find((s) => s.step.id === "trustline-flags:0");
     expect(step?.status).toBe("missing");
     expect(step?.action.kind).toBe("setTrustlineFlags");
+  });
+
+  it("does not suggest flags remediation when no trustline creation step is planned", async () => {
+    const plan = validateAndBuildExecutionPlan(manifest());
+    const report = await reconcileExecutionPlan(plan, fakeReader({ trustline: null }));
+    const step = report.steps.find((s) => s.step.id === "trustline-flags:0");
+    expect(step?.status).toBe("missing");
+    expect(step?.action.kind).toBe("none");
+    expect(step?.reasons.join(" ")).toContain(
+      "create the trustline before changing its flags",
+    );
   });
 
   it("marks steps unknown on RPC failure", async () => {
