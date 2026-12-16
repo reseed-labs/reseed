@@ -99,6 +99,8 @@ export type ClassicOperationType =
   | "createAccount"
   | "setOptions"
   | "changeTrust"
+  | "bumpSequence"
+  | "setTrustlineFlags"
   | "payment"
   | "createClaimableBalance"
   | "claimClaimableBalance"
@@ -200,6 +202,33 @@ export interface BuildChangeTrustTxInput extends BaseTransactionBuildOptions {
   readonly operationSource?: string;
 }
 
+export interface BuildBumpSequenceTxInput extends BaseTransactionBuildOptions {
+  /** Absolute sequence number to bump to (unsigned decimal string, `0..9223372036854775807`). */
+  readonly bumpTo: string;
+  /** Optional operation-level source account (`G...`); omitted when unset. */
+  readonly operationSource?: string;
+}
+
+export interface TrustLineFlagsInput {
+  /** Authorize trustor to transact with the asset (flag 1). */
+  readonly authorized?: boolean;
+  /** Authorize trustor to maintain liabilities only (flag 2; mutually exclusive with `authorized`). */
+  readonly authorizedToMaintainLiabilities?: boolean;
+  /** Enable clawback on this trustline (flag 4). */
+  readonly clawbackEnabled?: boolean;
+}
+
+export interface BuildSetTrustlineFlagsTxInput extends BaseTransactionBuildOptions {
+  /** Trustor account (`G...`) whose trustline flags change; must differ from the effective source. */
+  readonly trustor: string;
+  /** Issued trustline asset (native and pool-share assets are rejected at this layer). */
+  readonly asset: IssuedAssetRef;
+  /** Non-empty flag map; each present flag sets (true) or clears (false) its bit. */
+  readonly flags: TrustLineFlagsInput;
+  /** Optional operation-level source account (`G...`); omitted when unset. */
+  readonly operationSource?: string;
+}
+
 export interface BuildPaymentTxInput extends BaseTransactionBuildOptions {
   readonly destination: string;
   readonly asset: ClassicAssetRef;
@@ -289,7 +318,9 @@ export type ClassicOperationInput =
   | ({ readonly kind: "payment" } & Omit<BuildPaymentTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "createClaimableBalance" } & Omit<BuildCreateClaimableBalanceTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "claimClaimableBalance" } & Omit<BuildClaimClaimableBalanceTxInput, keyof BaseTransactionBuildOptions>)
-  | ({ readonly kind: "manageData" } & Omit<BuildManageDataTxInput, keyof BaseTransactionBuildOptions>);
+  | ({ readonly kind: "manageData" } & Omit<BuildManageDataTxInput, keyof BaseTransactionBuildOptions>)
+  | ({ readonly kind: "bumpSequence" } & Omit<BuildBumpSequenceTxInput, keyof BaseTransactionBuildOptions>)
+  | ({ readonly kind: "setTrustlineFlags" } & Omit<BuildSetTrustlineFlagsTxInput, keyof BaseTransactionBuildOptions>);
 
 export interface BuildMultiOperationTxInput extends BaseTransactionBuildOptions {
   /** Ordered list of 1..100 classic operations to include in a single unsigned transaction. */
@@ -865,6 +896,178 @@ function prepareChangeTrustOperation(
   };
 }
 
+function prepareBumpSequenceOperation(
+  input: Omit<BuildBumpSequenceTxInput, keyof BaseTransactionBuildOptions>,
+): PreparedOperation {
+  if (typeof input.bumpTo !== "string" || !UNSIGNED_INTEGER_PATTERN.test(input.bumpTo)) {
+    throw new InvalidInputError(
+      "bumpTo must be a non-negative integer decimal string.",
+    );
+  }
+  const bumpTo = BigInt(input.bumpTo);
+  if (bumpTo > MAX_INT64_STROOPS) {
+    throw new InvalidInputError(
+      `bumpTo must be between 0 and ${MAX_INT64_STROOPS.toString()}.`,
+    );
+  }
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+  const operation = Operation.bumpSequence({
+    bumpTo: bumpTo.toString(),
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}),
+  });
+  return {
+    operation,
+    ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}),
+  };
+}
+
+const TRUSTLINE_FLAG_NAMES: readonly (keyof TrustLineFlagsInput)[] = [
+  "authorized",
+  "authorizedToMaintainLiabilities",
+  "clawbackEnabled",
+];
+
+function prepareSetTrustlineFlagsOperation(
+  input: Omit<BuildSetTrustlineFlagsTxInput, keyof BaseTransactionBuildOptions>,
+  effectiveSourceAccountId?: string,
+): PreparedOperation {
+  assertValidPublicKey(input.trustor, "Trustor account");
+  if ((input.asset as { readonly type?: unknown } | undefined)?.type !== "issued") {
+    throw new InvalidInputError(
+      "SetTrustlineFlags requires an issued asset; native and pool-share assets are not supported at this layer.",
+    );
+  }
+  const { sdkAsset } = toSdkClassicAsset(input.asset);
+  assertRuntimeObject(input.flags, "Trustline flags must be a non-null object.");
+  const flagKeys = Object.keys(input.flags);
+  if (flagKeys.length === 0) {
+    throw new InvalidInputError(
+      "Trustline flags must specify at least one flag to set or clear.",
+    );
+  }
+  for (const key of flagKeys) {
+    if (!(TRUSTLINE_FLAG_NAMES as readonly string[]).includes(key)) {
+      throw new InvalidInputError(
+        "Trustline flags may only include authorized, authorizedToMaintainLiabilities, or clawbackEnabled.",
+      );
+    }
+    const value: unknown = input.flags[key as keyof TrustLineFlagsInput];
+    if (value !== undefined && typeof value !== "boolean") {
+      throw new InvalidInputError("Trustline flag values must be booleans.");
+    }
+  }
+  if (
+    input.flags.authorized === true &&
+    input.flags.authorizedToMaintainLiabilities === true
+  ) {
+    throw new InvalidInputError(
+      "Trustline flags authorized and authorizedToMaintainLiabilities are mutually exclusive.",
+    );
+  }
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+  const effectiveSource = operationSourceAccount ?? effectiveSourceAccountId;
+  if (effectiveSource !== undefined && effectiveSource === input.trustor) {
+    throw new InvalidInputError(
+      "SetTrustlineFlags trustor must differ from the operation source.",
+    );
+  }
+  // Protocol: only the asset issuer itself may set trustline flags
+  // (SET_TRUST_LINE_FLAGS_MALFORMED otherwise).
+  if (effectiveSource !== undefined && input.asset.issuer !== effectiveSource) {
+    throw new InvalidInputError(
+      "SetTrustlineFlags asset issuer must equal the operation source.",
+    );
+  }
+  const operation = Operation.setTrustLineFlags({
+    trustor: input.trustor,
+    asset: sdkAsset,
+    flags: {
+      ...(input.flags.authorized !== undefined ? { authorized: input.flags.authorized } : {}),
+      ...(input.flags.authorizedToMaintainLiabilities !== undefined
+        ? { authorizedToMaintainLiabilities: input.flags.authorizedToMaintainLiabilities }
+        : {}),
+      ...(input.flags.clawbackEnabled !== undefined
+        ? { clawbackEnabled: input.flags.clawbackEnabled }
+        : {}),
+    },
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}),
+  });
+  return {
+    operation,
+    ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}),
+  };
+}
+
+/**
+ * Builds an unsigned Stellar `bumpSequence` transaction. Does not sign or submit.
+ *
+ * @see https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#bump-sequence
+ */
+export async function buildBumpSequenceTransaction(
+  input: BuildBumpSequenceTxInput,
+): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "bumpSequence input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = prepareBumpSequenceOperation(input);
+  const resolvedSource = await resolveSourceAccount(network, input.sourceAccount);
+
+  return buildUnsignedSingleOpTransaction({
+    network,
+    passphrase,
+    sourceAccount: resolvedSource,
+    operationType: "bumpSequence",
+    operation: prepared.operation,
+    ...(prepared.operationSourceAccount !== undefined
+      ? { operationSourceAccount: prepared.operationSourceAccount }
+      : {}),
+    feeStroops,
+    timeoutSeconds,
+  });
+}
+
+/**
+ * Builds an unsigned Stellar `setTrustlineFlags` transaction for an issued
+ * asset (issuer-only; supersedes deprecated `allowTrust`). Does not sign or submit.
+ *
+ * @see https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-trustline-flags
+ */
+export async function buildSetTrustlineFlagsTransaction(
+  input: BuildSetTrustlineFlagsTxInput,
+): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "setTrustlineFlags input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = prepareSetTrustlineFlagsOperation(input);
+  const resolvedSource = await resolveSourceAccount(network, input.sourceAccount);
+  const effectiveSource = prepared.operationSourceAccount ?? resolvedSource.accountId;
+  if (effectiveSource === input.trustor) {
+    throw new InvalidInputError(
+      "SetTrustlineFlags trustor must differ from the operation source.",
+    );
+  }
+  if (effectiveSource !== input.asset.issuer) {
+    throw new InvalidInputError(
+      "SetTrustlineFlags asset issuer must equal the operation source.",
+    );
+  }
+
+  return buildUnsignedSingleOpTransaction({
+    network,
+    passphrase,
+    sourceAccount: resolvedSource,
+    operationType: "setTrustlineFlags",
+    operation: prepared.operation,
+    ...(prepared.operationSourceAccount !== undefined
+      ? { operationSourceAccount: prepared.operationSourceAccount }
+      : {}),
+    feeStroops,
+    timeoutSeconds,
+  });
+}
+
 /**
  * Builds an unsigned Stellar `changeTrust` transaction for an issued asset.
  * Passing `limit: "0"` removes an existing trustline when the asset balance is zero.
@@ -1220,7 +1423,11 @@ export async function buildManageDataTransaction(
   });
 }
 
-function prepareClassicOperation(op: ClassicOperationInput, index: number): {
+function prepareClassicOperation(
+  op: ClassicOperationInput,
+  index: number,
+  txSourceAccountId?: string,
+): {
   kind: ClassicOperationType;
   prepared: PreparedOperation;
 } {
@@ -1246,9 +1453,16 @@ function prepareClassicOperation(op: ClassicOperationInput, index: number): {
       };
     case "manageData":
       return { kind: "manageData", prepared: prepareManageDataOperation(op) };
+    case "bumpSequence":
+      return { kind: "bumpSequence", prepared: prepareBumpSequenceOperation(op) };
+    case "setTrustlineFlags":
+      return {
+        kind: "setTrustlineFlags",
+        prepared: prepareSetTrustlineFlagsOperation(op, txSourceAccountId),
+      };
     default:
       throw new InvalidInputError(
-        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", "payment", "manageData", "createClaimableBalance", or "claimClaimableBalance".`,
+        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", "payment", "manageData", "createClaimableBalance", "claimClaimableBalance", "bumpSequence", or "setTrustlineFlags".`,
       );
   }
 }
@@ -1297,7 +1511,11 @@ export async function buildClassicOperationsTransaction(
   let hasPayment = false;
 
   for (const [index, rawOp] of operations.entries()) {
-    const { kind, prepared } = prepareClassicOperation(rawOp, index);
+    const { kind, prepared } = prepareClassicOperation(
+      rawOp,
+      index,
+      input.sourceAccount.accountId,
+    );
     if (kind === "payment") {
       hasPayment = true;
     }
