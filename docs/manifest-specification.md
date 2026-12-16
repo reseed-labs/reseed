@@ -182,7 +182,7 @@ Declares trustline flag changes managed via `setTrustlineFlags` (ADR-0011 T1; su
 - `asset` (required): declared issued asset alias (`"native"` is rejected with `INVALID_ENUM`).
 - `flags` (required): non-empty map over `authorized` (bit 1), `authorizedToMaintainLiabilities` (bit 2), and `clawbackEnabled` (bit 4), each boolean (`true` sets, `false` clears). `authorized` and `authorizedToMaintainLiabilities` are mutually exclusive (`INVALID_TRUSTLINE_FLAGS`). `(issuer, trustor, asset)` declarations must be unique (`DUPLICATE_TRUSTLINE_FLAGS`).
 
-Planner steps and reconciliation for §§4.10–4.11 land in the next T1 child; this contract stage validates and resolves declarations without emitting plan steps.
+Planner step IDs are index-based (`bump:<index>`, `trustline-flags:<index>`). Bump steps depend on their target account; trustline-flag steps depend on issuer, trustor, and the issued asset. Reconciliation is ledger-truth based: a bump is `present` when the account sequence is already at or beyond `bumpTo` (otherwise `drifted`/`missing` with a `bumpSequence` action); trustline flags compare each declared bit against the decoded trustline entry (`present` when all declared bits match, otherwise `drifted` with a `setTrustlineFlags` action; missing trustline → `missing`). Unresolvable public keys and RPC failures reconcile as `unknown`. CLI execution wiring is a follow-up T1 child and fails closed until then.
 
 ---
 
@@ -191,7 +191,7 @@ Planner steps and reconciliation for §§4.10–4.11 land in the next T1 child; 
 `buildExecutionPlan(resolved)` constructs a directed acyclic graph (DAG) with stable Kahn topological ordering (`(stageOrder, declarationIndex, id)`):
 
 1. **Account split (`account:<alias>` vs `account-options:<alias>`):** Account creation/funding and `setOptions` are separate nodes so mutual configurations (such as a funder adding a funded account as a secondary signer) do not create false cycles.
-2. **Stage tie-breaking order:** `account` (`0`) -> `accountOptions` (`1`) -> `asset` (`2`) -> `trustline` (`3`) -> `dataEntry` (`4`) -> `sac` (`5`) -> `payment` (`6`) -> `claimableBalance` (`7`) -> `claimableClaim` (`8`).
+2. **Stage tie-breaking order:** `account` (`0`) -> `accountOptions` (`1`) -> `bumpSequence` (`2`) -> `asset` (`3`) -> `trustline` (`4`) -> `trustlineFlags` (`5`) -> `dataEntry` (`6`) -> `sac` (`7`) -> `payment` (`8`) -> `claimableBalance` (`9`) -> `claimableClaim` (`10`).
 3. **Issued-asset payment trustline prerequisites:** Before emitting a valid plan, every issued-asset payment requires active (`limit !== "0"`) trustlines declared in `trustlines[]` for any non-issuer sender (`payment.from`) and non-issuer recipient (`payment.to`); the asset's issuer account is exempt (`PLAN_MISSING_DEPENDENCY` if missing).
 4. **Cycle & missing dependency detection:** Cyclic funding graphs (e.g. `a` funded by `b` funded by `a`) fail cleanly with `PLAN_DEPENDENCY_CYCLE` and an ordered `cyclePath`; unresolved dependencies emit `PLAN_MISSING_DEPENDENCY`.
 

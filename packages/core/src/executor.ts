@@ -574,6 +574,8 @@ export const EXECUTOR_STEP_KINDS = [
   "payment",
   "claimableBalance",
   "claimableClaim",
+  "bumpSequence",
+  "trustlineFlags",
 ] as const satisfies readonly ExecutionPlanStepKind[];
 
 export const EXECUTOR_ACTION_KINDS = [
@@ -585,6 +587,8 @@ export const EXECUTOR_ACTION_KINDS = [
   "payment",
   "createClaimableBalance",
   "claimClaimableBalance",
+  "bumpSequence",
+  "setTrustlineFlags",
 ] as const;
 
 export type ExecutorActionKind = (typeof EXECUTOR_ACTION_KINDS)[number];

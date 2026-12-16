@@ -150,7 +150,9 @@ export type PlannedActionKind =
   | "delete"
   | "payment"
   | "createClaimableBalance"
-  | "claimClaimableBalance";
+  | "claimClaimableBalance"
+  | "bumpSequence"
+  | "setTrustlineFlags";
 
 export interface ReconciliationAction {
   readonly kind: PlannedActionKind;
@@ -1432,6 +1434,130 @@ export async function reconcileExecutionPlan(
           reasons.push(
             `Data entry "${step.entry.name}" on account "${step.entry.account}" exists with a different value.`,
           );
+        }
+        break;
+      }
+
+      case "bumpSequence": {
+        const accountId = accountAddressByAlias.get(step.bump.account);
+        resolvedTargetAddress = accountId;
+        if (accountId === undefined) {
+          status = "unknown";
+          reasons.push("Account public key unavailable without rootSeed.");
+          break;
+        }
+        const lookup = await loadAccount(accountId, step);
+        if (!lookup.ok) {
+          status = "unknown";
+          reasons.push(`Account unavailable: ${lookup.errorMessage ?? "RPC error"}.`);
+          break;
+        }
+        if (lookup.value === null) {
+          status = "missing";
+          action = stepAction(
+            step,
+            "bumpSequence",
+            `Bump sequence for account "${step.bump.account}" to ${step.bump.bumpTo}.`,
+            accountId,
+          );
+          reasons.push(`Account "${step.bump.account}" does not exist on ledger.`);
+          break;
+        }
+        if (BigInt(lookup.value.sequence) >= BigInt(step.bump.bumpTo)) {
+          status = "present";
+          reasons.push(
+            `Account sequence ${lookup.value.sequence} is already at or beyond bump target ${step.bump.bumpTo}.`,
+          );
+        } else {
+          status = "drifted";
+          action = stepAction(
+            step,
+            "bumpSequence",
+            `Bump sequence for account "${step.bump.account}" to ${step.bump.bumpTo}.`,
+            accountId,
+          );
+          reasons.push(
+            `Account sequence ${lookup.value.sequence} is below bump target ${step.bump.bumpTo}.`,
+          );
+        }
+        break;
+      }
+
+      case "trustlineFlags": {
+        const trustorId = accountAddressByAlias.get(step.change.trustor);
+        const issuerId = accountAddressByAlias.get(step.change.issuer);
+        resolvedTargetAddress = trustorId;
+        if (trustorId === undefined) {
+          status = "unknown";
+          reasons.push("Trustor public key unavailable without rootSeed.");
+          break;
+        }
+        if (issuerId === undefined) {
+          status = "unknown";
+          reasons.push("Issuer public key unavailable without rootSeed.");
+          break;
+        }
+        const lookup = await loadTrustline(
+          trustorId,
+          {
+            type: "issued",
+            code: step.change.resolvedAsset.code,
+            issuer: issuerId,
+          },
+          step,
+        );
+        if (!lookup.ok) {
+          status = "unknown";
+          reasons.push(`Trustline unavailable: ${lookup.errorMessage ?? "RPC error"}.`);
+          break;
+        }
+        if (lookup.value === null) {
+          status = "missing";
+          action = stepAction(
+            step,
+            "setTrustlineFlags",
+            `Set trustline flags for trustor "${step.change.trustor}" asset "${step.change.asset}".`,
+            trustorId,
+          );
+          reasons.push(
+            `Trustline for trustor "${step.change.trustor}" and asset "${step.change.asset}" does not exist on ledger.`,
+          );
+          break;
+        }
+        const flagDefs = [
+          ["authorized", 1],
+          ["authorizedToMaintainLiabilities", 2],
+          ["clawbackEnabled", 4],
+        ] as const;
+        const flagDrifts: string[] = [];
+        for (const [flagName, bit] of flagDefs) {
+          const desired = step.change.flags[flagName];
+          if (desired === undefined) {
+            continue;
+          }
+          const actual = (lookup.value.flags & bit) !== 0;
+          if (desired && !actual) {
+            flagDrifts.push(`Trustline flag "${flagName}" is not set on ledger (expected set).`);
+          } else if (!desired && actual) {
+            flagDrifts.push(
+              `Trustline flag "${flagName}" is still set on ledger (expected cleared).`,
+            );
+          }
+        }
+        if (flagDrifts.length === 0) {
+          status = "present";
+          reasons.push(
+            `Trustline flags for trustor "${step.change.trustor}" and asset "${step.change.asset}" match the manifest.`,
+          );
+        } else {
+          status = "drifted";
+          action = stepAction(
+            step,
+            "setTrustlineFlags",
+            `Set trustline flags for trustor "${step.change.trustor}" asset "${step.change.asset}".`,
+            trustorId,
+          );
+          reasons.push(...flagDrifts);
         }
         break;
       }

@@ -345,7 +345,7 @@ describe("bumpSequences/trustlineFlags resolver contract (ADR-0011 T1)", () => {
     );
   });
 
-  it("leaves planner output unchanged at this stage (steps land in the next T1 child)", () => {
+  it("plans index-based bump and trustline-flags steps (planner child)", () => {
     const withNew = validateAndBuildExecutionPlan(
       base({
         bumpSequences: [{ account: "admin", bumpTo: "42" }],
@@ -355,9 +355,15 @@ describe("bumpSequences/trustlineFlags resolver contract (ADR-0011 T1)", () => {
       }),
     );
     const withoutNew = validateAndBuildExecutionPlan(base());
-    expect(withNew.steps.map((step) => step.id)).toEqual(
-      withoutNew.steps.map((step) => step.id),
+    const newSteps = withNew.steps.filter(
+      (step) => step.kind === "bumpSequence" || step.kind === "trustlineFlags",
     );
+    expect(newSteps.map((step) => step.id)).toEqual(["bump:0", "trustline-flags:0"]);
+    expect(
+      withNew.steps
+        .filter((step) => step.kind !== "bumpSequence" && step.kind !== "trustlineFlags")
+        .map((step) => step.id),
+    ).toEqual(withoutNew.steps.map((step) => step.id));
     expect(withNew.manifest.bumpSequences).toEqual([{ account: "admin", bumpTo: "42" }]);
     expect(withNew.manifest.trustlineFlags).toHaveLength(1);
   });

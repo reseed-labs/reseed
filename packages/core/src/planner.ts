@@ -17,6 +17,7 @@ import type {
 import {
   resolveManifestReferences,
   validateAndResolveManifest,
+  type ResolvedBumpSequence,
   type ResolvedClaimableBalance,
   type ResolvedClaimableClaim,
   type ResolvedIssuedAsset,
@@ -24,13 +25,16 @@ import {
   type ResolvedPayment,
   type ResolvedSacDeclaration,
   type ResolvedTrustline,
+  type ResolvedTrustlineFlagChange,
 } from "./resolver.js";
 
 export type ExecutionPlanStepKind =
   | "account"
   | "accountOptions"
+  | "bumpSequence"
   | "asset"
   | "trustline"
+  | "trustlineFlags"
   | "dataEntry"
   | "sac"
   | "payment"
@@ -40,13 +44,15 @@ export type ExecutionPlanStepKind =
 const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
   account: 0,
   accountOptions: 1,
-  asset: 2,
-  trustline: 3,
-  dataEntry: 4,
-  sac: 5,
-  payment: 6,
-  claimableBalance: 7,
-  claimableClaim: 8,
+  bumpSequence: 2,
+  asset: 3,
+  trustline: 4,
+  trustlineFlags: 5,
+  dataEntry: 6,
+  sac: 7,
+  payment: 8,
+  claimableBalance: 9,
+  claimableClaim: 10,
 };
 
 export interface AccountPlanStep {
@@ -141,6 +147,26 @@ export interface ClaimableClaimPlanStep {
   readonly claim: ResolvedClaimableClaim;
 }
 
+export interface BumpSequencePlanStep {
+  readonly id: string;
+  readonly kind: "bumpSequence";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly bump: ResolvedBumpSequence;
+}
+
+export interface TrustlineFlagsPlanStep {
+  readonly id: string;
+  readonly kind: "trustlineFlags";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly change: ResolvedTrustlineFlagChange;
+}
+
 export type ExecutionPlanStep =
   | AccountPlanStep
   | AccountOptionsPlanStep
@@ -150,7 +176,9 @@ export type ExecutionPlanStep =
   | SacPlanStep
   | PaymentPlanStep
   | ClaimableBalancePlanStep
-  | ClaimableClaimPlanStep;
+  | ClaimableClaimPlanStep
+  | BumpSequencePlanStep
+  | TrustlineFlagsPlanStep;
 
 /**
  * Deterministic, side-effect-free execution plan produced by the DAG planner.
@@ -183,6 +211,8 @@ type DraftStep = (
   | Omit<DataEntryPlanStep, "wave" | "dependsOn">
   | Omit<ClaimableBalancePlanStep, "wave" | "dependsOn">
   | Omit<ClaimableClaimPlanStep, "wave" | "dependsOn">
+  | Omit<BumpSequencePlanStep, "wave" | "dependsOn">
+  | Omit<TrustlineFlagsPlanStep, "wave" | "dependsOn">
   | Omit<SacPlanStep, "wave" | "dependsOn">
   | Omit<PaymentPlanStep, "wave" | "dependsOn">
 ) & {
@@ -287,6 +317,26 @@ function finalizePlanStep(
         wave,
         claim: draft.claim,
       };
+    case "bumpSequence":
+      return {
+        id: draft.id,
+        kind: draft.kind,
+        path: draft.path,
+        declarationIndex: draft.declarationIndex,
+        dependsOn,
+        wave,
+        bump: draft.bump,
+      };
+    case "trustlineFlags":
+      return {
+        id: draft.id,
+        kind: draft.kind,
+        path: draft.path,
+        declarationIndex: draft.declarationIndex,
+        dependsOn,
+        wave,
+        change: draft.change,
+      };
   }
 }
 
@@ -320,6 +370,14 @@ export function dataEntryNodeId(index: number): string {
 
 export function claimableBalanceNodeId(index: number): string {
   return `claimable:${String(index)}`;
+}
+
+export function bumpSequenceNodeId(index: number): string {
+  return `bump:${String(index)}`;
+}
+
+export function trustlineFlagsNodeId(index: number): string {
+  return `trustline-flags:${String(index)}`;
 }
 
 export function claimableClaimNodeId(index: number): string {
@@ -498,6 +556,18 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
     }
   }
 
+  // 1b. Bump sequences depend on their target account (creation/funding first).
+  for (const bump of canonical.bumpSequences) {
+    draftSteps.push({
+      id: bumpSequenceNodeId(bump.index),
+      kind: "bumpSequence",
+      path: `bumpSequences[${String(bump.index)}]`,
+      declarationIndex: bump.index,
+      rawDeps: [accountNodeId(bump.account)],
+      bump,
+    });
+  }
+
   // 2. Issued assets depend on their issuer account.
   for (const asset of canonical.assets) {
     draftSteps.push({
@@ -519,6 +589,22 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
       declarationIndex: trustline.index,
       rawDeps: [accountNodeId(trustline.account), assetNodeId(trustline.resolvedAsset.alias)],
       trustline,
+    });
+  }
+
+  // 3b. Trustline flag changes depend on issuer, trustor, and the issued asset.
+  for (const change of canonical.trustlineFlags) {
+    draftSteps.push({
+      id: trustlineFlagsNodeId(change.index),
+      kind: "trustlineFlags",
+      path: `trustlineFlags[${String(change.index)}]`,
+      declarationIndex: change.index,
+      rawDeps: [
+        accountNodeId(change.issuer),
+        accountNodeId(change.trustor),
+        assetNodeId(change.resolvedAsset.alias),
+      ],
+      change,
     });
   }
 
