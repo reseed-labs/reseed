@@ -125,17 +125,6 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
       if (result.exitCode === CLI_EXIT_CODES.SUCCESS) {
         break;
       }
-      // TEMP DEBUG: surface the failed transaction's op-level result XDR.
-      try {
-        const parsed = JSON.parse(result.stdout) as { halt?: { txHash?: string } };
-        const txHash = parsed.halt?.txHash;
-        if (txHash !== undefined) {
-          const observation = await rpc.getTransactionStatus(txHash);
-          console.log(`DEBUG_FAILED_TX ${txHash} resultXdr=${observation.resultXdr ?? "none"}`);
-        }
-      } catch {
-        // best-effort debug only
-      }
       const latest = await rpc.getLatestLedger();
       await instance.waitForNextLedgers(latest.sequence + 2, 60_000);
     }
