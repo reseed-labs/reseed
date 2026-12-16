@@ -148,33 +148,47 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
   }
 
   it("bumps the account sequence to the absolute target in one apply", async () => {
+    // Quickstart friendbot accounts start at sequence 2^36, so the target
+    // must exceed it for the bump to be a real (submitted) bump.
     const result = await applyManifest(
       "bump",
       baseManifest({
-        bumpSequences: [{ account: "admin", bumpTo: "1000000" }],
+        bumpSequences: [{ account: "admin", bumpTo: "100000000000" }],
       }),
     );
     expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
 
     const entry = await rpc.getAccountEntry(adminPk);
-    expect(entry?.sequence).toBe("1000000");
+    expect(entry?.sequence).toBe("100000000000");
   });
 
   it("creates the trustline then sets its flags in dependency order", async () => {
-    const result = await applyManifest(
-      "trustline-flags",
-      baseManifest({
-        trustlines: [{ account: "holder", asset: "usdc", limit: "100" }],
-        trustlineFlags: [
-          {
-            issuer: "admin",
-            trustor: "holder",
-            asset: "usdc",
-            flags: { authorized: true, clawbackEnabled: true },
-          },
-        ],
-      }),
-    );
+    const result = await applyManifest("trustline-flags", {
+      version: 1,
+      network: "quickstart",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [
+        {
+          alias: "admin",
+          source: "derived",
+          funding: { method: "friendbot" },
+          // Issuer must itself have the account-level clawback flag before
+          // per-trustline clawback can be enabled (CAP-0035).
+          options: { setFlags: ["clawbackEnabled"] },
+        },
+        { alias: "holder", source: "derived", funding: { method: "friendbot" } },
+      ],
+      assets: [{ alias: "usdc", code: "USDC", issuer: "admin" }],
+      trustlines: [{ account: "holder", asset: "usdc", limit: "100" }],
+      trustlineFlags: [
+        {
+          issuer: "admin",
+          trustor: "holder",
+          asset: "usdc",
+          flags: { authorized: true, clawbackEnabled: true },
+        },
+      ],
+    });
     expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
 
     const trustline = await rpc.getTrustlineEntry(holderPk, {
@@ -192,20 +206,30 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
   });
 
   it("re-applying the final manifest is idempotent", async () => {
-    const result = await applyManifest(
-      "trustline-flags-again",
-      baseManifest({
-        trustlines: [{ account: "holder", asset: "usdc", limit: "100" }],
-        trustlineFlags: [
-          {
-            issuer: "admin",
-            trustor: "holder",
-            asset: "usdc",
-            flags: { authorized: true, clawbackEnabled: true },
-          },
-        ],
-      }),
-    );
+    const result = await applyManifest("trustline-flags-again", {
+      version: 1,
+      network: "quickstart",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [
+        {
+          alias: "admin",
+          source: "derived",
+          funding: { method: "friendbot" },
+          options: { setFlags: ["clawbackEnabled"] },
+        },
+        { alias: "holder", source: "derived", funding: { method: "friendbot" } },
+      ],
+      assets: [{ alias: "usdc", code: "USDC", issuer: "admin" }],
+      trustlines: [{ account: "holder", asset: "usdc", limit: "100" }],
+      trustlineFlags: [
+        {
+          issuer: "admin",
+          trustor: "holder",
+          asset: "usdc",
+          flags: { authorized: true, clawbackEnabled: true },
+        },
+      ],
+    });
     expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
     const payload = JSON.parse(result.stdout) as {
       summary?: { present?: number; missing?: number; drifted?: number; unknown?: number };
