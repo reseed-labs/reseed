@@ -100,7 +100,7 @@ export type ClassicOperationType =
   | "setOptions"
   | "changeTrust"
   | "bumpSequence"
-  | "setTrustlineFlags"
+  | "setTrustLineFlags"
   | "payment"
   | "createClaimableBalance"
   | "claimClaimableBalance"
@@ -320,7 +320,7 @@ export type ClassicOperationInput =
   | ({ readonly kind: "claimClaimableBalance" } & Omit<BuildClaimClaimableBalanceTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "manageData" } & Omit<BuildManageDataTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "bumpSequence" } & Omit<BuildBumpSequenceTxInput, keyof BaseTransactionBuildOptions>)
-  | ({ readonly kind: "setTrustlineFlags" } & Omit<BuildSetTrustlineFlagsTxInput, keyof BaseTransactionBuildOptions>);
+  | ({ readonly kind: "setTrustLineFlags" } & Omit<BuildSetTrustlineFlagsTxInput, keyof BaseTransactionBuildOptions>);
 
 export interface BuildMultiOperationTxInput extends BaseTransactionBuildOptions {
   /** Ordered list of 1..100 classic operations to include in a single unsigned transaction. */
@@ -1058,7 +1058,7 @@ export async function buildSetTrustlineFlagsTransaction(
     network,
     passphrase,
     sourceAccount: resolvedSource,
-    operationType: "setTrustlineFlags",
+    operationType: "setTrustLineFlags",
     operation: prepared.operation,
     ...(prepared.operationSourceAccount !== undefined
       ? { operationSourceAccount: prepared.operationSourceAccount }
@@ -1455,14 +1455,14 @@ function prepareClassicOperation(
       return { kind: "manageData", prepared: prepareManageDataOperation(op) };
     case "bumpSequence":
       return { kind: "bumpSequence", prepared: prepareBumpSequenceOperation(op) };
-    case "setTrustlineFlags":
+    case "setTrustLineFlags":
       return {
-        kind: "setTrustlineFlags",
+        kind: "setTrustLineFlags",
         prepared: prepareSetTrustlineFlagsOperation(op, txSourceAccountId),
       };
     default:
       throw new InvalidInputError(
-        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", "payment", "manageData", "createClaimableBalance", "claimClaimableBalance", "bumpSequence", or "setTrustlineFlags".`,
+        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", "payment", "manageData", "createClaimableBalance", "claimClaimableBalance", "bumpSequence", or "setTrustLineFlags".`,
       );
   }
 }

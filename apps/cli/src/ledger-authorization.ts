@@ -115,6 +115,8 @@ function requiredWeightFor(
     case "createClaimableBalance":
       return entry.thresholds.medium;
     case "claimClaimableBalance":
+    case "bumpSequence":
+    case "setTrustLineFlags":
       return entry.thresholds.low;
     case "setOptions":
       if (operation.requiresHighThreshold === undefined) {

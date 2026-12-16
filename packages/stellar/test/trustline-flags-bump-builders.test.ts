@@ -116,7 +116,7 @@ describe("setTrustlineFlags unsigned builder (ADR-0011 T1)", () => {
       flags: { authorized: true, authorizedToMaintainLiabilities: false, clawbackEnabled: true },
     });
     expect(result.signed).toBe(false);
-    expect(result.operationType).toBe("setTrustlineFlags");
+    expect(result.operationType).toBe("setTrustLineFlags");
     const ops = plainOps(result.transactionXdr, result.networkPassphrase);
     expect(ops[0]?.["type"]).toBe("setTrustLineFlags");
     expect(ops[0]?.["trustor"]).toBe(TRUSTOR_ID);
@@ -219,7 +219,7 @@ describe("setTrustlineFlags unsigned builder (ADR-0011 T1)", () => {
       operationSource: OTHER_ISSUER_ID,
       flags: { authorized: true },
     });
-    expect(accepted.operationType).toBe("setTrustlineFlags");
+    expect(accepted.operationType).toBe("setTrustLineFlags");
     // Operation source differs from issuer even when transaction source is
     // the issuer: rejected (operation source is the effective source).
     await expect(
@@ -243,14 +243,14 @@ describe("classic multi-operation integration (ADR-0011 T1)", () => {
       operations: [
         { kind: "bumpSequence", bumpTo: "50" },
         {
-          kind: "setTrustlineFlags",
+          kind: "setTrustLineFlags",
           trustor: TRUSTOR_ID,
           asset: { type: "issued", code: "USDC", issuer: ISSUER_ID },
           flags: { authorized: true },
         },
       ],
     });
-    expect(result.operationTypes).toEqual(["bumpSequence", "setTrustlineFlags"]);
+    expect(result.operationTypes).toEqual(["bumpSequence", "setTrustLineFlags"]);
     expect(result.predictedClaimableBalanceIds).toEqual([null, null]);
     const ops = plainOps(result.transactionXdr, result.networkPassphrase);
     expect(ops.map((op) => op["type"])).toEqual(["bumpSequence", "setTrustLineFlags"]);
@@ -264,7 +264,7 @@ describe("classic multi-operation integration (ADR-0011 T1)", () => {
         sourceAccount: snapshotSource,
         operations: [
           {
-            kind: "setTrustlineFlags",
+            kind: "setTrustLineFlags",
             trustor: TRUSTOR_ID,
             asset: { type: "issued", code: "USDC", issuer: OTHER_ISSUER_ID },
             flags: { authorized: true },
@@ -278,7 +278,7 @@ describe("classic multi-operation integration (ADR-0011 T1)", () => {
       sourceAccount: snapshotSource,
       operations: [
         {
-          kind: "setTrustlineFlags",
+          kind: "setTrustLineFlags",
           trustor: TRUSTOR_ID,
           asset: { type: "issued", code: "USDC", issuer: OTHER_ISSUER_ID },
           operationSource: OTHER_ISSUER_ID,
@@ -286,7 +286,7 @@ describe("classic multi-operation integration (ADR-0011 T1)", () => {
         },
       ],
     });
-    expect(accepted.operationTypes).toEqual(["setTrustlineFlags"]);
+    expect(accepted.operationTypes).toEqual(["setTrustLineFlags"]);
   });
 
   it("rejects multi-op setTrustlineFlags when the operation source differs from the issuer (tx source is issuer)", async () => {
@@ -299,7 +299,7 @@ describe("classic multi-operation integration (ADR-0011 T1)", () => {
         sourceAccount: { kind: "snapshot", accountId: OTHER_ISSUER_ID, sequence: "10" },
         operations: [
           {
-            kind: "setTrustlineFlags",
+            kind: "setTrustLineFlags",
             trustor: TRUSTOR_ID,
             asset: { type: "issued", code: "USDC", issuer: OTHER_ISSUER_ID },
             operationSource: SOURCE_ID,
@@ -317,7 +317,7 @@ describe("classic multi-operation integration (ADR-0011 T1)", () => {
         sourceAccount: { kind: "snapshot", accountId: TRUSTOR_ID, sequence: "10" },
         operations: [
           {
-            kind: "setTrustlineFlags",
+            kind: "setTrustLineFlags",
             trustor: TRUSTOR_ID,
             asset: { type: "issued", code: "USDC", issuer: ISSUER_ID },
             flags: { authorized: true },

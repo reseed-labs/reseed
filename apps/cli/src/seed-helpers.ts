@@ -16,6 +16,7 @@ import {
   STELLAR_ACCOUNT_FLAGS,
   SourceAccountNotFoundError,
   UnsupportedNetworkError,
+  buildBumpSequenceTransaction,
   buildChangeTrustTransaction,
   buildClaimClaimableBalanceTransaction,
   buildCreateAccountTransaction,
@@ -23,6 +24,7 @@ import {
   buildDeploySacTransaction,
   buildClassicOperationsTransaction,
   buildManageDataTransaction,
+  buildSetTrustlineFlagsTransaction,
   deriveAccountPublicKey,
   type ClassicAssetRef,
   type ClassicOperationInput,
@@ -46,7 +48,9 @@ export interface BuiltUnsignedStepOutput {
     | "deploySac"
     | "delete"
     | "createClaimableBalance"
-    | "claimClaimableBalance";
+    | "claimClaimableBalance"
+    | "bumpSequence"
+    | "setTrustlineFlags";
   readonly status: "built" | "deferred" | "failed";
   readonly errorCode?: UnsignedBuildErrorCode;
   readonly reason?: string;
@@ -276,7 +280,9 @@ export async function buildPendingUnsignedTransactions(
       action.kind !== "deploySac" &&
       action.kind !== "delete" &&
       action.kind !== "createClaimableBalance" &&
-      action.kind !== "claimClaimableBalance"
+      action.kind !== "claimClaimableBalance" &&
+      action.kind !== "bumpSequence" &&
+      action.kind !== "setTrustlineFlags"
     ) {
       continue;
     }
@@ -586,6 +592,74 @@ export async function buildPendingUnsignedTransactions(
           stepId: step.id,
           path: step.path,
           actionKind: "claimClaimableBalance",
+          status: "built",
+          transactions: [tx],
+        });
+        continue;
+      }
+
+      if (step.kind === "bumpSequence") {
+        precursorAlias = step.bump.account;
+        const accountId = addresses.get(step.bump.account);
+        if (accountId === undefined) {
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "bumpSequence",
+            status: "failed",
+            errorCode: "BUILDER_ERROR",
+            reason: "Bump sequence account address unavailable.",
+            transactions: [],
+          });
+          continue;
+        }
+        const tx = await buildBumpSequenceTransaction({
+          network: plan.network,
+          sourceAccount: { kind: "rpc", accountId, rpcClient: rpcProvider },
+          bumpTo: step.bump.bumpTo,
+        });
+        results.push({
+          stepId: step.id,
+          path: step.path,
+          actionKind: "bumpSequence",
+          status: "built",
+          transactions: [tx],
+        });
+        continue;
+      }
+
+      if (step.kind === "trustlineFlags") {
+        precursorAlias = step.change.issuer;
+        const issuerId = addresses.get(step.change.issuer);
+        const trustorId = addresses.get(step.change.trustor);
+        const assetIssuerId = addresses.get(step.change.resolvedAsset.issuer);
+        if (issuerId === undefined || trustorId === undefined || assetIssuerId === undefined) {
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "setTrustlineFlags",
+            status: "failed",
+            errorCode: "BUILDER_ERROR",
+            reason: "Trustline flag issuer, trustor, or asset issuer address unavailable.",
+            transactions: [],
+          });
+          continue;
+        }
+        const tx = await buildSetTrustlineFlagsTransaction({
+          network: plan.network,
+          sourceAccount: { kind: "rpc", accountId: issuerId, rpcClient: rpcProvider },
+          trustor: trustorId,
+          asset: {
+            type: "issued",
+            code: step.change.resolvedAsset.code,
+            issuer: assetIssuerId,
+          },
+          flags: step.change.flags,
+        });
+        results.push({
+          stepId: step.id,
+          path: step.path,
+          actionKind: "setTrustlineFlags",
           status: "built",
           transactions: [tx],
         });
