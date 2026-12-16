@@ -101,6 +101,8 @@ export type ClassicOperationType =
   | "changeTrust"
   | "bumpSequence"
   | "setTrustLineFlags"
+  | "pathPaymentStrictSend"
+  | "pathPaymentStrictReceive"
   | "payment"
   | "createClaimableBalance"
   | "claimClaimableBalance"
@@ -273,6 +275,38 @@ export interface BuildManageDataTxInput extends BaseTransactionBuildOptions {
   readonly operationSource?: string;
 }
 
+export interface BuildPathPaymentStrictSendTxInput extends BaseTransactionBuildOptions {
+  /** Asset deducted from the sender. */
+  readonly sendAsset: ClassicAssetRef;
+  /** Positive decimal amount of `sendAsset` to deduct (excluding fees). */
+  readonly sendAmount: string;
+  readonly destination: string;
+  /** Asset the destination receives. */
+  readonly destAsset: ClassicAssetRef;
+  /** Non-negative minimum amount of `destAsset` the destination must receive. */
+  readonly destMin: string;
+  /** Explicit intermediate assets (0..5); Reseed performs no pathfinding. */
+  readonly path?: readonly ClassicAssetRef[];
+  /** Optional operation-level source account (`G...`); omitted when unset. */
+  readonly operationSource?: string;
+}
+
+export interface BuildPathPaymentStrictReceiveTxInput extends BaseTransactionBuildOptions {
+  /** Asset deducted from the sender. */
+  readonly sendAsset: ClassicAssetRef;
+  /** Positive decimal maximum amount of `sendAsset` to deduct. */
+  readonly sendMax: string;
+  readonly destination: string;
+  /** Asset the destination receives. */
+  readonly destAsset: ClassicAssetRef;
+  /** Positive decimal amount of `destAsset` the destination receives. */
+  readonly destAmount: string;
+  /** Explicit intermediate assets (0..5); Reseed performs no pathfinding. */
+  readonly path?: readonly ClassicAssetRef[];
+  /** Optional operation-level source account (`G...`); omitted when unset. */
+  readonly operationSource?: string;
+}
+
 export interface BuildDeploySacTxInput extends BaseTransactionBuildOptions {
   readonly asset: ClassicAssetRef;
   /** Optional operation-level source account (`G...`); omitted when unset. */
@@ -320,7 +354,9 @@ export type ClassicOperationInput =
   | ({ readonly kind: "claimClaimableBalance" } & Omit<BuildClaimClaimableBalanceTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "manageData" } & Omit<BuildManageDataTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "bumpSequence" } & Omit<BuildBumpSequenceTxInput, keyof BaseTransactionBuildOptions>)
-  | ({ readonly kind: "setTrustLineFlags" } & Omit<BuildSetTrustlineFlagsTxInput, keyof BaseTransactionBuildOptions>);
+  | ({ readonly kind: "setTrustLineFlags" } & Omit<BuildSetTrustlineFlagsTxInput, keyof BaseTransactionBuildOptions>)
+  | ({ readonly kind: "pathPaymentStrictSend" } & Omit<BuildPathPaymentStrictSendTxInput, keyof BaseTransactionBuildOptions>)
+  | ({ readonly kind: "pathPaymentStrictReceive" } & Omit<BuildPathPaymentStrictReceiveTxInput, keyof BaseTransactionBuildOptions>);
 
 export interface BuildMultiOperationTxInput extends BaseTransactionBuildOptions {
   /** Ordered list of 1..100 classic operations to include in a single unsigned transaction. */
@@ -1122,6 +1158,152 @@ function preparePaymentOperation(
   };
 }
 
+/** Maximum intermediate assets in an explicit path (official docs: paths of length 5 or shorter). */
+const MAX_PATH_ASSETS = 5;
+
+function preparePath(
+  path: readonly ClassicAssetRef[] | undefined,
+): ReturnType<typeof toSdkClassicAsset>["sdkAsset"][] {
+  if (path === undefined) {
+    return [];
+  }
+  if (!Array.isArray(path)) {
+    throw new InvalidInputError("Path must be an array of assets.");
+  }
+  // Re-annotate: Array.isArray narrowing widens readonly arrays to any[].
+  const entries: readonly ClassicAssetRef[] = path;
+  if (entries.length > MAX_PATH_ASSETS) {
+    throw new InvalidInputError(
+      `Path must contain at most ${String(MAX_PATH_ASSETS)} intermediate assets.`,
+    );
+  }
+  return entries.map((asset) => toSdkClassicAsset(asset).sdkAsset);
+}
+
+function preparePathPaymentStrictSendOperation(
+  input: Omit<BuildPathPaymentStrictSendTxInput, keyof BaseTransactionBuildOptions>,
+): PreparedOperation {
+  assertValidPublicKey(input.destination, "Destination account");
+  const sendAsset = toSdkClassicAsset(input.sendAsset).sdkAsset;
+  const destAsset = toSdkClassicAsset(input.destAsset).sdkAsset;
+  const sendAmount = parseStellarAmountString(input.sendAmount, {
+    allowZero: false,
+    label: "path payment send amount",
+  });
+  const destMin = parseStellarAmountString(input.destMin, {
+    allowZero: false,
+    label: "path payment destination minimum",
+  });
+  const path = preparePath(input.path);
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+
+  const operation = Operation.pathPaymentStrictSend({
+    sendAsset,
+    sendAmount,
+    destination: input.destination,
+    destAsset,
+    destMin,
+    path,
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}),
+  });
+  return {
+    operation,
+    ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}),
+  };
+}
+
+function preparePathPaymentStrictReceiveOperation(
+  input: Omit<BuildPathPaymentStrictReceiveTxInput, keyof BaseTransactionBuildOptions>,
+): PreparedOperation {
+  assertValidPublicKey(input.destination, "Destination account");
+  const sendAsset = toSdkClassicAsset(input.sendAsset).sdkAsset;
+  const destAsset = toSdkClassicAsset(input.destAsset).sdkAsset;
+  const sendMax = parseStellarAmountString(input.sendMax, {
+    allowZero: false,
+    label: "path payment send maximum",
+  });
+  const destAmount = parseStellarAmountString(input.destAmount, {
+    allowZero: false,
+    label: "path payment destination amount",
+  });
+  const path = preparePath(input.path);
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+
+  const operation = Operation.pathPaymentStrictReceive({
+    sendAsset,
+    sendMax,
+    destination: input.destination,
+    destAsset,
+    destAmount,
+    path,
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}),
+  });
+  return {
+    operation,
+    ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}),
+  };
+}
+
+/**
+ * Builds an unsigned Stellar `pathPaymentStrictSend` transaction (explicit
+ * path, no pathfinding). Does not sign or submit.
+ *
+ * @see https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#path-payment-strict-send
+ */
+export async function buildPathPaymentStrictSendTransaction(
+  input: BuildPathPaymentStrictSendTxInput,
+): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "pathPaymentStrictSend input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = preparePathPaymentStrictSendOperation(input);
+  const resolvedSource = await resolveSourceAccount(network, input.sourceAccount);
+
+  return buildUnsignedSingleOpTransaction({
+    network,
+    passphrase,
+    sourceAccount: resolvedSource,
+    operationType: "pathPaymentStrictSend",
+    operation: prepared.operation,
+    ...(prepared.operationSourceAccount !== undefined
+      ? { operationSourceAccount: prepared.operationSourceAccount }
+      : {}),
+    feeStroops,
+    timeoutSeconds,
+  });
+}
+
+/**
+ * Builds an unsigned Stellar `pathPaymentStrictReceive` transaction
+ * (explicit path, no pathfinding). Does not sign or submit.
+ *
+ * @see https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#path-payment-strict-receive
+ */
+export async function buildPathPaymentStrictReceiveTransaction(
+  input: BuildPathPaymentStrictReceiveTxInput,
+): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "pathPaymentStrictReceive input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = preparePathPaymentStrictReceiveOperation(input);
+  const resolvedSource = await resolveSourceAccount(network, input.sourceAccount);
+
+  return buildUnsignedSingleOpTransaction({
+    network,
+    passphrase,
+    sourceAccount: resolvedSource,
+    operationType: "pathPaymentStrictReceive",
+    operation: prepared.operation,
+    ...(prepared.operationSourceAccount !== undefined
+      ? { operationSourceAccount: prepared.operationSourceAccount }
+      : {}),
+    feeStroops,
+    timeoutSeconds,
+  });
+}
+
 /**
  * Builds an unsigned Stellar `payment` transaction for native XLM or an issued asset.
  *
@@ -1460,9 +1642,19 @@ function prepareClassicOperation(
         kind: "setTrustLineFlags",
         prepared: prepareSetTrustlineFlagsOperation(op, txSourceAccountId),
       };
+    case "pathPaymentStrictSend":
+      return {
+        kind: "pathPaymentStrictSend",
+        prepared: preparePathPaymentStrictSendOperation(op),
+      };
+    case "pathPaymentStrictReceive":
+      return {
+        kind: "pathPaymentStrictReceive",
+        prepared: preparePathPaymentStrictReceiveOperation(op),
+      };
     default:
       throw new InvalidInputError(
-        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", "payment", "manageData", "createClaimableBalance", "claimClaimableBalance", "bumpSequence", or "setTrustLineFlags".`,
+        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", "payment", "manageData", "createClaimableBalance", "claimClaimableBalance", "bumpSequence", "setTrustLineFlags", "pathPaymentStrictSend", or "pathPaymentStrictReceive".`,
       );
   }
 }
@@ -1516,7 +1708,11 @@ export async function buildClassicOperationsTransaction(
       index,
       input.sourceAccount.accountId,
     );
-    if (kind === "payment") {
+    if (
+      kind === "payment" ||
+      kind === "pathPaymentStrictSend" ||
+      kind === "pathPaymentStrictReceive"
+    ) {
       hasPayment = true;
     }
     operationTypes.push(kind);
