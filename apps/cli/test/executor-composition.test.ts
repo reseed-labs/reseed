@@ -149,7 +149,8 @@ function reconciledView(plan: ExecutionPlan): readonly ReconciledPlanStep[] {
       case "claimableClaim":
       case "bumpSequence":
       case "trustlineFlags":
-        return reconciledStep(step, "present", "none");
+      case "pathPayment":
+        return reconciledStep(step, "unknown", "none");
     }
   });
 }
@@ -761,6 +762,8 @@ describe("createExecutorComposition execution", () => {
         case "bumpSequence":
         case "trustlineFlags":
           return reconciledStep(step, "present", "none");
+        case "pathPayment":
+          return reconciledStep(step, "unknown", "none");
       }
     });
     const rig = await makeRig({ plan, steps });

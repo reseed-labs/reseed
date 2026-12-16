@@ -666,6 +666,9 @@ function assertRecognizedStatusAction(
     case "payment":
       allowed = status === "unknown" && action === "none";
       break;
+    case "pathPayment":
+      allowed = status === "unknown" && action === "none";
+      break;
     case "dataEntry":
       allowed =
         ((status === "missing" || status === "drifted") &&
@@ -1244,6 +1247,15 @@ function mapStep(
           },
         } satisfies ExecutionRequest,
       ]);
+    }
+    case "pathPayment": {
+      // Execution wiring lands in the T2 CLI child; fail closed until then.
+      fail(
+        "NOT_EXECUTABLE",
+        "Path payment execution mapping is not wired yet; refusing to map this step.",
+        step,
+      );
+      break;
     }
     case "asset": {
       fail(

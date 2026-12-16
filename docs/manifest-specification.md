@@ -198,7 +198,7 @@ Declares path payments (ADR-0011 T2). Each entry is discriminated by `type`:
 - `strictReceive`: `sendMax` (required, `> 0`) and `destAmount` (required, `> 0`).
 - `path` (optional): array of `"native"` or issued asset aliases, at most 5 entries (`INVALID_PATH_PAYMENT` beyond the protocol bound). The path is explicit caller data — Reseed performs no pathfinding and makes no routing guarantees.
 
-Planner steps, reconciliation, and execution for path payments are follow-up T2 children; this contract stage validates and resolves declarations without emitting plan steps.
+Planner step IDs are index-based (`path-payment:<index>`) and are payment-family: they depend on sender/recipient accounts, issued send/dest assets, and their active trustlines (intermediate path assets settle via offers and impose no trustline requirement). Reconciliation always classifies path payments `unknown` with no automatic action (`PAYMENT_UNVERIFIABLE`), because their settlement cannot be proven from balances. The scheduler blocks them without `--allow-payments` authorization and executes them from that unknown state (no three-part payment identity is required). CLI execution wiring is a follow-up T2 child and fails closed until then.
 
 ---
 
@@ -207,7 +207,7 @@ Planner steps, reconciliation, and execution for path payments are follow-up T2 
 `buildExecutionPlan(resolved)` constructs a directed acyclic graph (DAG) with stable Kahn topological ordering (`(stageOrder, declarationIndex, id)`):
 
 1. **Account split (`account:<alias>` vs `account-options:<alias>`):** Account creation/funding and `setOptions` are separate nodes so mutual configurations (such as a funder adding a funded account as a secondary signer) do not create false cycles.
-2. **Stage tie-breaking order:** `account` (`0`) -> `accountOptions` (`1`) -> `bumpSequence` (`2`) -> `asset` (`3`) -> `trustline` (`4`) -> `trustlineFlags` (`5`) -> `dataEntry` (`6`) -> `sac` (`7`) -> `payment` (`8`) -> `claimableBalance` (`9`) -> `claimableClaim` (`10`).
+2. **Stage tie-breaking order:** `account` (`0`) -> `accountOptions` (`1`) -> `bumpSequence` (`2`) -> `asset` (`3`) -> `trustline` (`4`) -> `trustlineFlags` (`5`) -> `dataEntry` (`6`) -> `sac` (`7`) -> `payment` (`8`) -> `pathPayment` (`9`) -> `claimableBalance` (`10`) -> `claimableClaim` (`11`).
 3. **Issued-asset payment trustline prerequisites:** Before emitting a valid plan, every issued-asset payment requires active (`limit !== "0"`) trustlines declared in `trustlines[]` for any non-issuer sender (`payment.from`) and non-issuer recipient (`payment.to`); the asset's issuer account is exempt (`PLAN_MISSING_DEPENDENCY` if missing).
 4. **Cycle & missing dependency detection:** Cyclic funding graphs (e.g. `a` funded by `b` funded by `a`) fail cleanly with `PLAN_DEPENDENCY_CYCLE` and an ordered `cyclePath`; unresolved dependencies emit `PLAN_MISSING_DEPENDENCY`.
 

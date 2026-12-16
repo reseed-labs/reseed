@@ -576,6 +576,7 @@ export const EXECUTOR_STEP_KINDS = [
   "claimableClaim",
   "bumpSequence",
   "trustlineFlags",
+  "pathPayment",
 ] as const satisfies readonly ExecutionPlanStepKind[];
 
 export const EXECUTOR_ACTION_KINDS = [
@@ -2121,6 +2122,41 @@ export function scheduleExecutionWaves(
           disposition: "blocked",
           blockReason: code,
           paymentIdentity: identity,
+        });
+      }
+      continue;
+    }
+
+    if (step.kind === "pathPayment") {
+      // Payment-family (ADR-0011 D3): value-moving, but no three-part payment
+      // identity is required. Without opt-in the step is blocked (not
+      // run-aborting); with it, it executes from its unknown+none state.
+      if (!input.policy.allowPayments) {
+        diagnostics.push(
+          createExecutorDiagnostic(
+            "EXECUTOR_PAYMENT_OPT_IN_REQUIRED",
+            "error",
+            `Path payment step "${step.id}" moves value and requires explicit payment authorization (--allow-payments).`,
+            { stepId: step.id, path: step.path, blocksRun: false },
+          ),
+        );
+        decisions.push({
+          stepId: step.id,
+          stepKind: step.kind,
+          path: step.path,
+          wave: step.wave,
+          actionKind: reconciled.action.kind,
+          disposition: "blocked",
+          blockReason: "EXECUTOR_PAYMENT_OPT_IN_REQUIRED",
+        });
+      } else {
+        decisions.push({
+          stepId: step.id,
+          stepKind: step.kind,
+          path: step.path,
+          wave: step.wave,
+          actionKind: reconciled.action.kind,
+          disposition: "execute",
         });
       }
       continue;

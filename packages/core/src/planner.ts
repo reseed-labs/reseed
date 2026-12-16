@@ -22,6 +22,7 @@ import {
   type ResolvedClaimableClaim,
   type ResolvedIssuedAsset,
   type ResolvedManifest,
+  type ResolvedPathPayment,
   type ResolvedPayment,
   type ResolvedSacDeclaration,
   type ResolvedTrustline,
@@ -38,6 +39,7 @@ export type ExecutionPlanStepKind =
   | "dataEntry"
   | "sac"
   | "payment"
+  | "pathPayment"
   | "claimableBalance"
   | "claimableClaim";
 
@@ -51,8 +53,9 @@ const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
   dataEntry: 6,
   sac: 7,
   payment: 8,
-  claimableBalance: 9,
-  claimableClaim: 10,
+  pathPayment: 9,
+  claimableBalance: 10,
+  claimableClaim: 11,
 };
 
 export interface AccountPlanStep {
@@ -127,6 +130,16 @@ export interface DataEntryPlanStep {
   readonly entry: ManifestDataEntry & { readonly index: number };
 }
 
+export interface PathPaymentPlanStep {
+  readonly id: string;
+  readonly kind: "pathPayment";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly pathPayment: ResolvedPathPayment;
+}
+
 export interface ClaimableBalancePlanStep {
   readonly id: string;
   readonly kind: "claimableBalance";
@@ -175,6 +188,7 @@ export type ExecutionPlanStep =
   | DataEntryPlanStep
   | SacPlanStep
   | PaymentPlanStep
+  | PathPaymentPlanStep
   | ClaimableBalancePlanStep
   | ClaimableClaimPlanStep
   | BumpSequencePlanStep
@@ -215,6 +229,7 @@ type DraftStep = (
   | Omit<TrustlineFlagsPlanStep, "wave" | "dependsOn">
   | Omit<SacPlanStep, "wave" | "dependsOn">
   | Omit<PaymentPlanStep, "wave" | "dependsOn">
+  | Omit<PathPaymentPlanStep, "wave" | "dependsOn">
 ) & {
   readonly rawDeps: readonly string[];
 };
@@ -297,6 +312,16 @@ function finalizePlanStep(
         wave,
         entry: draft.entry,
       };
+    case "pathPayment":
+      return {
+        id: draft.id,
+        kind: draft.kind,
+        path: draft.path,
+        declarationIndex: draft.declarationIndex,
+        dependsOn,
+        wave,
+        pathPayment: draft.pathPayment,
+      };
     case "claimableBalance":
       return {
         id: draft.id,
@@ -362,6 +387,10 @@ export function sacNodeId(index: number): string {
 
 export function paymentNodeId(index: number): string {
   return `payment:${String(index)}`;
+}
+
+export function pathPaymentNodeId(index: number): string {
+  return `path-payment:${String(index)}`;
 }
 
 export function dataEntryNodeId(index: number): string {
@@ -687,6 +716,62 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
       declarationIndex: payment.index,
       rawDeps: paymentDeps,
       payment,
+    });
+  }
+
+  // 5b. Path payments are payment-family: depend on sender, recipient, issued
+  // send/dest assets with their active trustlines (intermediate path assets
+  // settle via offers and impose no trustline requirement).
+  for (const pathPayment of canonical.pathPayments) {
+    const pathPaymentPath = `pathPayments[${String(pathPayment.index)}]`;
+    const pathPaymentDeps: string[] = [
+      accountNodeId(pathPayment.from),
+      accountNodeId(pathPayment.to),
+    ];
+    const trustlinePrereqs = [
+      {
+        asset: pathPayment.resolvedSendAsset,
+        holder: pathPayment.from,
+        field: "from",
+        role: "sender",
+      },
+      {
+        asset: pathPayment.resolvedDestAsset,
+        holder: pathPayment.to,
+        field: "to",
+        role: "recipient",
+      },
+    ] as const;
+    for (const prereq of trustlinePrereqs) {
+      if (prereq.asset.kind !== "issued") {
+        continue;
+      }
+      const issued = prereq.asset.asset;
+      pathPaymentDeps.push(assetNodeId(issued.alias));
+      if (prereq.holder !== issued.issuer) {
+        const trustlineStepId = activeTrustlineIdByHolderAsset.get(
+          `${prereq.holder}->${issued.canonicalIdentity}`,
+        );
+        if (trustlineStepId === undefined) {
+          prerequisiteDiagnostics.push(
+            createPlanDiagnostic(
+              "PLAN_MISSING_DEPENDENCY",
+              `${pathPaymentPath}.${prereq.field}`,
+              `Non-issuer path payment ${prereq.role} "${prereq.holder}" must declare an active trustline for issued asset "${issued.alias}" (${issued.code}).`,
+            ),
+          );
+        } else {
+          pathPaymentDeps.push(trustlineStepId);
+        }
+      }
+    }
+    draftSteps.push({
+      id: pathPaymentNodeId(pathPayment.index),
+      kind: "pathPayment",
+      path: pathPaymentPath,
+      declarationIndex: pathPayment.index,
+      rawDeps: pathPaymentDeps,
+      pathPayment,
     });
   }
 
