@@ -143,8 +143,38 @@ describe("Phase 9 T2 — Disposable Quickstart path payment E2E", () => {
       "--allow-payments",
       "--json",
     ];
-    const env = { RESEED_TEST_SEED: TEST_ONLY_E2E_ROOT_SEED };
 
+    const env = { RESEED_TEST_SEED: TEST_ONLY_E2E_ROOT_SEED };
+    // Stage 0: fund both accounts first so pre-payment balances are known.
+    const fundManifestPath = join(workDir, "fund-manifest.json");
+    await writeFile(
+      fundManifestPath,
+      JSON.stringify({
+        version: 1,
+        network: "quickstart",
+        seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+        accounts: [
+          { alias: "sender", source: "derived", funding: { method: "friendbot" } },
+          { alias: "receiver", source: "derived", funding: { method: "friendbot" } },
+        ],
+      }),
+      "utf8",
+    );
+    const funded = await runCliSubprocess(
+      [
+        "apply",
+        "--evidence-store",
+        join(workDir, "fund-evidence.json"),
+        fundManifestPath,
+        "--rpc-url",
+        instance.rpcUrl,
+        "--friendbot-url",
+        instance.friendbotUrl,
+        "--json",
+      ],
+      env,
+    );
+    expect(funded.exitCode, funded.stdout + funded.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
     const receiverBefore = await rpc.getAccountEntry(receiverPk);
     expect(receiverBefore).not.toBeNull();
 
