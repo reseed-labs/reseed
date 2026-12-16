@@ -630,6 +630,9 @@ function assertRecognizedStatusAction(
     case "trustlineFlags":
       allowed =
         ((status === "missing" || status === "drifted") && action === "setTrustlineFlags") ||
+        // missing + none: reconciler intentionally withholds the action when
+        // the trustline is absent and no creation step is planned.
+        (status === "missing" && action === "none") ||
         ((status === "present" || status === "unknown") && action === "none");
       break;
     case "asset":
