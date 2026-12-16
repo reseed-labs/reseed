@@ -1,0 +1,265 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { CLI_EXIT_CODES } from "@reseed/cli";
+import { StellarRpcClient, deriveAccountPublicKey } from "@reseed/stellar";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  startDisposableQuickstart,
+  type DisposableQuickstartInstance,
+} from "./quickstart-harness.js";
+
+const execFileAsync = promisify(execFile);
+
+const ROOT = resolve(import.meta.dirname, "..", "..");
+const CLI_BIN_PATH = resolve(ROOT, "apps", "cli", "dist", "bin.js");
+
+// Test-only root seed strictly for disposable Quickstart E2E tests.
+const TEST_ONLY_E2E_ROOT_SEED = "reseed-test-only-e2e-path-seed-do-not-use-in-prod";
+
+const activeInstances = new Set<DisposableQuickstartInstance>();
+const tempDirs: string[] = [];
+
+interface CliExecResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+async function runCliSubprocess(
+  args: readonly string[],
+  envOverrides: Readonly<Record<string, string | undefined>> = {},
+  timeoutMs = 120_000,
+): Promise<CliExecResult> {
+  try {
+    const { stdout, stderr } = await execFileAsync(process.execPath, [CLI_BIN_PATH, ...args], {
+      cwd: ROOT,
+      env: { ...process.env, ...envOverrides },
+      timeout: timeoutMs,
+    });
+    return { exitCode: 0, stdout, stderr };
+  } catch (err) {
+    const execErr = err as { code?: unknown; stdout?: unknown; stderr?: unknown; killed?: unknown };
+    if (typeof execErr.code === "number") {
+      return {
+        exitCode: execErr.code,
+        stdout: typeof execErr.stdout === "string" ? execErr.stdout : "",
+        stderr: typeof execErr.stderr === "string" ? execErr.stderr : "",
+      };
+    }
+    const failure = err instanceof Error ? err : new Error(String(err));
+    Object.assign(failure, {
+      stdout: typeof execErr.stdout === "string" ? execErr.stdout : "",
+      killed: execErr.killed === true,
+    });
+    throw failure;
+  }
+}
+
+describe("Phase 9 T2 — Disposable Quickstart path payment E2E", () => {
+  let instance: DisposableQuickstartInstance;
+  let workDir = "";
+  let rpc: StellarRpcClient;
+  let receiverPk = "";
+
+  beforeAll(async () => {
+    instance = await startDisposableQuickstart("reseed-path-payments");
+    activeInstances.add(instance);
+    await instance.waitForReady();
+    rpc = new StellarRpcClient("quickstart", { rpcUrl: instance.rpcUrl });
+    receiverPk = deriveAccountPublicKey({
+      rootSeed: TEST_ONLY_E2E_ROOT_SEED,
+      network: "quickstart",
+      alias: "receiver",
+    }).publicKey;
+    workDir = await mkdtemp(join(tmpdir(), "reseed-path-e2e-"));
+    tempDirs.push(workDir);
+  });
+
+  afterAll(async () => {
+    for (const inst of activeInstances) {
+      await inst.stop();
+    }
+    activeInstances.clear();
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir !== undefined) {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  async function settleLedgers(): Promise<void> {
+    const latest = await rpc.getLatestLedger();
+    await instance.waitForNextLedgers(latest.sequence + 2, 60_000);
+  }
+
+  async function writeManifest(name: string, manifest: Record<string, unknown>): Promise<string> {
+    const path = join(workDir, `${name}.json`);
+    await writeFile(path, JSON.stringify(manifest, null, 2), "utf8");
+    return path;
+  }
+
+  function baseManifest(pathPayments: readonly Record<string, unknown>[]): Record<string, unknown> {
+    return {
+      version: 1,
+      network: "quickstart",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [
+        { alias: "sender", source: "derived", funding: { method: "friendbot" } },
+        { alias: "receiver", source: "derived", funding: { method: "friendbot" } },
+      ],
+      pathPayments,
+    };
+  }
+
+  /**
+   * Runs the manifest until the CLI either reports the honest reconciliation
+   * mismatch or blocks a duplicate attempt. Each invocation after the first
+   * submission recovers read-only: it observes the prior attempt, then
+   * refuses to resubmit it (never a blind retry).
+   */
+  async function runUntilSettled(
+    manifestPath: string,
+    evidenceStorePath: string,
+  ): Promise<CliExecResult> {
+    const args = [
+      "apply",
+      "--evidence-store",
+      evidenceStorePath,
+      manifestPath,
+      "--rpc-url",
+      instance.rpcUrl,
+      "--friendbot-url",
+      instance.friendbotUrl,
+      "--allow-payments",
+      "--json",
+    ];
+    const env = { RESEED_TEST_SEED: TEST_ONLY_E2E_ROOT_SEED };
+    let result = await runCliSubprocess(args, env);
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const json = (() => {
+        try {
+          return JSON.parse(result.stdout) as { halt?: { message?: string } };
+        } catch {
+          return {} as { halt?: { message?: string } };
+        }
+      })();
+      const blocked = json.halt?.message?.includes("prior attempt") ?? false;
+      if (result.exitCode === CLI_EXIT_CODES.RECONCILIATION_MISMATCH || blocked) {
+        return result;
+      }
+      await settleLedgers();
+      result = await runCliSubprocess(args, env);
+    }
+    return result;
+  }
+
+  it("executes strict-send and strict-receive transfers exactly once each", async () => {
+    // Stage 0: fund both accounts so pre-payment balances are known.
+    const fundManifestPath = await writeManifest("fund", {
+      version: 1,
+      network: "quickstart",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [
+        { alias: "sender", source: "derived", funding: { method: "friendbot" } },
+        { alias: "receiver", source: "derived", funding: { method: "friendbot" } },
+      ],
+    });
+    const funded = await runCliSubprocess(
+      [
+        "apply",
+        "--evidence-store",
+        join(workDir, "fund-evidence.json"),
+        fundManifestPath,
+        "--rpc-url",
+        instance.rpcUrl,
+        "--friendbot-url",
+        instance.friendbotUrl,
+        "--json",
+      ],
+      { RESEED_TEST_SEED: TEST_ONLY_E2E_ROOT_SEED },
+    );
+    expect(funded.exitCode, funded.stdout + funded.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+    const receiverBefore = await rpc.getAccountEntry(receiverPk);
+    expect(receiverBefore).not.toBeNull();
+
+    // Strict send: 5 XLM, identity conversion (empty path needs no offers).
+    const sendManifestPath = await writeManifest(
+      "strict-send",
+      baseManifest([
+        {
+          type: "strictSend",
+          from: "sender",
+          to: "receiver",
+          sendAsset: "native",
+          sendAmount: "5",
+          destAsset: "native",
+          destMin: "5",
+        },
+      ]),
+    );
+    const sendResult = await runUntilSettled(sendManifestPath, join(workDir, "send-evidence.json"));
+    expect(sendResult.exitCode, sendResult.stdout + sendResult.stderr).not.toBe(
+      CLI_EXIT_CODES.SUCCESS,
+    );
+    await settleLedgers();
+    const afterSend = await rpc.getAccountEntry(receiverPk);
+    expect(
+      BigInt(afterSend?.balanceStroops ?? "0") - BigInt(receiverBefore?.balanceStroops ?? "0"),
+    ).toBe(50_000_000n);
+
+    // Strict receive: exactly 4 XLM delivered (sendMax 6 is an upper bound).
+    const receiveManifestPath = await writeManifest(
+      "strict-receive",
+      baseManifest([
+        {
+          type: "strictReceive",
+          from: "sender",
+          to: "receiver",
+          sendAsset: "native",
+          sendMax: "6",
+          destAsset: "native",
+          destAmount: "4",
+        },
+      ]),
+    );
+    const receiveResult = await runUntilSettled(
+      receiveManifestPath,
+      join(workDir, "receive-evidence.json"),
+    );
+    expect(receiveResult.exitCode, receiveResult.stdout + receiveResult.stderr).not.toBe(
+      CLI_EXIT_CODES.SUCCESS,
+    );
+    await settleLedgers();
+    const afterReceive = await rpc.getAccountEntry(receiverPk);
+    expect(
+      BigInt(afterReceive?.balanceStroops ?? "0") - BigInt(afterSend?.balanceStroops ?? "0"),
+    ).toBe(40_000_000n);
+
+    // A further invocation must not transfer anything again.
+    const again = await runCliSubprocess(
+      [
+        "apply",
+        "--evidence-store",
+        join(workDir, "receive-evidence.json"),
+        receiveManifestPath,
+        "--rpc-url",
+        instance.rpcUrl,
+        "--friendbot-url",
+        instance.friendbotUrl,
+        "--allow-payments",
+        "--json",
+      ],
+      { RESEED_TEST_SEED: TEST_ONLY_E2E_ROOT_SEED },
+    );
+    expect(again.exitCode).not.toBe(CLI_EXIT_CODES.SUCCESS);
+    await settleLedgers();
+    const afterAgain = await rpc.getAccountEntry(receiverPk);
+    expect(BigInt(afterAgain?.balanceStroops ?? "0")).toBe(
+      BigInt(afterReceive?.balanceStroops ?? "0"),
+    );
+  });
+});
