@@ -238,6 +238,57 @@ describe("pathPayments resolver contract (ADR-0011 T2)", () => {
     expect(canonicalSelf?.message).toContain("same canonical account identity");
   });
 
+  it("registers pathPayment aliases in the global symbol table (collision with an account)", () => {
+    // The symbol table itself is intentionally private; DUPLICATE_ALIAS at the
+    // new declaration's path is the observable proof of registration.
+    const diagnostic = resolutionDiagnostics(
+      base({
+        accounts: [ext("shared", PK_A), ext("receiver", PK_B)],
+        pathPayments: [strictSend({ alias: "shared" })],
+      }),
+    ).find((d) => d.code === "DUPLICATE_ALIAS" && d.path === "pathPayments[0].alias");
+    expect(diagnostic).toBeDefined();
+    expect(diagnostic?.message).toContain('Duplicate resource alias "shared"');
+    expect(diagnostic?.message).toContain("accounts[0].alias");
+  });
+
+  it("detects duplicate aliases between path payment declarations", () => {
+    const diagnostic = resolutionDiagnostics(
+      base({
+        pathPayments: [
+          strictSend({ alias: "dup-alias" }),
+          strictSend({ alias: "dup-alias" }),
+        ],
+      }),
+    ).find((d) => d.code === "DUPLICATE_ALIAS" && d.path === "pathPayments[1].alias");
+    expect(diagnostic).toBeDefined();
+    // The second declaration is the duplicate, pointing at the first.
+    expect(diagnostic?.message).toContain("pathPayments[0].alias");
+  });
+
+  it("resolves a unique pathPayment alias and exposes it as kind pathPayment", () => {
+    const manifest = base({
+      pathPayments: [strictSend({ alias: "my-path" })],
+    });
+    // Successful resolution with the unique alias declared.
+    const parsed = validateManifestSchema(manifest);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(resolveManifestReferences(parsed.manifest).ok).toBe(true);
+    }
+    // Kind registration is observable through a typed cross-reference:
+    // a bump account reference to the pathPayment alias reports its kind.
+    const wrongKind = resolutionDiagnostics(
+      base({
+        pathPayments: [strictSend({ alias: "my-path" })],
+        bumpSequences: [{ account: "my-path", bumpTo: "1" }],
+      }),
+    ).find((d) => d.code === "WRONG_RESOURCE_TYPE" && d.path === "bumpSequences[0].account");
+    expect(wrongKind?.message).toBe(
+      'Reference "my-path" resolves to declared kind "pathPayment", but this field expects kind "account".',
+    );
+  });
+
   it("leaves planner output unchanged at this stage (steps land in the next T2 child)", () => {
     const withPath = validateAndBuildExecutionPlan(
       base({ pathPayments: [strictSend()] }),

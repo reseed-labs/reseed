@@ -272,6 +272,16 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
       });
     }
   });
+  manifest.pathPayments.forEach((pathPayment, index) => {
+    if (pathPayment.alias !== undefined) {
+      registerSymbol({
+        kind: "pathPayment",
+        alias: pathPayment.alias,
+        index,
+        path: `pathPayments[${String(index)}].alias`,
+      });
+    }
+  });
 
   // 2. Derived accounts require an explicit test-only root seed configuration.
   const hasDerivedAccount = manifest.accounts.some((account) => account.source === "derived");
