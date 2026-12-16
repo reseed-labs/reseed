@@ -4,7 +4,7 @@ Reseed is an open-source developer tool for deterministic Stellar test-environme
 
 Reseed is RPC-only (plus Friendbot funding on supported test networks), supports `quickstart`, `testnet`, and `futurenet` only, and refuses mainnet everywhere. It is an independent community project, not affiliated with the Stellar Development Foundation, and remains pre-1.0.
 
-**Status:** Phases 1–7 are merged on `main` (execution engine, engineering hardening, JSON Schema v1, contributor/CI tooling, `dataEntries[]`, and `claimableBalances[]`/`claimableClaims[]`). `reseed apply` is the canonical command; `reseed seed` remains supported as a deprecated alias. Phase 8 (account signer & threshold convergence) is next; the project remains pre-1.0.
+**Status:** Phases 1–8 are merged on `main` (execution engine, engineering hardening, JSON Schema v1, contributor/CI tooling, `dataEntries[]`, `claimableBalances[]`/`claimableClaims[]`, and signer/threshold convergence with atomic multi-operation `setOptions`). `reseed apply` is the canonical command; `reseed seed` remains supported as a deprecated alias. Phase 9 (classic operation coverage) is next; the project remains pre-1.0.
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
