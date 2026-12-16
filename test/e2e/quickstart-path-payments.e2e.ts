@@ -178,7 +178,21 @@ describe("Phase 9 T2 — Disposable Quickstart path payment E2E", () => {
     const receiverBefore = await rpc.getAccountEntry(receiverPk);
     expect(receiverBefore).not.toBeNull();
 
-    const first = await runCliSubprocess(args, env);
+    // Each live invocation may halt right after submitting while ledger
+    // inclusion is still pending (single observation); re-invoking with the
+    // same evidence store recovers read-only. Loop until terminal.
+    let first = await runCliSubprocess(args, env);
+    for (let attempt = 0; attempt < 12; attempt++) {
+      if (
+        first.exitCode !== CLI_EXIT_CODES.RPC_OR_IO_ERROR &&
+        first.exitCode !== CLI_EXIT_CODES.SUCCESS
+      ) {
+        break;
+      }
+      const latestPending = await rpc.getLatestLedger();
+      await instance.waitForNextLedgers(latestPending.sequence + 2, 60_000);
+      first = await runCliSubprocess(args, env);
+    }
     // Executed, but path payments remain unknown by design (no evidence
     // discharge yet): the CLI must report a reconciliation mismatch, never
     // silent success.
