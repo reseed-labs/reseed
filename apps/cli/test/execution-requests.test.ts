@@ -356,6 +356,34 @@ describe("execution request mapping", () => {
     expect(request.request.options.inflationDest).toBe("alice");
   });
 
+  it("accepts trustlineFlags missing+none at the whitelist but still fails closed at mapping", () => {
+    const plan = validateAndBuildExecutionPlan({
+      version: 1,
+      network: "testnet",
+      accounts: [
+        { alias: "alice", source: "external", publicKey: PK_A },
+        { alias: "bob", source: "external", publicKey: PK_B },
+      ],
+      assets: [{ alias: "usdc", code: "USDC", issuer: "alice" }],
+      trustlineFlags: [
+        { issuer: "alice", trustor: "bob", asset: "usdc", flags: { authorized: true } },
+      ],
+    });
+    const step = getStep(plan, "trustline-flags:0");
+    // Reconciler emits missing+none when the trustline is absent and no
+    // creation step is planned; the whitelist accepts the pair, mapping
+    // still fails closed (NOT_EXECUTABLE) until the T1 wiring child.
+    expectErrorCode(
+      mapExecutionStepToRequests(reconciled(step, "missing", "none"), baseContext()),
+      "NOT_EXECUTABLE",
+    );
+    // And drifted+none remains rejected as inconsistent.
+    expectErrorCode(
+      mapExecutionStepToRequests(reconciled(step, "drifted", "none"), baseContext()),
+      "INCONSISTENT_ACTION",
+    );
+  });
+
   it("maps multiple signers to one convergence request with a single sequence allocation", () => {
     const plan = buildPlan({
       options: {

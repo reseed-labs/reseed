@@ -111,7 +111,7 @@ export type ExecutionRequestMappingErrorCode =
  */
 const SAFE_STEP_ID_PATTERN = /^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$/;
 const SAFE_STEP_PATH_PATTERN =
-  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
+  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
 
 function safeStepId(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 128 && SAFE_STEP_ID_PATTERN.test(value)
@@ -620,6 +620,19 @@ function assertRecognizedStatusAction(
     case "accountOptions":
       allowed =
         ((status === "missing" || status === "drifted") && action === "update") ||
+        ((status === "present" || status === "unknown") && action === "none");
+      break;
+    case "bumpSequence":
+      allowed =
+        ((status === "missing" || status === "drifted") && action === "bumpSequence") ||
+        ((status === "present" || status === "unknown") && action === "none");
+      break;
+    case "trustlineFlags":
+      allowed =
+        ((status === "missing" || status === "drifted") && action === "setTrustlineFlags") ||
+        // missing + none: reconciler intentionally withholds the action when
+        // the trustline is absent and no creation step is planned.
+        (status === "missing" && action === "none") ||
         ((status === "present" || status === "unknown") && action === "none");
       break;
     case "asset":
@@ -1153,6 +1166,16 @@ function mapStep(
           },
         } satisfies ExecutionRequest,
       ]);
+    }
+    case "bumpSequence":
+    case "trustlineFlags": {
+      // Execution wiring lands in the T1 CLI child; fail closed until then.
+      fail(
+        "NOT_EXECUTABLE",
+        "Bump sequence / trustline flags execution mapping is not wired yet; refusing to map this step.",
+        step,
+      );
+      break;
     }
     case "asset": {
       fail(
