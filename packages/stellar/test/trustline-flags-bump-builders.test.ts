@@ -289,6 +289,27 @@ describe("classic multi-operation integration (ADR-0011 T1)", () => {
     expect(accepted.operationTypes).toEqual(["setTrustlineFlags"]);
   });
 
+  it("rejects multi-op setTrustlineFlags when the operation source differs from the issuer (tx source is issuer)", async () => {
+    // Operation-level source is the effective source and overrides the
+    // transaction source: even though the transaction source IS the issuer,
+    // an explicit different operation source must fail issuer equality.
+    await expect(
+      buildClassicOperationsTransaction({
+        network: "quickstart",
+        sourceAccount: { kind: "snapshot", accountId: OTHER_ISSUER_ID, sequence: "10" },
+        operations: [
+          {
+            kind: "setTrustlineFlags",
+            trustor: TRUSTOR_ID,
+            asset: { type: "issued", code: "USDC", issuer: OTHER_ISSUER_ID },
+            operationSource: SOURCE_ID,
+            flags: { authorized: true },
+          },
+        ],
+      }),
+    ).rejects.toThrow(/asset issuer must equal the operation source/);
+  });
+
   it("rejects setTrustlineFlags with trustor equal to the multi-op transaction source", async () => {
     await expect(
       buildClassicOperationsTransaction({
