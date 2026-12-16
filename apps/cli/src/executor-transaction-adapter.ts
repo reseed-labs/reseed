@@ -57,6 +57,7 @@ import {
 import {
   assertNotMainnetPassphrase,
   assertSupportedNetworkName,
+  buildBumpSequenceTransaction,
   buildChangeTrustTransaction,
   buildClaimClaimableBalanceTransaction,
   buildClassicOperationsTransaction,
@@ -64,6 +65,7 @@ import {
   buildCreateClaimableBalanceTransaction,
   buildManageDataTransaction,
   buildPaymentTransaction,
+  buildSetTrustlineFlagsTransaction,
   decodeClaimableBalanceResultIdHex,
   deriveAccountPublicKey,
   getExpectedPassphrase,
@@ -398,6 +400,16 @@ export function deriveNonPaymentAttemptIdentity(input: {
     }
     case "claimClaimableBalance":
       payloadFields.push(request.request.balanceIdHex);
+      break;
+    case "bumpSequence":
+      payloadFields.push(request.request.bumpTo);
+      break;
+    case "setTrustLineFlags":
+      payloadFields.push(
+        request.request.trustor,
+        `${request.request.asset.code}:${request.request.asset.issuer}`,
+        JSON.stringify(request.request.flags),
+      );
       break;
   }
   return {
@@ -766,6 +778,10 @@ async function buildMappedRequest(
       return buildCreateClaimableBalanceTransaction(request.request);
     case "claimClaimableBalance":
       return buildClaimClaimableBalanceTransaction(request.request);
+    case "bumpSequence":
+      return buildBumpSequenceTransaction(request.request);
+    case "setTrustLineFlags":
+      return buildSetTrustlineFlagsTransaction(request.request);
     case "deploySac":
       // Defense in depth: prepare() rejects deploySac before building.
       adapterFail(

@@ -68,6 +68,7 @@ import {
   getExpectedPassphrase,
   parseStellarAmountString,
   sanitizeErrorMessage,
+  type BuildBumpSequenceTxInput,
   type BuildChangeTrustTxInput,
   type BuildClaimClaimableBalanceTxInput,
   type BuildCreateAccountTxInput,
@@ -75,6 +76,7 @@ import {
   type BuildDeploySacTxInput,
   type BuildManageDataTxInput,
   type BuildPaymentTxInput,
+  type BuildSetTrustlineFlagsTxInput,
   type ClassicAssetRef,
   type IssuedAssetRef,
   type RpcSourceAccountProvider,
@@ -241,6 +243,16 @@ export type ExecutionRequest =
       readonly kind: "createAccount";
       readonly actionKind: "create";
       readonly request: BuildCreateAccountTxInput;
+    })
+  | (BaseExecutionRequest & {
+      readonly kind: "bumpSequence";
+      readonly actionKind: "bumpSequence";
+      readonly request: BuildBumpSequenceTxInput;
+    })
+  | (BaseExecutionRequest & {
+      readonly kind: "setTrustLineFlags";
+      readonly actionKind: "setTrustlineFlags";
+      readonly request: BuildSetTrustlineFlagsTxInput;
     })
   | (BaseExecutionRequest & {
       readonly kind: "setOptionsConvergence";
@@ -1167,15 +1179,71 @@ function mapStep(
         } satisfies ExecutionRequest,
       ]);
     }
-    case "bumpSequence":
+    case "bumpSequence": {
+      assertConsistentAction(step, reconciled, "bumpSequence");
+      return withStepMetadata([
+        {
+          stepId: step.id,
+          path: step.path,
+          kind: "bumpSequence",
+          actionKind: "bumpSequence",
+          request: {
+            network: context.network,
+            sourceAccount: resolveSourceAccount(
+              context,
+              step,
+              step.bump.account,
+              "bump sequence account",
+              allocation,
+            ),
+            ...options,
+            bumpTo: step.bump.bumpTo,
+          },
+        } satisfies ExecutionRequest,
+      ]);
+    }
     case "trustlineFlags": {
-      // Execution wiring lands in the T1 CLI child; fail closed until then.
-      fail(
-        "NOT_EXECUTABLE",
-        "Bump sequence / trustline flags execution mapping is not wired yet; refusing to map this step.",
-        step,
-      );
-      break;
+      if (reconciled.action.kind === "none") {
+        // missing + none: trustline absent with no planned creation step —
+        // flags cannot be changed (and cannot be created here); fail closed.
+        fail(
+          "NOT_EXECUTABLE",
+          "Trustline does not exist and no creation step is planned; create the trustline before changing its flags.",
+          step,
+        );
+      }
+      assertConsistentAction(step, reconciled, "setTrustlineFlags");
+      return withStepMetadata([
+        {
+          stepId: step.id,
+          path: step.path,
+          kind: "setTrustLineFlags",
+          actionKind: "setTrustlineFlags",
+          request: {
+            network: context.network,
+            sourceAccount: resolveSourceAccount(
+              context,
+              step,
+              step.change.issuer,
+              "trustline flag issuer",
+              allocation,
+            ),
+            ...options,
+            trustor: resolveAddress(context, step, step.change.trustor, "trustor"),
+            asset: {
+              type: "issued",
+              code: step.change.resolvedAsset.code,
+              issuer: resolveAddress(
+                context,
+                step,
+                step.change.resolvedAsset.issuer,
+                "asset issuer",
+              ),
+            },
+            flags: step.change.flags,
+          },
+        } satisfies ExecutionRequest,
+      ]);
     }
     case "asset": {
       fail(
