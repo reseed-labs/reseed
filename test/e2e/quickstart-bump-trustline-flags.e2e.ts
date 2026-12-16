@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { CLI_EXIT_CODES } from "@reseed/cli";
-import { StellarRpcClient, deriveAccountPublicKey } from "@reseed/stellar";
+import { STELLAR_ACCOUNT_FLAGS, StellarRpcClient, deriveAccountPublicKey } from "@reseed/stellar";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   startDisposableQuickstart,
@@ -180,10 +180,21 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
     });
     expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
     const entry = await rpc.getAccountEntry(adminPk);
-    expect(entry?.flags).toBeDefined();
+    expect(entry).not.toBeNull();
+    // The specific AUTH_REVOCABLE bit must be enabled (the op would have
+    // failed otherwise, but this proves the on-ledger state).
+    expect((entry?.flags ?? 0) & STELLAR_ACCOUNT_FLAGS.revocable).toBe(
+      STELLAR_ACCOUNT_FLAGS.revocable,
+    );
   });
 
   it("creates the trustline then authorizes it in dependency order", async () => {
+    // Explicit precondition for the AUTH_REQUIRED apply below: revocable must
+    // already be on-ledger from the previous scenario.
+    const adminBefore = await rpc.getAccountEntry(adminPk);
+    expect((adminBefore?.flags ?? 0) & STELLAR_ACCOUNT_FLAGS.revocable).toBe(
+      STELLAR_ACCOUNT_FLAGS.revocable,
+    );
     const result = await applyManifest("trustline-flags", {
       version: 1,
       network: "quickstart",
