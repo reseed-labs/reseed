@@ -13,7 +13,10 @@ import {
 // Test-only ephemeral accounts (never funded or committed).
 const SOURCE_ID = Keypair.random().publicKey();
 const TRUSTOR_ID = Keypair.random().publicKey();
-const ISSUER_ID = Keypair.random().publicKey();
+const OTHER_ISSUER_ID = Keypair.random().publicKey();
+// Accepted-path fixtures use the transaction source as the asset issuer
+// (protocol requires issuer == effective operation source).
+const ISSUER_ID = SOURCE_ID;
 
 const snapshotSource = {
   kind: "snapshot" as const,
@@ -198,6 +201,38 @@ describe("setTrustlineFlags unsigned builder (ADR-0011 T1)", () => {
     ).rejects.toThrow(MainnetRefusedError);
     expect(getAccountSummary).not.toHaveBeenCalled();
   });
+
+  it("enforces asset issuer == effective source (single-op builder)", async () => {
+    const otherAsset = { type: "issued" as const, code: "USDC", issuer: OTHER_ISSUER_ID };
+    // Transaction source differs from issuer: rejected.
+    await expect(
+      buildSetTrustlineFlagsTransaction({
+        ...base,
+        asset: otherAsset,
+        flags: { authorized: true },
+      }),
+    ).rejects.toThrow(/asset issuer must equal the operation source/);
+    // Operation source equals issuer (transaction source differs): accepted.
+    const accepted = await buildSetTrustlineFlagsTransaction({
+      ...base,
+      asset: otherAsset,
+      operationSource: OTHER_ISSUER_ID,
+      flags: { authorized: true },
+    });
+    expect(accepted.operationType).toBe("setTrustlineFlags");
+    // Operation source differs from issuer even when transaction source is
+    // the issuer: rejected (operation source is the effective source).
+    await expect(
+      buildSetTrustlineFlagsTransaction({
+        network: "quickstart",
+        sourceAccount: { kind: "snapshot", accountId: OTHER_ISSUER_ID, sequence: "10" },
+        trustor: TRUSTOR_ID,
+        asset: otherAsset,
+        operationSource: SOURCE_ID,
+        flags: { authorized: true },
+      }),
+    ).rejects.toThrow(/asset issuer must equal the operation source/);
+  });
 });
 
 describe("classic multi-operation integration (ADR-0011 T1)", () => {
@@ -219,6 +254,39 @@ describe("classic multi-operation integration (ADR-0011 T1)", () => {
     expect(result.predictedClaimableBalanceIds).toEqual([null, null]);
     const ops = plainOps(result.transactionXdr, result.networkPassphrase);
     expect(ops.map((op) => op["type"])).toEqual(["bumpSequence", "setTrustLineFlags"]);
+  });
+
+  it("enforces issuer == effective source in multi-op transactions", async () => {
+    // Transaction source differs from issuer: rejected.
+    await expect(
+      buildClassicOperationsTransaction({
+        network: "quickstart",
+        sourceAccount: snapshotSource,
+        operations: [
+          {
+            kind: "setTrustlineFlags",
+            trustor: TRUSTOR_ID,
+            asset: { type: "issued", code: "USDC", issuer: OTHER_ISSUER_ID },
+            flags: { authorized: true },
+          },
+        ],
+      }),
+    ).rejects.toThrow(/asset issuer must equal the operation source/);
+    // Operation source equals issuer while transaction source differs: accepted.
+    const accepted = await buildClassicOperationsTransaction({
+      network: "quickstart",
+      sourceAccount: snapshotSource,
+      operations: [
+        {
+          kind: "setTrustlineFlags",
+          trustor: TRUSTOR_ID,
+          asset: { type: "issued", code: "USDC", issuer: OTHER_ISSUER_ID },
+          operationSource: OTHER_ISSUER_ID,
+          flags: { authorized: true },
+        },
+      ],
+    });
+    expect(accepted.operationTypes).toEqual(["setTrustlineFlags"]);
   });
 
   it("rejects setTrustlineFlags with trustor equal to the multi-op transaction source", async () => {

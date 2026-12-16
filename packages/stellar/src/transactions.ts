@@ -971,6 +971,13 @@ function prepareSetTrustlineFlagsOperation(
       "SetTrustlineFlags trustor must differ from the operation source.",
     );
   }
+  // Protocol: only the asset issuer itself may set trustline flags
+  // (SET_TRUST_LINE_FLAGS_MALFORMED otherwise).
+  if (effectiveSource !== undefined && input.asset.issuer !== effectiveSource) {
+    throw new InvalidInputError(
+      "SetTrustlineFlags asset issuer must equal the operation source.",
+    );
+  }
   const operation = Operation.setTrustLineFlags({
     trustor: input.trustor,
     asset: sdkAsset,
@@ -1039,6 +1046,11 @@ export async function buildSetTrustlineFlagsTransaction(
   if (effectiveSource === input.trustor) {
     throw new InvalidInputError(
       "SetTrustlineFlags trustor must differ from the operation source.",
+    );
+  }
+  if (effectiveSource !== input.asset.issuer) {
+    throw new InvalidInputError(
+      "SetTrustlineFlags asset issuer must equal the operation source.",
     );
   }
 
