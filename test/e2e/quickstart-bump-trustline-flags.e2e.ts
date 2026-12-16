@@ -163,6 +163,10 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
   });
 
   it("creates the trustline then sets its flags in dependency order", async () => {
+    // Per-trustline clawbackEnabled is set automatically when the issuer has
+    // the account-level clawback flag; SetTrustlineFlags can only CLEAR it
+    // (pinned @stellar/stellar-sdk docs), so this stage sets the account flag,
+    // creates the trustline, and authorizes it via setTrustlineFlags.
     const result = await applyManifest("trustline-flags", {
       version: 1,
       network: "quickstart",
@@ -172,8 +176,6 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
           alias: "admin",
           source: "derived",
           funding: { method: "friendbot" },
-          // Issuer must itself have the account-level clawback flag before
-          // per-trustline clawback can be enabled (CAP-0035).
           options: { setFlags: ["clawbackEnabled"] },
         },
         { alias: "holder", source: "derived", funding: { method: "friendbot" } },
@@ -181,12 +183,7 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
       assets: [{ alias: "usdc", code: "USDC", issuer: "admin" }],
       trustlines: [{ account: "holder", asset: "usdc", limit: "100" }],
       trustlineFlags: [
-        {
-          issuer: "admin",
-          trustor: "holder",
-          asset: "usdc",
-          flags: { authorized: true, clawbackEnabled: true },
-        },
+        { issuer: "admin", trustor: "holder", asset: "usdc", flags: { authorized: true } },
       ],
     });
     expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
@@ -198,10 +195,42 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
     });
     expect(trustline).not.toBeNull();
     if (trustline !== null) {
-      // authorized (1) + clawbackEnabled (4) bits set by the flags step,
-      // which the planner DAG ordered strictly after trustline creation.
+      // authorized bit set by the flags step, which the planner DAG ordered
+      // strictly after trustline creation.
       expect(trustline.flags & 0b0001).toBe(0b0001);
-      expect(trustline.flags & 0b0100).toBe(0b0100);
+    }
+  });
+
+  it("clears the trustline clawback flag via setTrustlineFlags", async () => {
+    const result = await applyManifest("trustline-clawback-clear", {
+      version: 1,
+      network: "quickstart",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [
+        {
+          alias: "admin",
+          source: "derived",
+          funding: { method: "friendbot" },
+          options: { setFlags: ["clawbackEnabled"] },
+        },
+        { alias: "holder", source: "derived", funding: { method: "friendbot" } },
+      ],
+      assets: [{ alias: "usdc", code: "USDC", issuer: "admin" }],
+      trustlines: [{ account: "holder", asset: "usdc", limit: "100" }],
+      trustlineFlags: [
+        { issuer: "admin", trustor: "holder", asset: "usdc", flags: { clawbackEnabled: false } },
+      ],
+    });
+    expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+
+    const trustline = await rpc.getTrustlineEntry(holderPk, {
+      type: "issued",
+      code: "USDC",
+      issuer: adminPk,
+    });
+    expect(trustline).not.toBeNull();
+    if (trustline !== null) {
+      expect(trustline.flags & 0b0100).toBe(0);
     }
   });
 
@@ -226,7 +255,7 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
           issuer: "admin",
           trustor: "holder",
           asset: "usdc",
-          flags: { authorized: true, clawbackEnabled: true },
+          flags: { authorized: true, clawbackEnabled: false },
         },
       ],
     });
