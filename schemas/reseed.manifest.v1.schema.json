@@ -87,6 +87,14 @@
     "claimableClaims": {
       "type": "array",
       "items": { "$ref": "#/$defs/claimableClaim" }
+    },
+    "bumpSequences": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/bumpSequence" }
+    },
+    "trustlineFlags": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/trustlineFlagChange" }
     }
   },
   "$defs": {
@@ -512,6 +520,50 @@
             { "$ref": "#/$defs/claimableBalanceId" }
           ],
           "description": "Same-manifest claimableBalances alias, or a 72-hex v0 BalanceID for a pre-existing entry (normalized lowercase by the runtime validator)."
+        }
+      }
+    },
+    "bumpSequence": {
+      "title": "Bump sequence declaration",
+      "type": "object",
+      "required": ["account", "bumpTo"],
+      "additionalProperties": false,
+      "properties": {
+        "alias": { "$ref": "#/$defs/alias" },
+        "account": { "$ref": "#/$defs/alias" },
+        "bumpTo": {
+          "type": "string",
+          "pattern": "^[0-9]+$",
+          "description": "Absolute target sequence as an unsigned decimal string (0..9223372036854775807; runtime enforces the int64 maximum)."
+        }
+      }
+    },
+    "trustlineFlagChange": {
+      "title": "Trustline flag change declaration",
+      "type": "object",
+      "required": ["issuer", "trustor", "asset", "flags"],
+      "additionalProperties": false,
+      "properties": {
+        "alias": { "$ref": "#/$defs/alias" },
+        "issuer": { "$ref": "#/$defs/alias" },
+        "trustor": { "$ref": "#/$defs/alias" },
+        "asset": {
+          "allOf": [
+            { "$ref": "#/$defs/alias" },
+            { "not": { "const": "native" } }
+          ],
+          "description": "Issued asset alias. Trustline flags cannot target the native XLM asset."
+        },
+        "flags": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "authorized": { "type": "boolean" },
+            "authorizedToMaintainLiabilities": { "type": "boolean" },
+            "clawbackEnabled": { "type": "boolean" }
+          },
+          "description": "Non-empty flag map; authorized and authorizedToMaintainLiabilities are mutually exclusive (runtime-enforced)."
         }
       }
     }

@@ -168,6 +168,35 @@ export interface ManifestClaimableClaim {
   readonly balance: string;
 }
 
+export interface ManifestBumpSequence {
+  readonly alias?: string;
+  /** Declared account alias whose sequence number is bumped. */
+  readonly account: string;
+  /** Absolute target sequence (unsigned decimal string, `0..9223372036854775807`). */
+  readonly bumpTo: string;
+}
+
+export interface ManifestTrustLineFlagMap {
+  /** Authorize trustor to transact with the asset (flag 1). */
+  readonly authorized?: boolean;
+  /** Authorize trustor to maintain liabilities only (flag 2; mutually exclusive with `authorized`). */
+  readonly authorizedToMaintainLiabilities?: boolean;
+  /** Enable clawback on this trustline (flag 4). */
+  readonly clawbackEnabled?: boolean;
+}
+
+export interface ManifestTrustlineFlagChange {
+  readonly alias?: string;
+  /** Declared issuer account alias (must be the asset's issuer at execution). */
+  readonly issuer: string;
+  /** Declared trustor account alias holding the trustline. */
+  readonly trustor: string;
+  /** Declared issued asset alias (native assets are rejected). */
+  readonly asset: string;
+  /** Non-empty flag map; each present flag sets (true) or clears (false) its bit. */
+  readonly flags: ManifestTrustLineFlagMap;
+}
+
 /**
  * Validated, typed Phase 1 MVP Reseed manifest representing classic Stellar
  * resources and protocol-native Stellar Asset Contracts (no custom WASM).
@@ -184,4 +213,6 @@ export interface ReseedManifest {
   readonly dataEntries: readonly ManifestDataEntry[];
   readonly claimableBalances: readonly ManifestClaimableBalance[];
   readonly claimableClaims: readonly ManifestClaimableClaim[];
+  readonly bumpSequences: readonly ManifestBumpSequence[];
+  readonly trustlineFlags: readonly ManifestTrustlineFlagChange[];
 }

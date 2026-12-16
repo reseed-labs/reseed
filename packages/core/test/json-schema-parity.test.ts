@@ -370,4 +370,61 @@ describe("invalid-manifest parity between schema and runtime", () => {
       "INVALID_CLAIMABLE_BALANCE",
     );
   });
+
+  it("pins bumpSequence and trustlineFlagChange definitions and runtime parity", () => {
+    expect(rootProperties["bumpSequences"]).toBeDefined();
+    expect(rootProperties["trustlineFlags"]).toBeDefined();
+
+    const bump = asObj(defs["bumpSequence"]);
+    expect(asArray(bump["required"])).toEqual(["account", "bumpTo"]);
+    expect(bump["additionalProperties"]).toBe(false);
+    expect(asObj(asObj(bump["properties"])["bumpTo"])["pattern"]).toBe("^[0-9]+$");
+
+    const change = asObj(defs["trustlineFlagChange"]);
+    expect(asArray(change["required"])).toEqual(["issuer", "trustor", "asset", "flags"]);
+    expect(change["additionalProperties"]).toBe(false);
+    const flagsSchema = asObj(asObj(change["properties"])["flags"]);
+    expect(flagsSchema["additionalProperties"]).toBe(false);
+    expect(flagsSchema["minProperties"]).toBe(1);
+    expect(Object.keys(asObj(flagsSchema["properties"])).sort()).toEqual([
+      "authorized",
+      "authorizedToMaintainLiabilities",
+      "clawbackEnabled",
+    ]);
+
+    expect(
+      validateManifestSchema(
+        baseManifest({
+          bumpSequences: [{ account: "admin", bumpTo: "9223372036854775807" }],
+          trustlineFlags: [
+            {
+              issuer: "admin",
+              trustor: "admin",
+              asset: "usdc",
+              flags: { authorized: true },
+            },
+          ],
+          assets: [{ alias: "usdc", code: "USDC", issuer: "admin" }],
+        }),
+      ).ok,
+    ).toBe(true);
+    expectRuntimeReject(
+      baseManifest({ bumpSequences: [{ account: "admin", bumpTo: "9223372036854775808" }] }),
+      "INVALID_BUMP_SEQUENCE",
+    );
+    expectRuntimeReject(
+      baseManifest({
+        assets: [{ alias: "usdc", code: "USDC", issuer: "admin" }],
+        trustlineFlags: [
+          {
+            issuer: "admin",
+            trustor: "admin",
+            asset: "usdc",
+            flags: { authorized: true, authorizedToMaintainLiabilities: true },
+          },
+        ],
+      }),
+      "INVALID_TRUSTLINE_FLAGS",
+    );
+  });
 });

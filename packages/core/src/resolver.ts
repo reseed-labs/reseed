@@ -7,6 +7,7 @@ import {
 } from "./errors.js";
 import type {
   ManifestAccount,
+  ManifestBumpSequence,
   ManifestClaimableBalance,
   ManifestClaimableClaim,
   ManifestDataEntry,
@@ -14,6 +15,7 @@ import type {
   ManifestPayment,
   ManifestSacDeclaration,
   ManifestTrustline,
+  ManifestTrustlineFlagChange,
   ReseedManifest,
 } from "./manifest.js";
 import { validateManifestSchema } from "./schema.js";
@@ -24,7 +26,9 @@ export type ManifestResourceKind =
   | "trustline"
   | "payment"
   | "sac"
-  | "claimableBalance";
+  | "claimableBalance"
+  | "bumpSequence"
+  | "trustlineFlags";
 
 export interface DeclaredSymbol {
   readonly kind: ManifestResourceKind;
@@ -68,6 +72,15 @@ export type ResolvedClaimBalanceRef =
   | { readonly kind: "claimableBalance"; readonly alias: string; readonly index: number }
   | { readonly kind: "balanceId"; readonly balanceIdHex: string };
 
+export interface ResolvedBumpSequence extends ManifestBumpSequence {
+  readonly index: number;
+}
+
+export interface ResolvedTrustlineFlagChange extends ManifestTrustlineFlagChange {
+  readonly index: number;
+  readonly resolvedAsset: ResolvedIssuedAsset;
+}
+
 export interface ResolvedClaimableClaim extends ManifestClaimableClaim {
   readonly index: number;
   readonly resolvedBalance: ResolvedClaimBalanceRef;
@@ -87,6 +100,8 @@ export interface ResolvedManifest {
   readonly dataEntries: readonly (ManifestDataEntry & { readonly index: number })[];
   readonly claimableBalances: readonly ResolvedClaimableBalance[];
   readonly claimableClaims: readonly ResolvedClaimableClaim[];
+  readonly bumpSequences: readonly ResolvedBumpSequence[];
+  readonly trustlineFlags: readonly ResolvedTrustlineFlagChange[];
 }
 
 export type ManifestResolutionResult =
@@ -219,6 +234,26 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
         alias: balance.alias,
         index,
         path: `claimableBalances[${String(index)}].alias`,
+      });
+    }
+  });
+  manifest.bumpSequences.forEach((bump, index) => {
+    if (bump.alias !== undefined) {
+      registerSymbol({
+        kind: "bumpSequence",
+        alias: bump.alias,
+        index,
+        path: `bumpSequences[${String(index)}].alias`,
+      });
+    }
+  });
+  manifest.trustlineFlags.forEach((change, index) => {
+    if (change.alias !== undefined) {
+      registerSymbol({
+        kind: "trustlineFlags",
+        alias: change.alias,
+        index,
+        path: `trustlineFlags[${String(index)}].alias`,
       });
     }
   });
@@ -778,6 +813,93 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
     }
   });
 
+  // 10. Resolve bump sequences & trustline flag changes (ADR-0011 T1).
+  const resolvedBumpSequences: ResolvedBumpSequence[] = [];
+  manifest.bumpSequences.forEach((bump, index) => {
+    const bumpPath = `bumpSequences[${String(index)}]`;
+    const accountSym = resolveTypedAlias(
+      symbolsByAlias,
+      bump.account,
+      "account",
+      `${bumpPath}.account`,
+      diagnostics,
+    );
+    if (accountSym !== undefined) {
+      resolvedBumpSequences.push({ ...bump, index });
+    }
+  });
+
+  const seenTrustlineFlagChanges = new Map<string, string>();
+  const resolvedTrustlineFlags: ResolvedTrustlineFlagChange[] = [];
+  manifest.trustlineFlags.forEach((change, index) => {
+    const changePath = `trustlineFlags[${String(index)}]`;
+    const issuerSym = resolveTypedAlias(
+      symbolsByAlias,
+      change.issuer,
+      "account",
+      `${changePath}.issuer`,
+      diagnostics,
+    );
+    const trustorSym = resolveTypedAlias(
+      symbolsByAlias,
+      change.trustor,
+      "account",
+      `${changePath}.trustor`,
+      diagnostics,
+    );
+    const assetSym = resolveTypedAlias(
+      symbolsByAlias,
+      change.asset,
+      "asset",
+      `${changePath}.asset`,
+      diagnostics,
+    );
+    const resolvedAsset =
+      assetSym !== undefined ? resolvedAssetsByAlias.get(assetSym.alias) : undefined;
+
+    if (issuerSym !== undefined && trustorSym !== undefined) {
+      const issuerIdentity =
+        canonicalAccountIdentityByAlias.get(issuerSym.alias) ?? `unresolved:${change.issuer}`;
+      const trustorIdentity =
+        canonicalAccountIdentityByAlias.get(trustorSym.alias) ?? `unresolved:${change.trustor}`;
+      if (issuerSym.alias === trustorSym.alias) {
+        addDiag(
+          diagnostics,
+          "SELF_REFERENCE",
+          `${changePath}.trustor`,
+          `Alias self-reference: trustline flag change issuer and trustor both reference account alias "${issuerSym.alias}".`,
+        );
+      } else if (issuerIdentity === trustorIdentity) {
+        addDiag(
+          diagnostics,
+          "SELF_REFERENCE",
+          `${changePath}.trustor`,
+          `Canonical-identity self-reference: trustline flag change issuer alias "${change.issuer}" and trustor alias "${change.trustor}" resolve to the same canonical account identity.`,
+        );
+      }
+    }
+
+    if (issuerSym !== undefined && trustorSym !== undefined && resolvedAsset !== undefined) {
+      const issuerIdentity =
+        canonicalAccountIdentityByAlias.get(issuerSym.alias) ?? `unresolved:${change.issuer}`;
+      const trustorIdentity =
+        canonicalAccountIdentityByAlias.get(trustorSym.alias) ?? `unresolved:${change.trustor}`;
+      const key = `${issuerIdentity}|${trustorIdentity}|${resolvedAsset.canonicalIdentity}`;
+      const priorPath = seenTrustlineFlagChanges.get(key);
+      if (priorPath !== undefined) {
+        addDiag(
+          diagnostics,
+          "DUPLICATE_TRUSTLINE_FLAGS",
+          `${changePath}.asset`,
+          `Duplicate trustline flag change for issuer "${change.issuer}", trustor "${change.trustor}", and asset "${change.asset}" (previously declared at ${priorPath}).`,
+        );
+      } else {
+        seenTrustlineFlagChanges.set(key, `${changePath}.asset`);
+        resolvedTrustlineFlags.push({ ...change, index, resolvedAsset });
+      }
+    }
+  });
+
   if (diagnostics.length > 0) {
     return { ok: false, diagnostics };
   }
@@ -794,6 +916,8 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
       dataEntries: resolvedDataEntries,
       claimableBalances: resolvedClaimableBalances,
       claimableClaims: resolvedClaimableClaims,
+      bumpSequences: resolvedBumpSequences,
+      trustlineFlags: resolvedTrustlineFlags,
     },
     diagnostics: [],
   };
