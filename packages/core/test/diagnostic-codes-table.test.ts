@@ -58,6 +58,7 @@ const MANIFEST_SCHEMA_CODES: Record<ManifestSchemaDiagnosticCode, true> = {
   INVALID_CLAIMABLE_BALANCE: true,
   INVALID_BUMP_SEQUENCE: true,
   INVALID_TRUSTLINE_FLAGS: true,
+  INVALID_PATH_PAYMENT: true,
 };
 
 const MANIFEST_RESOLVER_CODES: Record<ManifestResolverDiagnosticCode, true> = {
@@ -143,7 +144,7 @@ function expectSanitizedMessage(message: string): void {
 
 describe("packages/core diagnostic code tables", () => {
   it("enumerates every code in all five diagnostic unions", () => {
-    expect(codesOf(MANIFEST_SCHEMA_CODES)).toHaveLength(27);
+    expect(codesOf(MANIFEST_SCHEMA_CODES)).toHaveLength(28);
     expect(codesOf(MANIFEST_RESOLVER_CODES)).toHaveLength(14);
     expect(codesOf(PLAN_CODES)).toHaveLength(3);
     expect(codesOf(RECONCILER_CODES)).toHaveLength(11);

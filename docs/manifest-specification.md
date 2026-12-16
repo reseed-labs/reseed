@@ -35,6 +35,7 @@ Root JSON value must be a plain object containing only the following keys:
 | `claimableClaims` | `ManifestClaimableClaim[]` | No | Declared claimable balance claims (defaults to `[]`). See §4.9. |
 | `bumpSequences` | `ManifestBumpSequence[]` | No | Declared bump-sequence operations (defaults to `[]`). See §4.10. |
 | `trustlineFlags` | `ManifestTrustlineFlagChange[]` | No | Declared trustline flag changes (defaults to `[]`). See §4.11. |
+| `pathPayments` | `ManifestPathPayment[]` | No | Declared path payments (defaults to `[]`). See §4.12. |
 
 Unknown top-level or nested keys produce `[schema:UNKNOWN_FIELD]`.
 
@@ -183,6 +184,21 @@ Declares trustline flag changes managed via `setTrustlineFlags` (ADR-0011 T1; su
 - `flags` (required): non-empty map over `authorized` (bit 1), `authorizedToMaintainLiabilities` (bit 2), and `clawbackEnabled` (bit 4), each boolean (`true` sets, `false` clears). `authorized` and `authorizedToMaintainLiabilities` are mutually exclusive (`INVALID_TRUSTLINE_FLAGS`). `(issuer, trustor, asset)` declarations must be unique (`DUPLICATE_TRUSTLINE_FLAGS`).
 
 Planner step IDs are index-based (`bump:<index>`, `trustline-flags:<index>`). Bump steps depend on their target account. Trustline-flag steps depend on issuer, trustor, and the issued asset — and, when a `trustlines[]` declaration exists for the same trustor and issued asset, also on that matching `trustline:<index>` step. Stage ordering is only a deterministic tie-breaker, so this conditional DAG dependency is what guarantees the flags step executes in a strictly later wave than trustline creation. Reconciliation is ledger-truth based: a bump is `present` when the account sequence is already at or beyond `bumpTo` (otherwise `drifted`/`missing` with a `bumpSequence` action); trustline flags compare each declared bit against the decoded trustline entry (`present` when all declared bits match, otherwise `drifted` with a `setTrustlineFlags` action). A missing trustline reconciles as `missing`: with a planned matching trustline step it carries the `setTrustlineFlags` action (creation is ordered first by the DAG edge); with no matching creation step it carries **no executable remediation action** and an explicit create-first prerequisite reason, because `setTrustlineFlags` cannot create a trustline. Unresolvable public keys and RPC failures reconcile as `unknown`. CLI execution wiring is a follow-up T1 child and fails closed until then.
+
+### 4.12 `pathPayments[]`
+
+Declares path payments (ADR-0011 T2). Each entry is discriminated by `type`:
+
+- `alias` (optional): valid unique alias in the global symbol table.
+- `type` (required): `"strictSend"` or `"strictReceive"`; per-type key sets are strict (e.g. `sendMax` is rejected on `strictSend`).
+- `from` (required): declared sender account alias.
+- `to` (required): declared destination account alias (must differ in alias and canonical identity from `from`, otherwise `SELF_REFERENCE`).
+- `sendAsset` / `destAsset` (required): `"native"` or declared issued asset aliases.
+- `strictSend`: `sendAmount` (required, `> 0`) and `destMin` (required, `> 0`).
+- `strictReceive`: `sendMax` (required, `> 0`) and `destAmount` (required, `> 0`).
+- `path` (optional): array of `"native"` or issued asset aliases, at most 5 entries (`INVALID_PATH_PAYMENT` beyond the protocol bound). The path is explicit caller data — Reseed performs no pathfinding and makes no routing guarantees.
+
+Planner steps, reconciliation, and execution for path payments are follow-up T2 children; this contract stage validates and resolves declarations without emitting plan steps.
 
 ---
 

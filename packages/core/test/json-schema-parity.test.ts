@@ -427,4 +427,54 @@ describe("invalid-manifest parity between schema and runtime", () => {
       "INVALID_TRUSTLINE_FLAGS",
     );
   });
+
+  it("pins the pathPayment definition and runtime parity", () => {
+    expect(rootProperties["pathPayments"]).toBeDefined();
+    const variants = asArray(asObj(defs["pathPayment"])["oneOf"]);
+    expect(variants).toHaveLength(2);
+    const types = variants.map((variant) =>
+      String(asObj(asObj(asObj(variant)["properties"])["type"])["const"]),
+    );
+    expect(types).toEqual(["strictSend", "strictReceive"]);
+    for (const variant of variants) {
+      expect(asObj(variant)["additionalProperties"]).toBe(false);
+    }
+    const pathAssets = asObj(defs["pathAssets"]);
+    expect(pathAssets["maxItems"]).toBe(5);
+
+    expect(
+      validateManifestSchema(
+        baseManifest({
+          pathPayments: [
+            {
+              type: "strictSend",
+              from: "admin",
+              to: "admin",
+              sendAsset: "native",
+              sendAmount: "10",
+              destAsset: "native",
+              destMin: "1",
+            },
+          ],
+        }),
+      ).ok,
+    ).toBe(true);
+    expectRuntimeReject(
+      baseManifest({
+        pathPayments: [
+          {
+            type: "strictSend",
+            from: "admin",
+            to: "admin",
+            sendAsset: "native",
+            sendAmount: "10",
+            destAsset: "native",
+            destMin: "1",
+            path: Array.from({ length: 6 }, () => "native"),
+          },
+        ],
+      }),
+      "INVALID_PATH_PAYMENT",
+    );
+  });
 });

@@ -95,6 +95,10 @@
     "trustlineFlags": {
       "type": "array",
       "items": { "$ref": "#/$defs/trustlineFlagChange" }
+    },
+    "pathPayments": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/pathPayment" }
     }
   },
   "$defs": {
@@ -566,6 +570,57 @@
           "description": "Non-empty flag map; authorized and authorizedToMaintainLiabilities are mutually exclusive (runtime-enforced)."
         }
       }
+    },
+    "pathPayment": {
+      "title": "Path payment declaration",
+      "oneOf": [
+        {
+          "title": "Strict send",
+          "type": "object",
+          "required": ["type", "from", "to", "sendAsset", "sendAmount", "destAsset", "destMin"],
+          "additionalProperties": false,
+          "properties": {
+            "alias": { "$ref": "#/$defs/alias" },
+            "type": { "const": "strictSend" },
+            "from": { "$ref": "#/$defs/alias" },
+            "to": { "$ref": "#/$defs/alias" },
+            "sendAsset": { "$ref": "#/$defs/assetRefOrNative" },
+            "sendAmount": { "$ref": "#/$defs/amountPositive" },
+            "destAsset": { "$ref": "#/$defs/assetRefOrNative" },
+            "destMin": { "$ref": "#/$defs/amountPositive" },
+            "path": { "$ref": "#/$defs/pathAssets" }
+          }
+        },
+        {
+          "title": "Strict receive",
+          "type": "object",
+          "required": ["type", "from", "to", "sendAsset", "sendMax", "destAsset", "destAmount"],
+          "additionalProperties": false,
+          "properties": {
+            "alias": { "$ref": "#/$defs/alias" },
+            "type": { "const": "strictReceive" },
+            "from": { "$ref": "#/$defs/alias" },
+            "to": { "$ref": "#/$defs/alias" },
+            "sendAsset": { "$ref": "#/$defs/assetRefOrNative" },
+            "sendMax": { "$ref": "#/$defs/amountPositive" },
+            "destAsset": { "$ref": "#/$defs/assetRefOrNative" },
+            "destAmount": { "$ref": "#/$defs/amountPositive" },
+            "path": { "$ref": "#/$defs/pathAssets" }
+          }
+        }
+      ]
+    },
+    "assetRefOrNative": {
+      "anyOf": [
+        { "const": "native" },
+        { "$ref": "#/$defs/alias" }
+      ]
+    },
+    "pathAssets": {
+      "type": "array",
+      "maxItems": 5,
+      "items": { "$ref": "#/$defs/assetRefOrNative" },
+      "description": "Explicit intermediate assets (at most 5); no pathfinding is performed."
     }
   }
 }

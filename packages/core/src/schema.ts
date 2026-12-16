@@ -29,6 +29,7 @@ import {
   type ManifestClaimant,
   type ManifestDataEntry,
   type ManifestIssuedAsset,
+  type ManifestPathPayment,
   type ManifestPayment,
   type ManifestSacDeclaration,
   type ManifestSigner,
@@ -65,6 +66,7 @@ const TOP_LEVEL_KEYS = new Set([
   "claimableClaims",
   "bumpSequences",
   "trustlineFlags",
+  "pathPayments",
 ]);
 
 const ENV_SEED_KEYS = new Set(["mode", "envVar", "testOnly"]);
@@ -1854,6 +1856,228 @@ function validateTrustLineFlagMap(
   return valid ? flags : undefined;
 }
 
+const PATH_PAYMENT_BASE_KEYS = ["alias", "type", "from", "to", "sendAsset", "destAsset", "path"];
+const PATH_PAYMENT_STRICT_SEND_KEYS = new Set([
+  ...PATH_PAYMENT_BASE_KEYS,
+  "sendAmount",
+  "destMin",
+]);
+const PATH_PAYMENT_STRICT_RECEIVE_KEYS = new Set([
+  ...PATH_PAYMENT_BASE_KEYS,
+  "sendMax",
+  "destAmount",
+]);
+const MAX_PATH_ASSETS = 5;
+
+function validatePathPaymentsArray(
+  rawPathPayments: unknown,
+  diagnostics: ManifestDiagnostic[],
+): readonly ManifestPathPayment[] {
+  if (rawPathPayments === undefined) {
+    return [];
+  }
+  const pathPayments = asUnknownArray(rawPathPayments);
+  if (pathPayments === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "pathPayments", "pathPayments must be an array.");
+    return [];
+  }
+
+  const parsed: ManifestPathPayment[] = [];
+  for (let i = 0; i < pathPayments.length; i++) {
+    const item = pathPayments[i];
+    const path = `pathPayments[${String(i)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(diagnostics, "INVALID_TYPE", path, "Path payment entry must be an object.");
+      continue;
+    }
+
+    const type = item["type"];
+    if (type === undefined) {
+      addDiag(diagnostics, "MISSING_REQUIRED_FIELD", `${path}.type`, "Missing path payment type.");
+      continue;
+    }
+    if (type !== "strictSend" && type !== "strictReceive") {
+      addDiag(
+        diagnostics,
+        "INVALID_ENUM",
+        `${path}.type`,
+        'Path payment type must be "strictSend" or "strictReceive".',
+      );
+      continue;
+    }
+    rejectUnknownKeys(
+      item,
+      type === "strictSend" ? PATH_PAYMENT_STRICT_SEND_KEYS : PATH_PAYMENT_STRICT_RECEIVE_KEYS,
+      path,
+      diagnostics,
+    );
+
+    const alias =
+      item["alias"] !== undefined
+        ? validateAliasField(item["alias"], `${path}.alias`, diagnostics)
+        : undefined;
+    const from = requiredAlias(item, "from", "path payment sender", path, diagnostics);
+    const to = requiredAlias(item, "to", "path payment destination", path, diagnostics);
+    const sendAsset = requiredAssetItem(
+      item,
+      "sendAsset",
+      "path payment send asset",
+      path,
+      diagnostics,
+    );
+    const destAsset = requiredAssetItem(
+      item,
+      "destAsset",
+      "path payment destination asset",
+      path,
+      diagnostics,
+    );
+
+    let pathAssets: readonly string[] | undefined;
+    const rawPath = item["path"];
+    if (rawPath !== undefined) {
+      const entries = asUnknownArray(rawPath);
+      if (entries === undefined) {
+        addDiag(diagnostics, "INVALID_TYPE", `${path}.path`, "Path must be an array of asset aliases.");
+      } else if (entries.length > MAX_PATH_ASSETS) {
+        addDiag(
+          diagnostics,
+          "INVALID_PATH_PAYMENT",
+          `${path}.path`,
+          `Path must contain at most ${String(MAX_PATH_ASSETS)} intermediate assets.`,
+        );
+      } else {
+        const resolved: string[] = [];
+        let valid = true;
+        for (let j = 0; j < entries.length; j++) {
+          const assetAlias = validateAssetRefOrNative(
+            entries[j],
+            `${path}.path[${String(j)}]`,
+            diagnostics,
+          );
+          if (assetAlias === undefined) {
+            valid = false;
+          } else {
+            resolved.push(assetAlias);
+          }
+        }
+        if (valid) {
+          pathAssets = resolved;
+        }
+      }
+    }
+
+    let amountField: { readonly key: string; readonly value: string } | undefined;
+    if (type === "strictSend") {
+      const sendAmount = requiredPositiveAmount(
+        item,
+        "sendAmount",
+        "path payment send amount",
+        path,
+        diagnostics,
+      );
+      const destMin = requiredPositiveAmount(
+        item,
+        "destMin",
+        "path payment destination minimum",
+        path,
+        diagnostics,
+      );
+      if (sendAmount !== undefined && destMin !== undefined) {
+        amountField = { key: "strictSend", value: `${sendAmount}|${destMin}` };
+      }
+    } else {
+      const sendMax = requiredPositiveAmount(
+        item,
+        "sendMax",
+        "path payment send maximum",
+        path,
+        diagnostics,
+      );
+      const destAmount = requiredPositiveAmount(
+        item,
+        "destAmount",
+        "path payment destination amount",
+        path,
+        diagnostics,
+      );
+      if (sendMax !== undefined && destAmount !== undefined) {
+        amountField = { key: "strictReceive", value: `${sendMax}|${destAmount}` };
+      }
+    }
+
+    if (
+      from !== undefined &&
+      to !== undefined &&
+      sendAsset !== undefined &&
+      destAsset !== undefined &&
+      amountField !== undefined
+    ) {
+      const [first = "", second = ""] = amountField.value.split("|");
+      const common = {
+        ...(alias !== undefined ? { alias } : {}),
+        from,
+        to,
+        sendAsset,
+        destAsset,
+        ...(pathAssets !== undefined ? { path: pathAssets } : {}),
+      };
+      if (amountField.key === "strictSend") {
+        parsed.push({ ...common, type: "strictSend", sendAmount: first, destMin: second });
+      } else {
+        parsed.push({ ...common, type: "strictReceive", sendMax: first, destAmount: second });
+      }
+    }
+  }
+  return parsed;
+}
+
+function requiredAlias(
+  item: Record<string, unknown>,
+  key: string,
+  label: string,
+  path: string,
+  diagnostics: ManifestDiagnostic[],
+): string | undefined {
+  return item[key] === undefined
+    ? (addDiag(diagnostics, "MISSING_REQUIRED_FIELD", `${path}.${key}`, `Missing ${label}.`),
+      undefined)
+    : validateAliasField(item[key], `${path}.${key}`, diagnostics);
+}
+
+function requiredAssetItem(
+  item: Record<string, unknown>,
+  key: string,
+  label: string,
+  path: string,
+  diagnostics: ManifestDiagnostic[],
+): string | undefined {
+  return item[key] === undefined
+    ? (addDiag(diagnostics, "MISSING_REQUIRED_FIELD", `${path}.${key}`, `Missing ${label}.`),
+      undefined)
+    : validateAssetRefOrNative(item[key], `${path}.${key}`, diagnostics);
+}
+
+function requiredPositiveAmount(
+  item: Record<string, unknown>,
+  key: string,
+  label: string,
+  path: string,
+  diagnostics: ManifestDiagnostic[],
+): string | undefined {
+  return item[key] === undefined
+    ? (addDiag(diagnostics, "MISSING_REQUIRED_FIELD", `${path}.${key}`, `Missing ${label}.`),
+      undefined)
+    : validateDecimalAmountField(
+        item[key],
+        false,
+        "INVALID_AMOUNT",
+        `${path}.${key}`,
+        label,
+        diagnostics,
+      );
+}
+
 function validateTrustlineFlagsArray(
   rawTrustlineFlags: unknown,
   diagnostics: ManifestDiagnostic[],
@@ -2112,6 +2336,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   const claimableClaims = validateClaimableClaimsArray(raw["claimableClaims"], diagnostics);
   const bumpSequences = validateBumpSequencesArray(raw["bumpSequences"], diagnostics);
   const trustlineFlags = validateTrustlineFlagsArray(raw["trustlineFlags"], diagnostics);
+  const pathPayments = validatePathPaymentsArray(raw["pathPayments"], diagnostics);
 
   if (diagnostics.length > 0 || validVersion === undefined || validNetwork === undefined) {
     return { ok: false, diagnostics };
@@ -2133,6 +2358,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
       claimableClaims,
       bumpSequences,
       trustlineFlags,
+      pathPayments,
     },
     diagnostics: [],
   };
