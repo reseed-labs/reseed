@@ -64,6 +64,8 @@ import {
   buildCreateAccountTransaction,
   buildCreateClaimableBalanceTransaction,
   buildManageDataTransaction,
+  buildPathPaymentStrictReceiveTransaction,
+  buildPathPaymentStrictSendTransaction,
   buildPaymentTransaction,
   buildSetTrustlineFlagsTransaction,
   decodeClaimableBalanceResultIdHex,
@@ -403,6 +405,38 @@ export function deriveNonPaymentAttemptIdentity(input: {
       break;
     case "bumpSequence":
       payloadFields.push(request.request.bumpTo);
+      break;
+    case "pathPaymentStrictSend":
+      payloadFields.push(
+        request.request.sendAsset.type === "native"
+          ? "native"
+          : `${request.request.sendAsset.code}:${request.request.sendAsset.issuer}`,
+        stroopNormalize(request.request.sendAmount, false),
+        request.request.destination,
+        request.request.destAsset.type === "native"
+          ? "native"
+          : `${request.request.destAsset.code}:${request.request.destAsset.issuer}`,
+        stroopNormalize(request.request.destMin, false),
+        ...(request.request.path ?? []).map((asset) =>
+          asset.type === "native" ? "native" : `${asset.code}:${asset.issuer}`,
+        ),
+      );
+      break;
+    case "pathPaymentStrictReceive":
+      payloadFields.push(
+        request.request.sendAsset.type === "native"
+          ? "native"
+          : `${request.request.sendAsset.code}:${request.request.sendAsset.issuer}`,
+        stroopNormalize(request.request.sendMax, false),
+        request.request.destination,
+        request.request.destAsset.type === "native"
+          ? "native"
+          : `${request.request.destAsset.code}:${request.request.destAsset.issuer}`,
+        stroopNormalize(request.request.destAmount, false),
+        ...(request.request.path ?? []).map((asset) =>
+          asset.type === "native" ? "native" : `${asset.code}:${asset.issuer}`,
+        ),
+      );
       break;
     case "setTrustLineFlags":
       payloadFields.push(
@@ -780,6 +814,10 @@ async function buildMappedRequest(
       return buildClaimClaimableBalanceTransaction(request.request);
     case "bumpSequence":
       return buildBumpSequenceTransaction(request.request);
+    case "pathPaymentStrictSend":
+      return buildPathPaymentStrictSendTransaction(request.request);
+    case "pathPaymentStrictReceive":
+      return buildPathPaymentStrictReceiveTransaction(request.request);
     case "setTrustLineFlags":
       return buildSetTrustlineFlagsTransaction(request.request);
     case "deploySac":
@@ -988,6 +1026,8 @@ export function createExecutorTransactionPortAdapter(
      * process run. Durable evidence does not yet carry BalanceIDs.
      */
     readonly predictedBalanceIdHex?: string;
+    /** True for path payments: value-moving, opt-in gated at submission. */
+    readonly pathPayment?: true;
   }
   const signedTransactionByPrepared = new WeakMap<
     ExecutorPreparedTransaction,
@@ -1353,6 +1393,10 @@ export function createExecutorTransactionPortAdapter(
         identity,
         ...(paymentDetails !== undefined ? { paymentDetails } : {}),
         ...(predictedBalanceIdHex !== undefined ? { predictedBalanceIdHex } : {}),
+        ...(request.kind === "pathPaymentStrictSend" ||
+        request.kind === "pathPaymentStrictReceive"
+          ? { pathPayment: true as const }
+          : {}),
       };
       signedTransactionByPrepared.set(prepared, signedRecord);
       signedTransactionByTxHash.set(signed.txHash.toLowerCase(), signedRecord);
@@ -1394,7 +1438,10 @@ export function createExecutorTransactionPortAdapter(
       let sendInvoked = false;
       try {
         await assertLiveNetwork(rpcClient);
-        if (record.paymentDetails !== undefined && !input.allowPayments) {
+        if (
+          (record.paymentDetails !== undefined || record.pathPayment === true) &&
+          !input.allowPayments
+        ) {
           adapterFail(
             "SUBMISSION_BLOCKED",
             "Payment submission requires explicit allowPayments.",
