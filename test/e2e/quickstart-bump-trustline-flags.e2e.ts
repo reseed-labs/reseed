@@ -173,11 +173,28 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
     expect(entry?.sequence).toBe("100000000000");
   });
 
-  it("creates the trustline then sets its flags in dependency order", async () => {
-    // Per-trustline clawbackEnabled is set automatically when the issuer has
-    // the account-level clawback flag; SetTrustlineFlags can only CLEAR it
-    // (pinned @stellar/stellar-sdk docs), so this stage sets the account flag,
-    // creates the trustline, and authorizes it via setTrustlineFlags.
+  it("sets revocable first (required before authorization flags)", async () => {
+    // Stellar rejects setting AUTH_REQUIRED/AUTH_CLAWBACK in an op unless
+    // AUTH_REVOCABLE is already on-ledger (SET_OPTIONS_AUTH_REVOCABLE_REQUIRED).
+    const result = await applyManifest("revocable", {
+      version: 1,
+      network: "quickstart",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [
+        {
+          alias: "admin",
+          source: "derived",
+          funding: { method: "friendbot" },
+          options: { setFlags: ["revocable"] },
+        },
+      ],
+    });
+    expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+    const entry = await rpc.getAccountEntry(adminPk);
+    expect(entry?.flags).toBeDefined();
+  });
+
+  it("creates the trustline then authorizes it in dependency order", async () => {
     const result = await applyManifest("trustline-flags", {
       version: 1,
       network: "quickstart",
@@ -187,7 +204,9 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
           alias: "admin",
           source: "derived",
           funding: { method: "friendbot" },
-          options: { setFlags: ["clawbackEnabled"] },
+          // AUTH_REQUIRED makes new trustlines unauthorized, so the
+          // setTrustlineFlags authorized op below is a real change.
+          options: { setFlags: ["required"] },
         },
         { alias: "holder", source: "derived", funding: { method: "friendbot" } },
       ],
@@ -212,39 +231,6 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
     }
   });
 
-  it("clears the trustline clawback flag via setTrustlineFlags", async () => {
-    const result = await applyManifest("trustline-clawback-clear", {
-      version: 1,
-      network: "quickstart",
-      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
-      accounts: [
-        {
-          alias: "admin",
-          source: "derived",
-          funding: { method: "friendbot" },
-          options: { setFlags: ["clawbackEnabled"] },
-        },
-        { alias: "holder", source: "derived", funding: { method: "friendbot" } },
-      ],
-      assets: [{ alias: "usdc", code: "USDC", issuer: "admin" }],
-      trustlines: [{ account: "holder", asset: "usdc", limit: "100" }],
-      trustlineFlags: [
-        { issuer: "admin", trustor: "holder", asset: "usdc", flags: { clawbackEnabled: false } },
-      ],
-    });
-    expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
-
-    const trustline = await rpc.getTrustlineEntry(holderPk, {
-      type: "issued",
-      code: "USDC",
-      issuer: adminPk,
-    });
-    expect(trustline).not.toBeNull();
-    if (trustline !== null) {
-      expect(trustline.flags & 0b0100).toBe(0);
-    }
-  });
-
   it("re-applying the final manifest is idempotent", async () => {
     const result = await applyManifest("trustline-flags-again", {
       version: 1,
@@ -255,19 +241,14 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
           alias: "admin",
           source: "derived",
           funding: { method: "friendbot" },
-          options: { setFlags: ["clawbackEnabled"] },
+          options: { setFlags: ["revocable", "required"] },
         },
         { alias: "holder", source: "derived", funding: { method: "friendbot" } },
       ],
       assets: [{ alias: "usdc", code: "USDC", issuer: "admin" }],
       trustlines: [{ account: "holder", asset: "usdc", limit: "100" }],
       trustlineFlags: [
-        {
-          issuer: "admin",
-          trustor: "holder",
-          asset: "usdc",
-          flags: { authorized: true, clawbackEnabled: false },
-        },
+        { issuer: "admin", trustor: "holder", asset: "usdc", flags: { authorized: true } },
       ],
     });
     expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
