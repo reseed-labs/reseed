@@ -22,6 +22,7 @@ import {
   type ManifestAccountFunding,
   type ManifestAccountOptions,
   type ManifestAccountThresholds,
+  type ManifestBumpSequence,
   type ManifestClaimableBalance,
   type ManifestClaimableClaim,
   type ManifestClaimPredicate,
@@ -32,7 +33,9 @@ import {
   type ManifestSacDeclaration,
   type ManifestSigner,
   type ManifestTestSeedConfig,
+  type ManifestTrustLineFlagMap,
   type ManifestTrustline,
+  type ManifestTrustlineFlagChange,
   type ReseedManifest,
 } from "./manifest.js";
 
@@ -60,6 +63,8 @@ const TOP_LEVEL_KEYS = new Set([
   "dataEntries",
   "claimableBalances",
   "claimableClaims",
+  "bumpSequences",
+  "trustlineFlags",
 ]);
 
 const ENV_SEED_KEYS = new Set(["mode", "envVar", "testOnly"]);
@@ -96,6 +101,14 @@ const DATA_ENTRY_KEYS = new Set(["account", "name", "value"]);
 const CLAIMABLE_BALANCE_KEYS = new Set(["alias", "asset", "amount", "claimants"]);
 const CLAIMANT_KEYS = new Set(["destination", "predicate"]);
 const CLAIMABLE_CLAIM_KEYS = new Set(["claimant", "balance"]);
+const BUMP_SEQUENCE_KEYS = new Set(["alias", "account", "bumpTo"]);
+const TRUSTLINE_FLAG_CHANGE_KEYS = new Set(["alias", "issuer", "trustor", "asset", "flags"]);
+const TRUSTLINE_FLAG_KEYS = new Set([
+  "authorized",
+  "authorizedToMaintainLiabilities",
+  "clawbackEnabled",
+]);
+const MAX_INT64 = 9223372036854775807n;
 const UNCONDITIONAL_PREDICATE_KEYS = new Set(["type"]);
 const BEFORE_ABSOLUTE_TIME_PREDICATE_KEYS = new Set(["type", "timeSeconds"]);
 const BEFORE_RELATIVE_TIME_PREDICATE_KEYS = new Set(["type", "seconds"]);
@@ -1701,6 +1714,233 @@ function validateClaimableClaimsArray(
   return parsed;
 }
 
+function validateBumpSequencesArray(
+  rawBumpSequences: unknown,
+  diagnostics: ManifestDiagnostic[],
+): readonly ManifestBumpSequence[] {
+  if (rawBumpSequences === undefined) {
+    return [];
+  }
+  const bumps = asUnknownArray(rawBumpSequences);
+  if (bumps === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "bumpSequences", "bumpSequences must be an array.");
+    return [];
+  }
+
+  const parsed: ManifestBumpSequence[] = [];
+  for (let i = 0; i < bumps.length; i++) {
+    const item = bumps[i];
+    const path = `bumpSequences[${String(i)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(diagnostics, "INVALID_TYPE", path, "Bump sequence declaration must be an object.");
+      continue;
+    }
+    rejectUnknownKeys(item, BUMP_SEQUENCE_KEYS, path, diagnostics);
+
+    const alias =
+      item["alias"] !== undefined
+        ? validateAliasField(item["alias"], `${path}.alias`, diagnostics)
+        : undefined;
+    const account =
+      item["account"] === undefined
+        ? (addDiag(
+            diagnostics,
+            "MISSING_REQUIRED_FIELD",
+            `${path}.account`,
+            "Missing bump sequence account.",
+          ),
+          undefined)
+        : validateAliasField(item["account"], `${path}.account`, diagnostics);
+
+    let bumpTo: string | undefined;
+    const rawBumpTo = item["bumpTo"];
+    if (rawBumpTo === undefined) {
+      addDiag(
+        diagnostics,
+        "MISSING_REQUIRED_FIELD",
+        `${path}.bumpTo`,
+        "Missing bump sequence bumpTo.",
+      );
+    } else if (typeof rawBumpTo !== "string") {
+      addDiag(
+        diagnostics,
+        "INVALID_TYPE",
+        `${path}.bumpTo`,
+        "Bump sequence bumpTo must be a decimal string.",
+      );
+    } else if (!/^\d+$/.test(rawBumpTo) || BigInt(rawBumpTo) > MAX_INT64) {
+      addDiag(
+        diagnostics,
+        "INVALID_BUMP_SEQUENCE",
+        `${path}.bumpTo`,
+        `Bump sequence bumpTo must be an unsigned integer decimal string between 0 and ${MAX_INT64.toString()}.`,
+      );
+    } else {
+      bumpTo = rawBumpTo;
+    }
+
+    if (account !== undefined && bumpTo !== undefined) {
+      parsed.push({
+        ...(alias !== undefined ? { alias } : {}),
+        account,
+        bumpTo,
+      });
+    }
+  }
+  return parsed;
+}
+
+function validateTrustLineFlagMap(
+  rawFlags: unknown,
+  path: string,
+  diagnostics: ManifestDiagnostic[],
+): ManifestTrustLineFlagMap | undefined {
+  if (rawFlags === undefined) {
+    addDiag(
+      diagnostics,
+      "MISSING_REQUIRED_FIELD",
+      path,
+      "Missing trustline flags.",
+    );
+    return undefined;
+  }
+  if (!isPlainObject(rawFlags)) {
+    addDiag(diagnostics, "INVALID_TYPE", path, "Trustline flags must be an object.");
+    return undefined;
+  }
+  rejectUnknownKeys(rawFlags, TRUSTLINE_FLAG_KEYS, path, diagnostics);
+  if (Object.keys(rawFlags).length === 0) {
+    addDiag(
+      diagnostics,
+      "INVALID_TRUSTLINE_FLAGS",
+      path,
+      "Trustline flags must specify at least one flag to set or clear.",
+    );
+    return undefined;
+  }
+
+  let valid = true;
+  const flags: {
+    authorized?: boolean;
+    authorizedToMaintainLiabilities?: boolean;
+    clawbackEnabled?: boolean;
+  } = {};
+  for (const key of ["authorized", "authorizedToMaintainLiabilities", "clawbackEnabled"] as const) {
+    const value = rawFlags[key];
+    if (value === undefined) {
+      continue;
+    }
+    if (typeof value !== "boolean") {
+      addDiag(
+        diagnostics,
+        "INVALID_TYPE",
+        `${path}.${key}`,
+        "Trustline flag values must be booleans.",
+      );
+      valid = false;
+      continue;
+    }
+    flags[key] = value;
+  }
+  if (flags.authorized === true && flags.authorizedToMaintainLiabilities === true) {
+    addDiag(
+      diagnostics,
+      "INVALID_TRUSTLINE_FLAGS",
+      path,
+      "Trustline flags authorized and authorizedToMaintainLiabilities are mutually exclusive.",
+    );
+    valid = false;
+  }
+  return valid ? flags : undefined;
+}
+
+function validateTrustlineFlagsArray(
+  rawTrustlineFlags: unknown,
+  diagnostics: ManifestDiagnostic[],
+): readonly ManifestTrustlineFlagChange[] {
+  if (rawTrustlineFlags === undefined) {
+    return [];
+  }
+  const changes = asUnknownArray(rawTrustlineFlags);
+  if (changes === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "trustlineFlags", "trustlineFlags must be an array.");
+    return [];
+  }
+
+  const parsed: ManifestTrustlineFlagChange[] = [];
+  for (let i = 0; i < changes.length; i++) {
+    const item = changes[i];
+    const path = `trustlineFlags[${String(i)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(
+        diagnostics,
+        "INVALID_TYPE",
+        path,
+        "Trustline flag change declaration must be an object.",
+      );
+      continue;
+    }
+    rejectUnknownKeys(item, TRUSTLINE_FLAG_CHANGE_KEYS, path, diagnostics);
+
+    const alias =
+      item["alias"] !== undefined
+        ? validateAliasField(item["alias"], `${path}.alias`, diagnostics)
+        : undefined;
+    const issuer =
+      item["issuer"] === undefined
+        ? (addDiag(
+            diagnostics,
+            "MISSING_REQUIRED_FIELD",
+            `${path}.issuer`,
+            "Missing trustline flag change issuer.",
+          ),
+          undefined)
+        : validateAliasField(item["issuer"], `${path}.issuer`, diagnostics);
+    const trustor =
+      item["trustor"] === undefined
+        ? (addDiag(
+            diagnostics,
+            "MISSING_REQUIRED_FIELD",
+            `${path}.trustor`,
+            "Missing trustline flag change trustor.",
+          ),
+          undefined)
+        : validateAliasField(item["trustor"], `${path}.trustor`, diagnostics);
+
+    let asset: string | undefined;
+    if (item["asset"] === undefined) {
+      addDiag(
+        diagnostics,
+        "MISSING_REQUIRED_FIELD",
+        `${path}.asset`,
+        "Missing trustline flag change asset.",
+      );
+    } else if (item["asset"] === "native") {
+      addDiag(
+        diagnostics,
+        "INVALID_ENUM",
+        `${path}.asset`,
+        'Trustline flags cannot target the "native" XLM asset; specify an issued asset alias.',
+      );
+    } else {
+      asset = validateAliasField(item["asset"], `${path}.asset`, diagnostics);
+    }
+
+    const flags = validateTrustLineFlagMap(item["flags"], `${path}.flags`, diagnostics);
+
+    if (issuer !== undefined && trustor !== undefined && asset !== undefined && flags !== undefined) {
+      parsed.push({
+        ...(alias !== undefined ? { alias } : {}),
+        issuer,
+        trustor,
+        asset,
+        flags,
+      });
+    }
+  }
+  return parsed;
+}
+
 function validateDataEntriesArray(
   rawDataEntries: unknown,
   diagnostics: ManifestDiagnostic[],
@@ -1870,6 +2110,8 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   const dataEntries = validateDataEntriesArray(raw["dataEntries"], diagnostics);
   const claimableBalances = validateClaimableBalancesArray(raw["claimableBalances"], diagnostics);
   const claimableClaims = validateClaimableClaimsArray(raw["claimableClaims"], diagnostics);
+  const bumpSequences = validateBumpSequencesArray(raw["bumpSequences"], diagnostics);
+  const trustlineFlags = validateTrustlineFlagsArray(raw["trustlineFlags"], diagnostics);
 
   if (diagnostics.length > 0 || validVersion === undefined || validNetwork === undefined) {
     return { ok: false, diagnostics };
@@ -1889,6 +2131,8 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
       dataEntries,
       claimableBalances,
       claimableClaims,
+      bumpSequences,
+      trustlineFlags,
     },
     diagnostics: [],
   };

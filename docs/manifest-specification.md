@@ -33,6 +33,8 @@ Root JSON value must be a plain object containing only the following keys:
 | `dataEntries` | `ManifestDataEntry[]` | No | Declared account data entries (defaults to `[]`). See §4.7. |
 | `claimableBalances` | `ManifestClaimableBalance[]` | No | Declared claimable balance creates (defaults to `[]`). See §4.8. |
 | `claimableClaims` | `ManifestClaimableClaim[]` | No | Declared claimable balance claims (defaults to `[]`). See §4.9. |
+| `bumpSequences` | `ManifestBumpSequence[]` | No | Declared bump-sequence operations (defaults to `[]`). See §4.10. |
+| `trustlineFlags` | `ManifestTrustlineFlagChange[]` | No | Declared trustline flag changes (defaults to `[]`). See §4.11. |
 
 Unknown top-level or nested keys produce `[schema:UNKNOWN_FIELD]`.
 
@@ -161,6 +163,26 @@ Declares claims against claimable balances managed via `claimClaimableBalance` (
 - Dangling or wrong-kind `claimant`/`balance` aliases fail resolution with `MISSING_REFERENCE` / `WRONG_RESOURCE_TYPE` (expected kind `"claimableBalance"` for alias balance references).
 
 Planner step IDs are index-based (`claimable:<index>` for creates, `claim:<index>` for claims). Create steps depend on the issued asset (when issued) and every claimant account; claim steps depend on the claimant account and, for alias references, the referenced create step. Reconciliation inspects entries by exact BalanceID only: creates are inspected at the predicted BalanceID supplied by the builder layer, alias claims at their referenced create's predicted ID, and hex claims at the explicit ID. Absent by predicted ID → `missing` (create action, gated like a payment: `--allow-payments` opt-in is required because creation moves value); present and exactly equal in asset/amount/claimants → `present`; present but differing → `drifted` with no executable action (entries are immutable). For claims, an absent entry is `present` (already claimed — entry deletion is the terminal state); a present entry whose claimant/predicate cannot satisfy the claim is `drifted` with no action (blocked, never blindly submitted). Missing predictions, reader capabilities, or public keys reconcile as `unknown`.
+
+### 4.10 `bumpSequences[]`
+
+Declares sequence bumps managed via `bumpSequence` (ADR-0011 T1):
+
+- `alias` (optional): valid unique alias in the global symbol table.
+- `account` (required): declared account alias whose sequence number is bumped.
+- `bumpTo` (required): absolute target sequence as an unsigned decimal string (`0..9223372036854775807`); malformed or out-of-range values fail with `INVALID_BUMP_SEQUENCE`.
+
+### 4.11 `trustlineFlags[]`
+
+Declares trustline flag changes managed via `setTrustlineFlags` (ADR-0011 T1; supersedes deprecated `allowTrust`):
+
+- `alias` (optional): valid unique alias in the global symbol table.
+- `issuer` (required): declared issuer account alias (must be the asset's issuer and the effective operation source at execution).
+- `trustor` (required): declared account alias holding the trustline; must differ from `issuer` (alias and canonical identity, otherwise `SELF_REFERENCE`).
+- `asset` (required): declared issued asset alias (`"native"` is rejected with `INVALID_ENUM`).
+- `flags` (required): non-empty map over `authorized` (bit 1), `authorizedToMaintainLiabilities` (bit 2), and `clawbackEnabled` (bit 4), each boolean (`true` sets, `false` clears). `authorized` and `authorizedToMaintainLiabilities` are mutually exclusive (`INVALID_TRUSTLINE_FLAGS`). `(issuer, trustor, asset)` declarations must be unique (`DUPLICATE_TRUSTLINE_FLAGS`).
+
+Planner steps and reconciliation for §§4.10–4.11 land in the next T1 child; this contract stage validates and resolves declarations without emitting plan steps.
 
 ---
 
