@@ -97,6 +97,7 @@ All are `error` severity and map to exit `3`.
 | `INVALID_CLAIMABLE_BALANCE` | `@reseed/core` | error | `3` | Claimable balance declaration or claim is malformed: claimant count outside 1–10, invalid claim predicate (type, uint64 time field, empty `and`/`or` list, or nesting over 10 levels), or a claim `balance` that is neither a claimable balance alias nor a 72-hex v0 BalanceID. | [manifest-claimable-balances.test.ts](../packages/core/test/manifest-claimable-balances.test.ts) |
 | `INVALID_BUMP_SEQUENCE` | `@reseed/core` | error | `3` | Bump-sequence `bumpTo` is not an unsigned decimal string within int64 range. | [manifest-bump-trustline-flags.test.ts](../packages/core/test/manifest-bump-trustline-flags.test.ts) |
 | `INVALID_TRUSTLINE_FLAGS` | `@reseed/core` | error | `3` | Trustline flag map is empty, or `authorized` and `authorizedToMaintainLiabilities` are both true (mutually exclusive). | [manifest-bump-trustline-flags.test.ts](../packages/core/test/manifest-bump-trustline-flags.test.ts) |
+| `INVALID_PATH_PAYMENT` | `@reseed/core` | error | `3` | Path payment `path` exceeds the protocol's 5 intermediate assets. | [manifest-path-payments.test.ts](../packages/core/test/manifest-path-payments.test.ts) |
 
 ### 4.2 Manifest resolver diagnostics
 

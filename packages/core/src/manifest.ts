@@ -197,6 +197,36 @@ export interface ManifestTrustlineFlagChange {
   readonly flags: ManifestTrustLineFlagMap;
 }
 
+interface ManifestPathPaymentBase {
+  readonly alias?: string;
+  /** Declared sender account alias. */
+  readonly from: string;
+  /** Declared destination account alias. */
+  readonly to: string;
+  /** Native or declared issued asset sent. */
+  readonly sendAsset: string;
+  /** Native or declared issued asset received. */
+  readonly destAsset: string;
+  /** Explicit intermediate assets (at most 5); no pathfinding is performed. */
+  readonly path?: readonly string[];
+}
+
+export type ManifestPathPayment =
+  | (ManifestPathPaymentBase & {
+      readonly type: "strictSend";
+      /** Positive decimal amount of sendAsset to deduct. */
+      readonly sendAmount: string;
+      /** Positive decimal minimum of destAsset the destination receives. */
+      readonly destMin: string;
+    })
+  | (ManifestPathPaymentBase & {
+      readonly type: "strictReceive";
+      /** Positive decimal maximum of sendAsset to deduct. */
+      readonly sendMax: string;
+      /** Positive decimal amount of destAsset the destination receives. */
+      readonly destAmount: string;
+    });
+
 /**
  * Validated, typed Phase 1 MVP Reseed manifest representing classic Stellar
  * resources and protocol-native Stellar Asset Contracts (no custom WASM).
@@ -215,4 +245,5 @@ export interface ReseedManifest {
   readonly claimableClaims: readonly ManifestClaimableClaim[];
   readonly bumpSequences: readonly ManifestBumpSequence[];
   readonly trustlineFlags: readonly ManifestTrustlineFlagChange[];
+  readonly pathPayments: readonly ManifestPathPayment[];
 }

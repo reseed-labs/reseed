@@ -12,6 +12,7 @@ import type {
   ManifestClaimableClaim,
   ManifestDataEntry,
   ManifestIssuedAsset,
+  ManifestPathPayment,
   ManifestPayment,
   ManifestSacDeclaration,
   ManifestTrustline,
@@ -28,7 +29,8 @@ export type ManifestResourceKind =
   | "sac"
   | "claimableBalance"
   | "bumpSequence"
-  | "trustlineFlags";
+  | "trustlineFlags"
+  | "pathPayment";
 
 export interface DeclaredSymbol {
   readonly kind: ManifestResourceKind;
@@ -81,6 +83,18 @@ export interface ResolvedTrustlineFlagChange extends ManifestTrustlineFlagChange
   readonly resolvedAsset: ResolvedIssuedAsset;
 }
 
+export type ResolvedPathAssetRef =
+  | { readonly kind: "native" }
+  | { readonly kind: "issued"; readonly asset: ResolvedIssuedAsset };
+
+// ManifestPathPayment is a discriminated union, so resolve as an intersection.
+export type ResolvedPathPayment = ManifestPathPayment & {
+  readonly index: number;
+  readonly resolvedSendAsset: ResolvedPathAssetRef;
+  readonly resolvedDestAsset: ResolvedPathAssetRef;
+  readonly resolvedPath: readonly ResolvedPathAssetRef[];
+};
+
 export interface ResolvedClaimableClaim extends ManifestClaimableClaim {
   readonly index: number;
   readonly resolvedBalance: ResolvedClaimBalanceRef;
@@ -102,6 +116,7 @@ export interface ResolvedManifest {
   readonly claimableClaims: readonly ResolvedClaimableClaim[];
   readonly bumpSequences: readonly ResolvedBumpSequence[];
   readonly trustlineFlags: readonly ResolvedTrustlineFlagChange[];
+  readonly pathPayments: readonly ResolvedPathPayment[];
 }
 
 export type ManifestResolutionResult =
@@ -254,6 +269,16 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
         alias: change.alias,
         index,
         path: `trustlineFlags[${String(index)}].alias`,
+      });
+    }
+  });
+  manifest.pathPayments.forEach((pathPayment, index) => {
+    if (pathPayment.alias !== undefined) {
+      registerSymbol({
+        kind: "pathPayment",
+        alias: pathPayment.alias,
+        index,
+        path: `pathPayments[${String(index)}].alias`,
       });
     }
   });
@@ -900,6 +925,122 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
     }
   });
 
+  // 11. Resolve path payments & enforce distinct source/destination (ADR-0011 T2).
+  const resolvePathAssetRef = (
+    alias: string,
+  ): ResolvedPathAssetRef | undefined => {
+    if (alias === "native") {
+      return { kind: "native" };
+    }
+    const assetSym = symbolsByAlias.get(alias);
+    if (assetSym === undefined) {
+      return undefined;
+    }
+    const resolvedAsset = resolvedAssetsByAlias.get(alias);
+    return resolvedAsset !== undefined
+      ? { kind: "issued", asset: resolvedAsset }
+      : undefined;
+  };
+
+  const resolvedPathPayments: ResolvedPathPayment[] = [];
+
+  manifest.pathPayments.forEach((pathPayment, index) => {
+    const pathPaymentPath = `pathPayments[${String(index)}]`;
+    const fromSym = resolveTypedAlias(
+      symbolsByAlias,
+      pathPayment.from,
+      "account",
+      `${pathPaymentPath}.from`,
+      diagnostics,
+    );
+    const toSym = resolveTypedAlias(
+      symbolsByAlias,
+      pathPayment.to,
+      "account",
+      `${pathPaymentPath}.to`,
+      diagnostics,
+    );
+
+    if (fromSym !== undefined && toSym !== undefined) {
+      const fromIdentity = canonicalAccountIdentityByAlias.get(fromSym.alias);
+      const toIdentity = canonicalAccountIdentityByAlias.get(toSym.alias);
+      if (fromSym.alias === toSym.alias) {
+        addDiag(
+          diagnostics,
+          "SELF_REFERENCE",
+          `${pathPaymentPath}.to`,
+          `Alias self-reference: path payment source and destination both reference account alias "${fromSym.alias}".`,
+        );
+      } else if (fromIdentity !== undefined && fromIdentity === toIdentity) {
+        addDiag(
+          diagnostics,
+          "SELF_REFERENCE",
+          `${pathPaymentPath}.to`,
+          `Canonical-identity self-reference: path payment source alias "${fromSym.alias}" and destination alias "${toSym.alias}" resolve to the same canonical account identity.`,
+        );
+      }
+    }
+
+    let sendAssetRef: ResolvedPathAssetRef | undefined;
+    if (pathPayment.sendAsset === "native") {
+      sendAssetRef = { kind: "native" };
+    } else {
+      resolveTypedAlias(
+        symbolsByAlias,
+        pathPayment.sendAsset,
+        "asset",
+        `${pathPaymentPath}.sendAsset`,
+        diagnostics,
+      );
+      sendAssetRef = resolvePathAssetRef(pathPayment.sendAsset);
+    }
+
+    let destAssetRef: ResolvedPathAssetRef | undefined;
+    if (pathPayment.destAsset === "native") {
+      destAssetRef = { kind: "native" };
+    } else {
+      resolveTypedAlias(
+        symbolsByAlias,
+        pathPayment.destAsset,
+        "asset",
+        `${pathPaymentPath}.destAsset`,
+        diagnostics,
+      );
+      destAssetRef = resolvePathAssetRef(pathPayment.destAsset);
+    }
+
+    const pathAssets = pathPayment.path ?? [];
+    const pathRefs = pathAssets.map((pathAsset, pathIndex) => {
+      if (pathAsset !== "native") {
+        resolveTypedAlias(
+          symbolsByAlias,
+          pathAsset,
+          "asset",
+          `${pathPaymentPath}.path[${String(pathIndex)}]`,
+          diagnostics,
+        );
+      }
+      return resolvePathAssetRef(pathAsset);
+    });
+    const resolvedPath = pathRefs.filter(
+      (ref): ref is ResolvedPathAssetRef => ref !== undefined,
+    );
+
+    if (
+      sendAssetRef !== undefined &&
+      destAssetRef !== undefined &&
+      resolvedPath.length === pathAssets.length
+    ) {
+      resolvedPathPayments.push({
+        ...pathPayment,
+        index,
+        resolvedSendAsset: sendAssetRef,
+        resolvedDestAsset: destAssetRef,
+        resolvedPath,
+      });
+    }
+  });
+
   if (diagnostics.length > 0) {
     return { ok: false, diagnostics };
   }
@@ -918,6 +1059,7 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
       claimableClaims: resolvedClaimableClaims,
       bumpSequences: resolvedBumpSequences,
       trustlineFlags: resolvedTrustlineFlags,
+      pathPayments: resolvedPathPayments,
     },
     diagnostics: [],
   };

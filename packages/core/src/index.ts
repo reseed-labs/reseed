@@ -56,6 +56,8 @@ export {
   type ManifestResourceKind,
   type ResolvedIssuedAsset,
   type ResolvedManifest,
+  type ResolvedPathAssetRef,
+  type ResolvedPathPayment,
   type ResolvedPayment,
   type ResolvedSacDeclaration,
   type ResolvedTrustline,

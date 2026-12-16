@@ -29,7 +29,8 @@ export type ManifestSchemaDiagnosticCode =
   | "INVALID_DATA_ENTRY"
   | "INVALID_CLAIMABLE_BALANCE"
   | "INVALID_BUMP_SEQUENCE"
-  | "INVALID_TRUSTLINE_FLAGS";
+  | "INVALID_TRUSTLINE_FLAGS"
+  | "INVALID_PATH_PAYMENT";
 
 export type ManifestResolverDiagnosticCode =
   | "MISSING_SEED_CONFIG"
