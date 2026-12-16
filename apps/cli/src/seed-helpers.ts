@@ -24,6 +24,8 @@ import {
   buildDeploySacTransaction,
   buildClassicOperationsTransaction,
   buildManageDataTransaction,
+  buildPathPaymentStrictReceiveTransaction,
+  buildPathPaymentStrictSendTransaction,
   buildSetTrustlineFlagsTransaction,
   deriveAccountPublicKey,
   type ClassicAssetRef,
@@ -50,11 +52,29 @@ export interface BuiltUnsignedStepOutput {
     | "createClaimableBalance"
     | "claimClaimableBalance"
     | "bumpSequence"
-    | "setTrustlineFlags";
+    | "setTrustlineFlags"
+    | "pathPayment";
   readonly status: "built" | "deferred" | "failed";
   readonly errorCode?: UnsignedBuildErrorCode;
   readonly reason?: string;
   readonly transactions: readonly UnsignedTransactionResult[];
+  /**
+   * Resolved path-payment intent for dry-run inspection (ADR-0011 D3):
+   * exactly the parameters handed to the stellar builder. Never claims
+   * settlement, exchange rates, or slippage.
+   */
+  readonly pathPaymentPreview?: {
+    readonly type: "strictSend" | "strictReceive";
+    readonly from: string;
+    readonly to: string;
+    readonly sendAsset: string;
+    readonly destAsset: string;
+    readonly path: readonly string[];
+    readonly sendAmount?: string;
+    readonly destMin?: string;
+    readonly sendMax?: string;
+    readonly destAmount?: string;
+  };
 }
 
 /**
@@ -282,11 +302,22 @@ export async function buildPendingUnsignedTransactions(
       action.kind !== "createClaimableBalance" &&
       action.kind !== "claimClaimableBalance" &&
       action.kind !== "bumpSequence" &&
-      action.kind !== "setTrustlineFlags"
+      action.kind !== "setTrustlineFlags" &&
+      // Path payments are payment-family: reconciliation is unknown+none by
+      // design, but the intended operation is still previewable.
+      step.kind !== "pathPayment"
     ) {
       continue;
     }
 
+    // Path payments carry action none (unknown+none by design); their preview
+    // entry is labelled pathPayment instead.
+    // The filter above admits only this action whitelist (plus pathPayment
+    // at none), so the narrowing cast is sound.
+    const previewActionKind: BuiltUnsignedStepOutput["actionKind"] =
+      action.kind === "none"
+        ? "pathPayment"
+        : (action.kind as BuiltUnsignedStepOutput["actionKind"]);
     let precursorAlias: string | undefined;
 
     try {
@@ -506,7 +537,7 @@ export async function buildPendingUnsignedTransactions(
           results.push({
             stepId: step.id,
             path: step.path,
-            actionKind: action.kind,
+            actionKind: previewActionKind,
             status: "failed",
             errorCode: "BUILDER_ERROR",
             reason: "Data entry account address unavailable.",
@@ -526,7 +557,7 @@ export async function buildPendingUnsignedTransactions(
         results.push({
           stepId: step.id,
           path: step.path,
-          actionKind: action.kind,
+          actionKind: previewActionKind,
           status: "built",
           transactions: [tx],
         });
@@ -595,6 +626,98 @@ export async function buildPendingUnsignedTransactions(
           status: "built",
           transactions: [tx],
         });
+        continue;
+      }
+
+      if (step.kind === "pathPayment") {
+        precursorAlias = step.pathPayment.from;
+        const fromId = addresses.get(step.pathPayment.from);
+        const toId = addresses.get(step.pathPayment.to);
+        const sendAssetRef = resolvePathPreviewAsset(step.pathPayment.resolvedSendAsset, addresses);
+        const destAssetRef = resolvePathPreviewAsset(step.pathPayment.resolvedDestAsset, addresses);
+        const pathRefs = step.pathPayment.resolvedPath.map((assetRef) =>
+          resolvePathPreviewAsset(assetRef, addresses),
+        );
+        const renderAsset = (
+          ref:
+            | { readonly type: "native" }
+            | { readonly type: "issued"; readonly code: string; readonly issuer: string },
+        ): string => (ref.type === "native" ? "native" : `${ref.code}:${ref.issuer}`);
+        if (
+          fromId === undefined ||
+          toId === undefined ||
+          sendAssetRef === undefined ||
+          destAssetRef === undefined ||
+          pathRefs.some((ref) => ref === undefined)
+        ) {
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "pathPayment",
+            status: "failed",
+            errorCode: "BUILDER_ERROR",
+            reason: "Path payment account or asset address unavailable.",
+            transactions: [],
+          });
+          continue;
+        }
+        const resolvedPath = pathRefs as Exclude<(typeof pathRefs)[number], undefined>[];
+        const commonPreview = {
+          from: step.pathPayment.from,
+          to: step.pathPayment.to,
+          sendAsset: renderAsset(sendAssetRef),
+          destAsset: renderAsset(destAssetRef),
+          path: resolvedPath.map(renderAsset),
+        };
+        if (step.pathPayment.type === "strictSend") {
+          const tx = await buildPathPaymentStrictSendTransaction({
+            network: plan.network,
+            sourceAccount: { kind: "rpc", accountId: fromId, rpcClient: rpcProvider },
+            sendAsset: sendAssetRef,
+            sendAmount: step.pathPayment.sendAmount,
+            destination: toId,
+            destAsset: destAssetRef,
+            destMin: step.pathPayment.destMin,
+            ...(resolvedPath.length > 0 ? { path: resolvedPath } : {}),
+          });
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "pathPayment",
+            status: "built",
+            transactions: [tx],
+            pathPaymentPreview: {
+              type: "strictSend",
+              ...commonPreview,
+              sendAmount: step.pathPayment.sendAmount,
+              destMin: step.pathPayment.destMin,
+            },
+          });
+        } else {
+          const tx = await buildPathPaymentStrictReceiveTransaction({
+            network: plan.network,
+            sourceAccount: { kind: "rpc", accountId: fromId, rpcClient: rpcProvider },
+            sendAsset: sendAssetRef,
+            sendMax: step.pathPayment.sendMax,
+            destination: toId,
+            destAsset: destAssetRef,
+            destAmount: step.pathPayment.destAmount,
+            ...(resolvedPath.length > 0 ? { path: resolvedPath } : {}),
+          });
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "pathPayment",
+            status: "built",
+            transactions: [tx],
+            pathPaymentPreview: {
+              type: "strictReceive",
+              ...commonPreview,
+              sendMax: step.pathPayment.sendMax,
+              destAmount: step.pathPayment.destAmount,
+            },
+          });
+        }
         continue;
       }
 
@@ -678,7 +801,7 @@ export async function buildPendingUnsignedTransactions(
         results.push({
           stepId: step.id,
           path: step.path,
-          actionKind: action.kind,
+          actionKind: previewActionKind,
           status: "deferred",
           reason: `Deferred until precursor account "${precursorAlias}" is created/funded on ledger.`,
           transactions: [],
@@ -698,7 +821,7 @@ export async function buildPendingUnsignedTransactions(
       results.push({
         stepId: step.id,
         path: step.path,
-        actionKind: action.kind,
+        actionKind: previewActionKind,
         status: "failed",
         errorCode,
         reason: detail,
@@ -778,6 +901,24 @@ export async function derivePredictedClaimableBalanceIds(
     predicted.set(step.id, built.predictedBalanceIdHex);
   }
   return predicted;
+}
+
+function resolvePathPreviewAsset(
+  assetRef:
+    | { readonly kind: "native" }
+    | { readonly kind: "issued"; readonly asset: { readonly code: string; readonly issuer: string } },
+  addresses: ReadonlyMap<string, string>,
+):
+  | { readonly type: "native" }
+  | { readonly type: "issued"; readonly code: string; readonly issuer: string }
+  | undefined {
+  if (assetRef.kind === "native") {
+    return { type: "native" };
+  }
+  const issuerId = addresses.get(assetRef.asset.issuer);
+  return issuerId !== undefined
+    ? { type: "issued", code: assetRef.asset.code, issuer: issuerId }
+    : undefined;
 }
 
 export function formatManifestDiagnosticsHuman(

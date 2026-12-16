@@ -590,6 +590,7 @@ export const EXECUTOR_ACTION_KINDS = [
   "claimClaimableBalance",
   "bumpSequence",
   "setTrustlineFlags",
+  "pathPayment",
 ] as const;
 
 export type ExecutorActionKind = (typeof EXECUTOR_ACTION_KINDS)[number];

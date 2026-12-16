@@ -1110,7 +1110,9 @@ export async function runCli(
       }
       const gateFBlockingSteps = remainingReport.steps.filter(
         (s) =>
-          (s.status === "unknown" && s.step.kind !== "payment") ||
+          (s.status === "unknown" &&
+            s.step.kind !== "payment" &&
+            s.step.kind !== "pathPayment") ||
           (s.step.kind !== "asset" &&
             (s.status === "missing" || s.status === "drifted") &&
             s.action.kind === "none"),
@@ -1451,7 +1453,10 @@ export async function runCli(
     const failedUnsignedBuilds = unsignedTransactions.filter((u) => u.status === "failed");
     const blockingUnresolvedSteps = remainingReport.steps.filter(
       (s) =>
-        s.status === "unknown" ||
+        // Path payments are payment-family: unknown is their terminal
+        // reconciled state (settlement is unprovable from balances), so
+        // they never block the dry-run tail on their own.
+        (s.status === "unknown" && s.step.kind !== "pathPayment") ||
         (s.step.kind !== "asset" &&
           (s.status === "missing" || s.status === "drifted") &&
           s.action.kind === "none"),

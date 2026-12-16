@@ -75,6 +75,8 @@ import {
   type BuildCreateClaimableBalanceTxInput,
   type BuildDeploySacTxInput,
   type BuildManageDataTxInput,
+  type BuildPathPaymentStrictReceiveTxInput,
+  type BuildPathPaymentStrictSendTxInput,
   type BuildPaymentTxInput,
   type BuildSetTrustlineFlagsTxInput,
   type ClassicAssetRef,
@@ -113,7 +115,7 @@ export type ExecutionRequestMappingErrorCode =
  */
 const SAFE_STEP_ID_PATTERN = /^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$/;
 const SAFE_STEP_PATH_PATTERN =
-  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
+  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags|pathPayments)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
 
 function safeStepId(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 128 && SAFE_STEP_ID_PATTERN.test(value)
@@ -243,6 +245,16 @@ export type ExecutionRequest =
       readonly kind: "createAccount";
       readonly actionKind: "create";
       readonly request: BuildCreateAccountTxInput;
+    })
+  | (BaseExecutionRequest & {
+      readonly kind: "pathPaymentStrictSend";
+      readonly actionKind: "pathPayment";
+      readonly request: BuildPathPaymentStrictSendTxInput;
+    })
+  | (BaseExecutionRequest & {
+      readonly kind: "pathPaymentStrictReceive";
+      readonly actionKind: "pathPayment";
+      readonly request: BuildPathPaymentStrictReceiveTxInput;
     })
   | (BaseExecutionRequest & {
       readonly kind: "bumpSequence";
@@ -1045,7 +1057,11 @@ function mapStep(
   // inherently unknown by design and are handled separately below). This
   // covers account creation as well as options/trustline/SAC steps, so an
   // unknown status can never reach DTO construction for those kinds.
-  if (step.kind !== "payment" && reconciled.status === "unknown") {
+  if (
+    step.kind !== "payment" &&
+    step.kind !== "pathPayment" &&
+    reconciled.status === "unknown"
+  ) {
     fail(
       "NOT_EXECUTABLE",
       "Step reconciliation state is unknown and cannot be mapped safely.",
@@ -1249,13 +1265,80 @@ function mapStep(
       ]);
     }
     case "pathPayment": {
-      // Execution wiring lands in the T2 CLI child; fail closed until then.
-      fail(
-        "NOT_EXECUTABLE",
-        "Path payment execution mapping is not wired yet; refusing to map this step.",
-        step,
+      // Payment-family (ADR-0011 D3): value-moving, so refuse without opt-in
+      // exactly like payment steps (ADR-0007 D3.1).
+      if (context.allowPayments !== true) {
+        fail(
+          "PAYMENT_OPT_IN_REQUIRED",
+          "Path payment step requires explicit allowPayments: true in the mapping context.",
+          step,
+        );
+      }
+      const pathPayment = step.pathPayment;
+      const sourceAlias = pathPayment.from;
+      const destination = resolveAddress(context, step, pathPayment.to, "path payment destination");
+      const sendAsset = resolveClassicAsset(context, step, pathPayment.resolvedSendAsset);
+      const destAsset = resolveClassicAsset(context, step, pathPayment.resolvedDestAsset);
+      const pathAssets = pathPayment.resolvedPath.map((assetRef) =>
+        resolveClassicAsset(context, step, assetRef),
       );
-      break;
+      const baseRequest = {
+        network: context.network,
+        sourceAccount: resolveSourceAccount(
+          context,
+          step,
+          sourceAlias,
+          "path payment sender",
+          allocation,
+        ),
+        ...options,
+        destination,
+        ...(pathAssets.length > 0 ? { path: pathAssets } : {}),
+      };
+      if (pathPayment.type === "strictSend") {
+        return withStepMetadata([
+          {
+            stepId: step.id,
+            path: step.path,
+            kind: "pathPaymentStrictSend",
+            actionKind: "pathPayment",
+            request: {
+              ...baseRequest,
+              sendAsset,
+              sendAmount: validateAmount(step, pathPayment.sendAmount, {
+                allowZero: false,
+                label: "path payment send amount",
+              }),
+              destAsset,
+              destMin: validateAmount(step, pathPayment.destMin, {
+                allowZero: false,
+                label: "path payment destination minimum",
+              }),
+            },
+          } satisfies ExecutionRequest,
+        ]);
+      }
+      return withStepMetadata([
+        {
+          stepId: step.id,
+          path: step.path,
+          kind: "pathPaymentStrictReceive",
+          actionKind: "pathPayment",
+          request: {
+            ...baseRequest,
+            sendAsset,
+            sendMax: validateAmount(step, pathPayment.sendMax, {
+              allowZero: false,
+              label: "path payment send maximum",
+            }),
+            destAsset,
+            destAmount: validateAmount(step, pathPayment.destAmount, {
+              allowZero: false,
+              label: "path payment destination amount",
+            }),
+          },
+        } satisfies ExecutionRequest,
+      ]);
     }
     case "asset": {
       fail(

@@ -113,6 +113,8 @@ function requiredWeightFor(
     case "changeTrust":
     case "manageData":
     case "createClaimableBalance":
+    case "pathPaymentStrictSend":
+    case "pathPaymentStrictReceive":
       return entry.thresholds.medium;
     case "claimClaimableBalance":
     case "bumpSequence":
