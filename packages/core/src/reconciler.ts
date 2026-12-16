@@ -1837,6 +1837,37 @@ export async function reconcileExecutionPlan(
         );
         break;
       }
+
+      case "pathPayment": {
+        // Payment-family (ADR-0011 D3): a path payment's settlement cannot be
+        // proven from balances (variable conversion through offers), so it
+        // always classifies unknown with no automatic action.
+        const toAccountId = accountAddressByAlias.get(step.pathPayment.to);
+        resolvedTargetAddress = toAccountId;
+        status = "unknown";
+        action = stepAction(
+          step,
+          "none",
+          `Manual or idempotency-tracked verification required before executing path payment (${step.pathPayment.type}).`,
+          toAccountId,
+        );
+        if (toAccountId === undefined) {
+          reasons.push("Recipient account public key unavailable without rootSeed.");
+        }
+        reasons.push(
+          "Path payment completion cannot be inferred from account or trustline balances alone because the offer-path conversion and subsequent spending cannot be distinguished without transaction history or a durable idempotency mechanism.",
+        );
+        diagnostics.push(
+          createReconciliationDiagnostic(
+            "info",
+            "PAYMENT_UNVERIFIABLE",
+            step.id,
+            step.path,
+            `Path payment "${step.id}" (${step.pathPayment.type}) classified as unknown: Stellar RPC ledger entry balances cannot prove whether this transfer occurred; transaction history or a durable idempotency mechanism is required before emitting an automatic path payment action.`,
+          ),
+        );
+        break;
+      }
     }
 
     if (action.kind !== "none") {

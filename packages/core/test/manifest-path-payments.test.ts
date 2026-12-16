@@ -289,14 +289,22 @@ describe("pathPayments resolver contract (ADR-0011 T2)", () => {
     );
   });
 
-  it("leaves planner output unchanged at this stage (steps land in the next T2 child)", () => {
+  it("plans path-payment steps with payment-family dependencies (planner child)", () => {
     const withPath = validateAndBuildExecutionPlan(
-      base({ pathPayments: [strictSend()] }),
+      base({
+        trustlines: [{ account: "receiver", asset: "usdc" }],
+        pathPayments: [strictSend()],
+      }),
     );
-    const withoutPath = validateAndBuildExecutionPlan(base());
-    expect(withPath.steps.map((step) => step.id)).toEqual(
-      withoutPath.steps.map((step) => step.id),
+    const withoutPath = validateAndBuildExecutionPlan(
+      base({ trustlines: [{ account: "receiver", asset: "usdc" }] }),
     );
+    const pathSteps = withPath.steps.filter((step) => step.kind === "pathPayment");
+    expect(pathSteps.map((step) => step.id)).toEqual(["path-payment:0"]);
+    expect(pathSteps[0]?.dependsOn).toContain("trustline:0");
+    expect(
+      withPath.steps.filter((step) => step.kind !== "pathPayment").map((step) => step.id),
+    ).toEqual(withoutPath.steps.map((step) => step.id));
     expect(withPath.manifest.pathPayments).toHaveLength(1);
   });
 });
