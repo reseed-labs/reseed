@@ -4,7 +4,7 @@ Reseed is an open-source developer tool for deterministic Stellar test-environme
 
 Reseed is RPC-only (plus Friendbot funding on supported test networks), supports `quickstart`, `testnet`, and `futurenet` only, and refuses mainnet everywhere. It is an independent community project, not affiliated with the Stellar Development Foundation, and remains pre-1.0.
 
-**Status:** Phases 1–8 are merged on `main` (execution engine, engineering hardening, JSON Schema v1, contributor/CI tooling, `dataEntries[]`, `claimableBalances[]`/`claimableClaims[]`, and signer/threshold convergence with atomic multi-operation `setOptions`). `reseed apply` is the canonical command; `reseed seed` remains supported as a deprecated alias. Phase 9 (classic operation coverage) is next; the project remains pre-1.0.
+**Status:** Pre-1.0. The [roadmap assessment](docs/roadmap/audits/updated-roadmap-assessment-2026-12-18.md) tracks implemented work, open PRs and remaining gates.
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
@@ -67,12 +67,18 @@ node ./apps/cli/dist/bin.js apply \
 # Add --allow-payments only if the manifest deliberately contains payments.
 ```
 
+For a runnable local fixture with trustlines, data entries, reporting and recovery, follow the [local fixture tutorial](docs/tutorial-local-fixture.md).
+
 ## Commands at a glance
 
 | Command | Purpose |
 |---|---|
-| `validate` | Offline schema and cross-reference validation |
+| `init` / `export` | Create a project or export a resolved manifest |
+| `validate` / `resolve` | Offline validation and profile resolution |
+| `diff` / `doctor` | Compare plans or check the runtime and RPC identity |
+| `status` | Read live ledger status |
 | `plan` | Deterministic execution planning; optionally checks a checkpoint against live RPC |
+| `inspect` / `recover` | Inspect evidence and explicitly resolve or migrate it |
 | `verify` | Read-only reconciliation of the manifest against live RPC state |
 | `apply` | Canonical execution pipeline: reconcile, fund, execute, re-verify |
 | `seed` | Deprecated alias for `apply` (identical behavior, plus a deprecation warning) |
@@ -101,10 +107,12 @@ Reseed is a strict three-layer TypeScript monorepo:
 
 ## Documentation
 
+Start with the [local fixture tutorial](docs/tutorial-local-fixture.md) or [integration guide](docs/integration-guide.md). See the [documentation index](docs/index.md) for the full map.
+
 - [Manifest Specification](./docs/manifest-specification.md) — v1 and v2 schemas, validation rules, and resource types. Version 2 adds offer declarations for offline validation only.
 - [CLI Usage Guide](./docs/cli-usage.md) — canonical `apply` (and deprecated `seed` alias) reference: flags, dry-run vs live execution, evidence store, checkpoints, reset recovery, and exit codes.
 - [Quickstart & CI Guide](./docs/quickstart-ci.md) — pinned Quickstart Docker setup, E2E execution, cleanup, and CI workflows.
-- [GitHub Actions Integration Design](./docs/github-actions-integration-design.md) — design note for a future CI validation action (implementation is Phase 14).
+- [GitHub Actions Integration Design](./docs/github-actions-integration-design.md) — validation action and reusable workflow guidance.
 - [Architecture Overview](./docs/architecture.md) — package boundaries, manifest flow, executor/evidence model, and where to make changes.
 - [Testing & Troubleshooting](./docs/testing-and-troubleshooting.md) — running the suites and fixing common local failures.
 - [Security Model](./docs/security-model.md) — trust boundaries, key handling, redaction, and honest limitations.
@@ -138,8 +146,7 @@ npm run test:e2e
 ## Current limitations & non-goals
 
 - Live SAC deployment and multi-request steps are unsupported and halt safely (exit `7`); custom `.wasm` deployment/invocation is out of scope.
-- The `heal` and `export` commands are not implemented.
 - Payments remain `unknown` in ordinary reconciliation: balances cannot prove individual payment completion. The `verify` command likewise cannot discharge payments, because it does not use the executor evidence store.
-- Friendbot funding is performed by the external faucet and does not create durable executor-attempt evidence; accounts are proven usable by post-funding ledger verification instead.
-- Checkpoint writes use a restrictive temporary file, file fsync, and atomic rename, but do not guarantee parent-directory metadata durability after power loss.
+- Friendbot requests are journaled before sending. Ledger verification establishes account existence and cannot prove the origin of funds.
+- Checkpoint writes use a restrictive temporary file, file sync and atomic rename. Parent-directory sync is best effort.
 - Non-goals: mainnet support, Horizon, custom smart contracts, chain indexers, dashboards, and contract upgrade history.
