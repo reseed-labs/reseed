@@ -33,6 +33,8 @@ Sole `@stellar/stellar-sdk` encapsulation package for **Reseed** (pinned to `@st
 
 Use `buildOfferLedgerKeyBase64(sellerId, offerId)` with `getLedgerEntriesBase64` and `decodeOfferEntryBase64` for an [exact ledger lookup](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries). Compare the returned seller and ID with the request. IDs are positive signed 64-bit decimal strings. Zero is reserved for creation. The ledger stores the remaining sell amount in stroops and the price as an exact ratio `{ n, d }` in buying units per unit sold. These codecs alone do not enable manifest or CLI offer execution.
 
+`bindOfferEvidence` checks a successful [RPC transaction response](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getTransaction) against the recorded transaction hash, seller, operation index, kind and target ID. Supply the hash from the prepared attempt and the envelope and result from the same trusted RPC response. The result XDR has no independent transaction hash. A deleted effect has no standing ID and can indicate a full fill. The helper does not authorize execution or establish that a standing offer still exists.
+
 ### Deterministic Derivation (`reseed-kdf-v1`, Task 4)
 
 - **Constants:** `RESEED_KDF_VERSION`, `RESEED_KDF_MIN_SEED_BYTES`, `RESEED_KDF_ALIAS_PATTERN`
