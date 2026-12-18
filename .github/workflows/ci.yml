@@ -36,3 +36,9 @@ jobs:
       - run: npm ci
       - run: npm audit --audit-level=high
       - run: npm run check
+      - name: Verify package compatibility
+        if: runner.os == 'Linux'
+        run: |
+          npm run release:test
+          npm run release:api
+          npm run release:verify

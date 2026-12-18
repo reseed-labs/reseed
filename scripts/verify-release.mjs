@@ -1,0 +1,42 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const npm = process.env.npm_execpath;
+if (!npm) throw new Error("Run through npm run release:verify.");
+const scratch = await mkdtemp(join(tmpdir(), "reseed-verify-"));
+const output = join(scratch, "archives");
+function run(args, cwd = root) {
+  const result = spawnSync(process.execPath, args, { cwd, encoding: "utf8", maxBuffer: 10 * 1024 * 1024 });
+  if (result.status !== 0) throw new Error(`Release verification failed: ${result.stderr || result.stdout}`);
+  return result.stdout.trim();
+}
+try {
+  run([npm, "run", "release:pack", "--", "--output", output]);
+  const manifest = JSON.parse(await readFile(join(output, "release-manifest.json"), "utf8"));
+  for (const item of manifest.artifacts) {
+    const hash = createHash("sha256").update(await readFile(join(output, item.filename))).digest("hex");
+    if (hash !== item.sha256) throw new Error("Archive checksum mismatch.");
+  }
+  run([npm, "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
+    ...manifest.artifacts.map((item) => join(output, item.filename))], scratch);
+  const cli = join(scratch, "node_modules/@reseed/cli/dist/bin.js");
+  if (run([cli, "--version"], scratch) !== manifest.version) throw new Error("CLI version mismatch.");
+  await writeFile(join(scratch, "manifest.json"), JSON.stringify({ version: 1, network: "quickstart",
+    seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+    accounts: [{ alias: "alice", source: "derived" }] }));
+  run([cli, "validate", join(scratch, "manifest.json"), "--json"], scratch);
+  await writeFile(join(scratch, "consumer.mts"), `import { validateAndBuildExecutionPlan } from "@reseed/core";
+import { getExpectedPassphrase } from "@reseed/stellar";
+void validateAndBuildExecutionPlan; void getExpectedPassphrase;
+`);
+  run([join(root, "node_modules/typescript/bin/tsc"), "--noEmit", "--strict", "--skipLibCheck",
+    "--module", "nodenext", "--moduleResolution", "nodenext", "--target", "es2022", "consumer.mts"], scratch);
+  console.log("Release archives, offline install, CLI and TypeScript consumer verified.");
+} finally {
+  await rm(scratch, { recursive: true, force: true });
+}

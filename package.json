@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "license": "Apache-2.0",
-  "description": "Reseed — deterministic, RPC-only Stellar/Soroban fixture seeder for quickstart, testnet, and futurenet.",
+  "description": "Reseed \u2014 deterministic, RPC-only Stellar/Soroban fixture seeder for quickstart, testnet, and futurenet.",
   "type": "module",
   "workspaces": [
     "packages/*",
@@ -19,7 +19,13 @@
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "validate:examples": "node scripts/validate-examples.mjs",
-    "check": "npm run typecheck && npm run lint && npm test"
+    "check": "npm run typecheck && npm run lint && npm test",
+    "release:pack": "npm run build && node scripts/prepare-release.mjs",
+    "release:verify": "node scripts/verify-release.mjs",
+    "release:test": "node --test scripts/release-lib.test.mjs",
+    "release:version": "node scripts/set-release-version.mjs",
+    "release:changelog": "node scripts/generate-changelog.mjs",
+    "release:api": "node scripts/check-public-api.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

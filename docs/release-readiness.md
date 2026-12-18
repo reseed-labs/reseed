@@ -1,6 +1,6 @@
 # Release Readiness & Maintenance
 
-Gates that must be true before any Reseed tag, release, or package publication, plus the routine maintenance procedures used between releases. This document records readiness requirements only — it never authorizes publishing. Full publication governance (registry accounts, signing/provenance, release automation) is Phase 19 scope.
+Gates that must be true before any Reseed tag, release, or package publication, plus the routine maintenance procedures used between releases. This document records readiness requirements only — it never authorizes publishing. Phase 15 prepares review archives and compatibility checks. Publication governance remains a separate release gate.
 
 Reseed is pre-1.0. Until a maintainer explicitly approves a release, nothing is tagged, released, or published.
 
@@ -68,4 +68,4 @@ Reseed is pre-1.0. Until a maintainer explicitly approves a release, nothing is 
 
 ## 3. Out of scope here
 
-Registry accounts and credentials, artifact signing/provenance, release automation, and supported-version policy beyond `SECURITY.md` belong to Phase 19 publication governance and must not be improvised from this checklist.
+Registry accounts and credentials, artifact signing/provenance, and supported-version policy beyond `SECURITY.md` require the publication governance gates. See [package distribution](package-distribution.md) for the preparation workflow.
