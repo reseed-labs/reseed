@@ -81,7 +81,7 @@ At least one account is required (`accounts.length >= 1`):
   - `{ "method": "createAccount", "from": "<account-alias>", "startingBalance": "<decimal>" }` (`startingBalance` must be strictly `> 0`, canonical decimal string, max 7 decimals, `<= 922337203685.4775807`).
 - `options` (optional — at least one option key must be present when `options` is specified):
   - `inflationDest`: declared account alias (cannot self-reference the same account/canonical identity). Reconciled strictly against `DecodedAccountEntry.inflationDest` when the target alias resolves to a public key; an unresolvable target (e.g. env-seed derived account without a root seed) leaves the step `unknown` with `UNOBSERVABLE_INFLATION_DEST` (ADR-0010 D1).
-  - `setFlags`: array of unique strings from `"required" | "revocable" | "immutable" | "clawbackEnabled"`.
+  - `setFlags`: array of unique strings from `"required" | "revocable" | "immutable" | "clawbackEnabled"`. An issuer can enable `required` alone. For `clawbackEnabled`, the resulting flags must include `revocable`. Both can be enabled in one operation in either declaration order. See the [Stellar Set Options result table](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options).
   - `clearFlags`: array of unique strings from `"required" | "revocable" | "immutable" | "clawbackEnabled"`. Cannot overlap with `setFlags` (`OVERLAPPING_FLAGS`).
   - `thresholds`: object specifying at least one of `masterWeight`, `low`, `medium`, `high` as integers in `0..255`. Omitted fields retain their observed values. With `masterWeight: 0`, the master key cannot authorize a transaction, even at zero thresholds.
   - `homeDomain`: string with at most `32` UTF-8 bytes (`INVALID_HOME_DOMAIN`).

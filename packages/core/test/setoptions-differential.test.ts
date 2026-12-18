@@ -106,6 +106,22 @@ describe("SetOptions safety projection (ADR-0010 D4)", () => {
 });
 
 describe("differential SetOptions planning (ADR-0010 D3)", () => {
+  // The protocol checks the resulting flags. A separate revocable operation
+  // is unnecessary when enabling clawback and revocability together.
+  // https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options
+  it.each([
+    { flags: 0, setFlags: ["required", "revocable"], expected: ["required", "revocable"], result: 3 },
+    { flags: 0, setFlags: ["revocable", "required"], expected: ["revocable", "required"], result: 3 },
+    { flags: 0, setFlags: ["clawbackEnabled", "revocable"], expected: ["clawbackEnabled", "revocable"], result: 10 },
+    { flags: 0, setFlags: ["revocable", "clawbackEnabled"], expected: ["revocable", "clawbackEnabled"], result: 10 },
+    { flags: 0, setFlags: ["required"], expected: ["required"], result: 1 },
+    { flags: 2, setFlags: ["revocable", "required"], expected: ["required"], result: 3 },
+    { flags: 2, setFlags: ["clawbackEnabled", "revocable"], expected: ["clawbackEnabled"], result: 10 },
+  ] as const)("bundles $setFlags once from issuer flags $flags", ({ flags, setFlags, expected, result }) => {
+    expect(opsFor(observed({ flags }), { setFlags })).toEqual([{ setFlags: expected }]);
+    expect(opsFor(observed({ flags: result }), { setFlags })).toEqual([]);
+  });
+
   it("emits zero operations when options already converged", () => {
     const entry = observed({
       inflationDest: PK_HOLDER,

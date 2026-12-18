@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { CLI_EXIT_CODES } from "@reseed/cli";
+import { validateAttemptHistory, type ManifestAccountFlagName } from "@reseed/core";
 import { STELLAR_ACCOUNT_FLAGS, StellarRpcClient, deriveAccountPublicKey } from "@reseed/stellar";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -100,15 +101,15 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
   async function applyManifest(
     name: string,
     manifest: Record<string, unknown>,
+    maxAttempts = 8,
   ): Promise<CliExecResult> {
     const manifestPath = join(workDir, `${name}.json`);
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
     // Fresh evidence store per stage; re-invocation recovers pending
     // observations with the same store (mirrors the signer E2E suite).
     const evidenceStorePath = join(workDir, `evidence-${name}.json`);
-    let result: CliExecResult | undefined;
-    for (let attempt = 0; attempt < 8; attempt++) {
-      result = await runCliSubprocess(
+    for (let attempt = 1; ; attempt++) {
+      const result = await runCliSubprocess(
         [
           "apply",
           "--evidence-store",
@@ -122,15 +123,11 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
         ],
         { RESEED_TEST_SEED: TEST_ONLY_E2E_ROOT_SEED },
       );
-      if (result.exitCode === CLI_EXIT_CODES.SUCCESS) {
-        break;
-      }
+      if (maxAttempts === 1) return result;
       const latest = await rpc.getLatestLedger();
       await instance.waitForNextLedgers(latest.sequence + 2, 60_000);
+      if (result.exitCode === CLI_EXIT_CODES.SUCCESS || attempt >= maxAttempts) return result;
     }
-    const latest = await rpc.getLatestLedger();
-    await instance.waitForNextLedgers(latest.sequence + 2, 60_000);
-    return result as CliExecResult;
   }
 
   function baseManifest(extra: Record<string, unknown>): Record<string, unknown> {
@@ -162,9 +159,78 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
     expect(entry?.sequence).toBe("100000000000");
   });
 
-  it("sets revocable first (required before authorization flags)", async () => {
-    // Stellar rejects setting AUTH_REQUIRED/AUTH_CLAWBACK in an op unless
-    // AUTH_REVOCABLE is already on-ledger (SET_OPTIONS_AUTH_REVOCABLE_REQUIRED).
+  function issuerManifest(alias: string, setFlags: readonly ManifestAccountFlagName[]) {
+    return baseManifest({
+      assets: [],
+      accounts: [{
+        alias,
+        source: "derived",
+        funding: { method: "friendbot" },
+        ...(setFlags.length > 0 ? { options: { setFlags } } : {}),
+      }],
+    });
+  }
+
+  // #179: clawback requires revocability in the resulting state. Each row
+  // starts with a separate issuer so a prior case cannot supply that flag.
+  // https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options
+  const { required, revocable, clawbackEnabled } = STELLAR_ACCOUNT_FLAGS;
+  it.each([
+    { alias: "required-first", initial: 0, setFlags: ["required", "revocable"], expected: required | revocable },
+    { alias: "required-last", initial: 0, setFlags: ["revocable", "required"], expected: required | revocable },
+    { alias: "clawback-first", initial: 0, setFlags: ["clawbackEnabled", "revocable"], expected: clawbackEnabled | revocable },
+    { alias: "clawback-last", initial: 0, setFlags: ["revocable", "clawbackEnabled"], expected: clawbackEnabled | revocable },
+    { alias: "required-only", initial: 0, setFlags: ["required"], expected: required },
+    { alias: "had-revocable-required", initial: revocable, setFlags: ["required", "revocable"], expected: required | revocable },
+    { alias: "had-revocable-clawback", initial: revocable, setFlags: ["revocable", "clawbackEnabled"], expected: clawbackEnabled | revocable },
+  ] as const)("converges $alias in one SetOptions operation and re-applies without sending", async ({
+    alias, initial, setFlags, expected,
+  }) => {
+    const key = deriveAccountPublicKey({
+      rootSeed: TEST_ONLY_E2E_ROOT_SEED, network: "quickstart", alias,
+    }).publicKey;
+    const setup = await applyManifest(
+      `setup-${alias}`,
+      issuerManifest(alias, initial === 0 ? [] : ["revocable"]),
+    );
+    expect(setup.exitCode, setup.stdout + setup.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+    const before = await rpc.getAccountEntry(key);
+    if (before === null) throw new Error("Expected a funded test issuer.");
+    expect(before.flags).toBe(initial);
+
+    const manifest = issuerManifest(alias, setFlags);
+    const result = await applyManifest(alias, manifest);
+    expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+    const after = await rpc.getAccountEntry(key);
+    expect(after?.flags).toBe(expected);
+    expect(after?.sequence).toBe((BigInt(before.sequence) + 1n).toString());
+
+    // A CLI invocation can return pending before the ledger closes. Confirm
+    // the single recorded hash through RPC after recovery with the same store.
+    const evidencePath = join(workDir, `evidence-${alias}.json`);
+    const evidence = await readFile(evidencePath, "utf8");
+    const checked = validateAttemptHistory(JSON.parse(evidence), "quickstart");
+    if (!checked.ok) throw new Error("Invalid issuer flag evidence.");
+    expect(checked.history.attempts).toHaveLength(1);
+    const [attempt] = checked.history.attempts;
+    if (attempt === undefined) throw new Error("Missing issuer flag attempt.");
+    expect(attempt).toMatchObject({
+      sourceAccount: key, transactionSequence: after?.sequence, operationTypes: ["setOptions"],
+    });
+    expect(await rpc.getTransactionStatus(attempt.txHash)).toMatchObject({
+      outcome: "success", getStatus: "SUCCESS", resultCode: "txSuccess",
+    });
+
+    const repeat = await applyManifest(alias, manifest, 1);
+    expect(repeat.exitCode, repeat.stdout + repeat.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(JSON.parse(repeat.stdout)).toMatchObject({
+      signed: false, submitted: false, summary: { missing: 0, drifted: 0, unknown: 0 },
+    });
+    expect(await rpc.getAccountEntry(key)).toEqual(after);
+    expect(await readFile(evidencePath, "utf8")).toBe(evidence);
+  });
+
+  it("prepares an already-revocable issuer for the trustline scenario", async () => {
     const result = await applyManifest("revocable", {
       version: 1,
       network: "quickstart",
@@ -189,8 +255,7 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
   });
 
   it("creates the trustline then authorizes it in dependency order", async () => {
-    // Explicit precondition for the AUTH_REQUIRED apply below: revocable must
-    // already be on-ledger from the previous scenario.
+    // The setup intentionally exercises an issuer with an existing flag.
     const adminBefore = await rpc.getAccountEntry(adminPk);
     expect((adminBefore?.flags ?? 0) & STELLAR_ACCOUNT_FLAGS.revocable).toBe(
       STELLAR_ACCOUNT_FLAGS.revocable,
