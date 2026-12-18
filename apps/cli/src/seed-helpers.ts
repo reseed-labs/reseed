@@ -24,6 +24,7 @@ import {
   buildDeploySacTransaction,
   buildClassicOperationsTransaction,
   buildManageDataTransaction,
+  buildOfferTransaction,
   buildPathPaymentStrictReceiveTransaction,
   buildPathPaymentStrictSendTransaction,
   buildSetTrustlineFlagsTransaction,
@@ -53,6 +54,7 @@ export interface BuiltUnsignedStepOutput {
     | "claimClaimableBalance"
     | "bumpSequence"
     | "setTrustlineFlags"
+    | "offer"
     | "pathPayment";
   readonly status: "built" | "deferred" | "failed";
   readonly errorCode?: UnsignedBuildErrorCode;
@@ -303,6 +305,7 @@ export async function buildPendingUnsignedTransactions(
       action.kind !== "claimClaimableBalance" &&
       action.kind !== "bumpSequence" &&
       action.kind !== "setTrustlineFlags" &&
+      action.kind !== "offer" &&
       // Path payments are payment-family: reconciliation is unknown+none by
       // design, but the intended operation is still previewable.
       step.kind !== "pathPayment"
@@ -321,6 +324,27 @@ export async function buildPendingUnsignedTransactions(
     let precursorAlias: string | undefined;
 
     try {
+      if (step.kind === "offer") {
+        const offer = step.offer;
+        const seller = addresses.get(offer.seller);
+        const selling = resolvePathPreviewAsset(offer.resolvedSelling, addresses);
+        const buying = resolvePathPreviewAsset(offer.resolvedBuying, addresses);
+        if (seller === undefined || selling === undefined || buying === undefined) {
+          throw new InvalidInputError("Offer seller or asset address unavailable.");
+        }
+        const common = {
+          network: plan.network,
+          sourceAccount: { kind: "rpc" as const, accountId: seller, rpcClient: rpcProvider },
+          selling, buying, price: { n: Number(offer.price.numerator), d: Number(offer.price.denominator) },
+        };
+        const tx = offer.type === "manageBuyOffer"
+          ? await buildOfferTransaction({ ...common, kind: offer.type, offerId: offer.offerId, buyAmount: offer.buyAmount })
+          : offer.type === "manageSellOffer"
+            ? await buildOfferTransaction({ ...common, kind: offer.type, offerId: offer.offerId, amount: offer.amount })
+            : await buildOfferTransaction({ ...common, kind: offer.type, amount: offer.amount });
+        results.push({ stepId: step.id, path: step.path, actionKind: "offer", status: "built", transactions: [tx] });
+        continue;
+      }
       if (step.kind === "account" && step.account.funding?.method === "createAccount") {
         precursorAlias = step.account.funding.from;
         const sourceId = addresses.get(step.account.funding.from);

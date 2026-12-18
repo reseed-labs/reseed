@@ -205,7 +205,7 @@ Planner step IDs are index-based (`path-payment:<index>`) and are payment-family
 
 ### 4.13 `offers[]` (v2 only)
 
-Run `reseed validate examples/manifests/valid-offers.json --json` to check the [example](../examples/manifests/valid-offers.json) offline. The core planner produces offer steps with account, asset and trustline dependencies. The CLI currently blocks manifests containing offers with `PLAN_UNSUPPORTED_RESOURCE` (exit `3`) until evidence binding is available. This includes `plan`, `verify`, `apply` and the deprecated `seed` command, even with `--dry-run` or `--allow-payments`. No account funding or other provisioning takes place.
+Run `reseed validate examples/manifests/valid-offers.json --json` to check the [example](../examples/manifests/valid-offers.json) offline. The planner produces offer steps with account, asset and trustline dependencies. Live execution requires `--evidence-store <path>` and `--allow-payments`. Use the same evidence store when verifying an offer. A targeted update or cancellation requires a seller-bound historical result and an exact standing ledger entry. Missing evidence blocks execution before provisioning.
 
 Each offer requires a globally unique `alias`, a `type`, a `seller` account alias, distinct `selling` and `buying` assets, and a `price`. Each asset is either `"native"` or an issued asset alias. Write the price as an object such as `{ "numerator": "1", "denominator": "2" }`. Both components are decimal integer strings from `"1"` through `"2147483647"` with no leading zeros. Reseed preserves the exact ratio.
 
@@ -362,5 +362,5 @@ Adjust `fileMatch` to your manifest filenames and `url` relative to your setting
 
 | Manifest version | Status | Notes |
 |---|---|---|
-| `2` | Current | [Schema v2](../schemas/reseed.manifest.v2.schema.json) adds optional offer declarations for validation only. |
+| `2` | Current | [Schema v2](../schemas/reseed.manifest.v2.schema.json) adds optional offer declarations. |
 | `1` | Supported | [Schema v1](../schemas/reseed.manifest.v1.schema.json) keeps its existing resource set through path payments. |

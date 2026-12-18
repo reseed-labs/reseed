@@ -48,8 +48,8 @@ import {
   type ExecutorEvidenceStore,
 } from "./executor-evidence-store.js";
 import { ExecutionRequestMappingError } from "./execution-requests.js";
-import { loadVerifiedOfferResults } from "./offer-evidence.js";
-import { ExecutorTransactionAdapterError } from "./executor-transaction-adapter.js";
+import { loadOfferExecutionEvidence, loadVerifiedOfferResults } from "./offer-evidence.js";
+import { createExecutorTransactionPortAdapter, ExecutorTransactionAdapterError } from "./executor-transaction-adapter.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
 import { CLI_EXIT_CODES, type CliExitCode } from "./exit-codes.js";
 import {
@@ -462,7 +462,7 @@ export async function runCli(
         [
           `Manifest valid (v${String(resolved.manifest.version)}, network: ${resolved.manifest.network}): ${String(summary.accounts)} account(s), ${String(summary.assets)} asset(s), ${String(summary.trustlines)} trustline(s), ${String(summary.payments)} payment(s), ${String(summary.sacs)} SAC(s).`,
           ...(resolved.offers.length > 0
-            ? [`Validated ${String(resolved.offers.length)} offer${resolved.offers.length === 1 ? "" : "s"}. Planning and execution are unavailable for this manifest.`]
+            ? [`Validated ${String(resolved.offers.length)} offer${resolved.offers.length === 1 ? "" : "s"}.`]
             : []),
         ],
         false,
@@ -470,21 +470,6 @@ export async function runCli(
       return CLI_EXIT_CODES.SUCCESS;
     }
 
-    // Until offer evidence and execution are wired, prevent partial provisioning.
-    if (resolved.offers.length > 0) {
-      const payload = {
-        ok: false,
-        command: parsed.command,
-        exitCode: CLI_EXIT_CODES.VALIDATION_ERROR,
-        network: resolved.manifest.network,
-        diagnostics: [...seedDeprecationDiagnostics, {
-          severity: "error", phase: "planner", code: "PLAN_UNSUPPORTED_RESOURCE",
-          path: "offers", message: "Offer execution requires verified transaction evidence.",
-        }],
-      };
-      emitOutput(io, parsed.json, payload, [`[planner:PLAN_UNSUPPORTED_RESOURCE] offers: Offer execution requires verified transaction evidence.`], true);
-      return CLI_EXIT_CODES.VALIDATION_ERROR;
-    }
     const planRes = buildExecutionPlan(resolved);
     if (!planRes.ok) {
       const payload = {
@@ -576,6 +561,31 @@ export async function runCli(
       parsed.rpcUrl,
     );
 
+    const addresses = deriveKnownAddressMap(plan.manifest, rootSeed);
+    let offerEvidence;
+    if (resolved.offers.length > 0 && parsed.evidenceStorePath !== undefined) {
+      const store = createEvidenceStore(parsed.evidenceStorePath, plan.network);
+      let history = await store.load();
+      if ((parsed.command === "apply" || parsed.command === "seed") && !parsed.dryRun) {
+        const unresolved = history.attempts.filter((attempt) => attempt.stepKind === "offer" &&
+          isUnresolvedAttemptStage(attempt.stage));
+        if (unresolved.length > 0) {
+          if (!hasExecutorRpcCapability(rpcClient)) {
+            throw new Error("Offer recovery requires the executor RPC capability.");
+          }
+          const observer = createExecutorTransactionPortAdapter({
+            network: plan.network, plan, addresses, reconciledSteps: [], evidenceStore: store, rpcClient,
+          });
+          for (const attempt of unresolved) {
+            const outcome = await observer.observe(attempt.txHash);
+            if (outcome.outcome !== "success") break;
+          }
+          history = await store.load();
+        }
+      }
+      offerEvidence = await loadOfferExecutionEvidence(plan, addresses, history, rpcClient, parsed.allowPayments);
+    }
+
     const predictedForReport = await derivePredictedIdsSafe(
       plan,
       deriveKnownAddressMap(plan.manifest, rootSeed),
@@ -583,6 +593,7 @@ export async function runCli(
     );
     const report = await reconcileExecutionPlan(plan, rpcClient, {
       ...(rootSeed !== undefined ? { rootSeed } : {}),
+      ...(offerEvidence !== undefined ? offerEvidence : {}),
       ...(predictedForReport.size > 0
         ? { predictedClaimableBalanceIds: predictedForReport }
         : {}),
@@ -705,7 +716,6 @@ export async function runCli(
     // Command: `apply` (canonical) / `seed` (deprecated alias) — one shared pipeline.
     const executionNoun = parsed.command === "apply" ? "Apply" : "Seed";
     const mode = parsed.dryRun ? "dry-run" : "live";
-    const addresses = deriveKnownAddressMap(plan.manifest, rootSeed);
     const friendbotExecutions: FriendbotStepExecution[] = [];
 
     // Accepted recovery (ADR-0007 D5.2) applies only when the operator passed
@@ -920,6 +930,24 @@ export async function runCli(
     let friendbotFailure = false;
     let remainingReport = report;
 
+    if (!parsed.dryRun && resolved.offers.length > 0) {
+      const blockedOffer = report.steps.find((step) => step.step.kind === "offer" &&
+        (step.status === "unknown" || step.action.kind === "offer" && !parsed.allowPayments));
+      if (blockedOffer !== undefined) {
+        const message = blockedOffer.status === "unknown"
+          ? "Offer identity or attempt history could not be verified. No provisioning was performed."
+          : "Offer execution requires --allow-payments. No provisioning was performed.";
+        const diagnostics: CliStructuredDiagnostic[] = [{
+          severity: "error", phase: "cli", code: "OFFER_EXECUTION_BLOCKED",
+          path: blockedOffer.step.path, message,
+        }];
+        emitOutput(io, parsed.json, {
+          ok: false, command: parsed.command, exitCode: CLI_EXIT_CODES.RECONCILIATION_MISMATCH, diagnostics,
+        }, [message], true, capturedRootSeed);
+        return CLI_EXIT_CODES.RECONCILIATION_MISMATCH;
+      }
+    }
+
     if (!parsed.dryRun) {
       const fundSteps = report.steps.filter((s) => s.status === "missing" && s.action.kind === "fund");
       if (fundSteps.length > 0) {
@@ -1028,6 +1056,7 @@ export async function runCli(
         const predictedForRemaining = await derivePredictedIdsSafe(plan, addresses, rpcClient);
         remainingReport = await reconcileExecutionPlan(plan, rpcClient, {
           ...(rootSeed !== undefined ? { rootSeed } : {}),
+          ...(offerEvidence !== undefined ? offerEvidence : {}),
           ...(predictedForRemaining.size > 0
             ? { predictedClaimableBalanceIds: predictedForRemaining }
             : {}),
@@ -1183,6 +1212,7 @@ export async function runCli(
           addresses,
           rpcClient,
           evidenceStore: preflightedEvidenceStore,
+          ...(offerEvidence !== undefined ? { offerEvidence } : {}),
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           policy: {
             allowPayments: parsed.allowPayments,

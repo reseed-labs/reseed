@@ -203,6 +203,10 @@ export interface ReconcileExecutionPlanOptions {
    * Missing evidence never authorizes creation or replay.
    */
   readonly verifiedOfferResults?: ReadonlyMap<string, DecodedOfferResult>;
+  /** First attempts authorized from validated history by the execution boundary. */
+  readonly authorizedOfferSteps?: ReadonlySet<string>;
+  /** Historical, seller-bound identity for a targeted offer operation. */
+  readonly verifiedOfferTargets?: ReadonlyMap<string, DecodedOfferResult>;
   /** Optional prior ledger checkpoint for integrated reset detection. */
   readonly previousCheckpoint?: LedgerCheckpoint;
 }
@@ -1068,6 +1072,45 @@ export async function reconcileExecutionPlan(
         const evidence = options.verifiedOfferResults?.get(step.id);
         const seller = accountAddressByAlias.get(step.offer.seller);
         const intent = step.offer;
+        if (evidence?.effect === "deleted" && intent.type !== "createPassiveSellOffer" &&
+            intent.offerId !== "0" && decimalAmountToStroops(
+              intent.type === "manageBuyOffer" ? intent.buyAmount : intent.amount,
+            ) === 0n) {
+          status = "present";
+          resolvedTargetAddress = intent.offerId;
+          reasons.push("Recorded cancellation completed with a deleted offer effect.");
+          break;
+        }
+        if (evidence === undefined && seller !== undefined && options.authorizedOfferSteps?.has(step.id)) {
+          const creating = intent.type === "createPassiveSellOffer" || intent.offerId === "0";
+          const target = options.verifiedOfferTargets?.get(step.id);
+          if (creating) {
+            status = "missing";
+            action = stepAction(step, "offer", "Create the authorized offer.");
+            reasons.push("Validated history permits the first offer attempt.");
+          } else if (target !== undefined && target.effect !== "deleted" &&
+              target.offer.sellerId === seller && target.offer.offerId === intent.offerId && reader.getOffer !== undefined) {
+            try {
+              const observed = await reader.getOffer(seller, intent.offerId);
+              if (observed !== null && observed.sellerId === seller && observed.offerId === intent.offerId) {
+                status = "drifted";
+                resolvedTargetAddress = intent.offerId;
+                action = stepAction(step, "offer", "Update the verified standing offer.");
+                reasons.push("Historical identity and exact standing entry match.");
+              } else {
+                reasons.push("Verified offer is no longer standing.");
+              }
+            } catch {
+              reasons.push("Exact offer lookup failed.");
+              diagnostics.push(createReconciliationDiagnostic(
+                "error", "RPC_OBSERVATION_FAILED", step.id, step.path, "Exact offer lookup failed.",
+              ));
+            }
+          } else {
+            reasons.push("Target has no verified historical identity.");
+          }
+          break;
+        }
         if (evidence === undefined || seller === undefined || reader.getOffer === undefined) {
           reasons.push("Verified offer result, seller address or exact ledger reader unavailable.");
           break;

@@ -174,3 +174,14 @@ node apps/cli/dist/bin.js apply manifest.json \
   - **Exit `4` with `MISSING_ROOT_SEED`:** Export your manifest's declared `seed.envVar` (for example `export RESEED_TEST_SEED="..."` with >= 16 UTF-8 bytes, never an `S...` key) before `verify` or `seed`.
   - **Exit `4` on `getHealth` / `getLatestLedger` / unreachable RPC:** Ensure Quickstart/RPC is running (`--rpc-url` uses HTTP only for loopback `quickstart`, HTTPS required for `testnet` / `futurenet`).
   - **Exit `7` (`UNSUPPORTED_OPERATION` / `MULTI_REQUEST_STEP`):** Expected in live `apply`/`seed` when a scheduled step needs SAC deployment or maps to multiple transactions; supported steps before it may already have executed and been recorded in the evidence store. In `--dry-run`, inspect `unsignedTransactions[].transactions[].transactionXdr` for the generated unsigned Base64 envelopes.
+
+# Offer evidence
+
+For v2 manifests with offers, use the same `--evidence-store <path>` for
+`apply` and `verify`. Live offer operations require `--allow-payments`.
+The store binds each intent to its transaction result and exact seller/offer ID.
+An update or cancellation requires a new offer alias and a previously recorded
+standing offer. Replace the original declaration with the targeted change after
+creation. If an outcome is pending, rerun `apply` with the same store to
+observe it before any further submission. A missing or partially filled offer
+cannot be recreated automatically. Retain the evidence store across runs.

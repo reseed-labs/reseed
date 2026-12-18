@@ -413,8 +413,8 @@ export function pathPaymentNodeId(index: number): string {
   return `path-payment:${String(index)}`;
 }
 
-export function offerNodeId(index: number): string {
-  return `offer:${String(index)}`;
+export function offerNodeId(alias: string): string {
+  return `offer:${alias}`;
 }
 
 export function dataEntryNodeId(index: number): string {
@@ -820,7 +820,7 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
       }
     }
     draftSteps.push({
-      id: offerNodeId(offer.index), kind: "offer", path,
+      id: offerNodeId(offer.alias), kind: "offer", path,
       declarationIndex: offer.index, rawDeps: deps, offer,
     });
   }

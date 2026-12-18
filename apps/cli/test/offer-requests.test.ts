@@ -21,7 +21,7 @@ const plan = validateAndBuildExecutionPlan({
   offers: [{ alias: "sale", type: "manageSellOffer", seller: "seller", selling: "native",
     buying: "usd", amount: "1", price: { numerator: "2", denominator: "1" }, offerId: "0" }],
 });
-const step = plan.stepById["offer:0"];
+const step = plan.stepById["offer:sale"];
 if (step?.kind !== "offer") throw new Error("Missing offer step.");
 const reconciled: ReconciledPlanStep = {
   step, status: "missing", reasons: [],

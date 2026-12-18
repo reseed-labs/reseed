@@ -1917,6 +1917,8 @@ export interface ExecutorReconciliationView {
 }
 
 export interface ScheduleExecutionWavesInput {
+  /** Offer steps authorized by the caller after validating attempt history. */
+  readonly authorizedOfferSteps?: ReadonlySet<string>;
   readonly plan: ExecutionPlan;
   readonly reconciliation: ExecutorReconciliationView;
   /**
@@ -2133,10 +2135,11 @@ export function scheduleExecutionWaves(
       continue;
     }
 
-    if (step.kind === "offer" && reconciled.action.kind !== "none") {
+    if (step.kind === "offer" && reconciled.action.kind !== "none" &&
+        (!input.authorizedOfferSteps?.has(step.id) || !input.policy.allowPayments ||
+          reconciled.action.kind !== "offer")) {
       // Offer requests require attempt-history authorization before execution.
-      // Until the scheduler supplies that authorization, reject even an action
-      // supplied by a caller. A standing offer can still be skipped below.
+      // Reject caller-supplied actions without authorization and payment opt-in.
       diagnostics.push(createExecutorDiagnostic(
         "EXECUTOR_UNACTIONABLE_RESOURCE", "error",
         `Offer step "${step.id}" requires offer attempt-history scheduling before mutation.`,
@@ -2272,7 +2275,7 @@ export function scheduleExecutionWaves(
       continue;
     }
 
-    if (reconciled.action.kind === "payment") {
+    if (reconciled.action.kind === "payment" || reconciled.action.kind === "offer" && step.kind !== "offer") {
       diagnostics.push(
         createExecutorDiagnostic(
           "EXECUTOR_INCONSISTENT_INPUT",

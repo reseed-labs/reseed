@@ -48,7 +48,7 @@ Options:
       --dry-run                  Preview execution reconciliation & unsigned XDR without Friendbot calls (apply/seed)
       --allow-payments           Explicitly authorize payment execution (apply/seed only; ADR-0007 D3.1)
       --accept-reset             Accept a detected network reset and recover against live RPC (apply/seed live only; requires --checkpoint; ADR-0007 D5.2)
-      --evidence-store <path>    Durable executor evidence store file (apply/seed only; required for live execution)
+      --evidence-store <path>    Executor evidence store (verify/apply/seed; required for live execution)
   -h, --help                     Show this help message
   -v, --version                  Show CLI version
 
@@ -218,13 +218,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       friendbotUrl !== undefined ||
       dryRun ||
       allowPayments ||
-      acceptReset ||
-      evidenceStorePath !== undefined
+      acceptReset
     ) {
       throw new CliOperationError(
         CLI_EXIT_CODES.USAGE_ERROR,
         "UNSUPPORTED_FLAG_FOR_COMMAND",
-        'Command "verify" is read-only and does not accept --friendbot-url, --dry-run, --allow-payments, --accept-reset, or --evidence-store.',
+        'Command "verify" is read-only and does not accept --friendbot-url, --dry-run, --allow-payments, or --accept-reset.',
       );
     }
   } else if (acceptReset) {

@@ -20,6 +20,84 @@ const signer = {
   rootSeed: "test-only-disposable-offer-issuer-do-not-use-in-production",
 } as const;
 
+const execFileAsync = promisify(execFile);
+
+it("applies, verifies, updates and cancels offers using durable CLI evidence", async () => {
+  const instance = await startDisposableQuickstart("reseed-offer-cli");
+  const dir = await mkdtemp(join(tmpdir(), "reseed-offer-cli-"));
+  try {
+    await instance.waitForReady();
+    const rpc = new StellarRpcClient("quickstart", { rpcUrl: instance.rpcUrl });
+    const seller = deriveAccountPublicKey(signer).publicKey;
+    await new FriendbotClient("quickstart", { friendbotUrl: instance.friendbotUrl }).fundAccount(seller);
+    await instance.waitForNextLedgers((await rpc.getLatestLedger()).sequence + 2);
+    const manifestPath = join(dir, "manifest.json");
+    const evidencePath = join(dir, "evidence.json");
+    const manifest = (offer: Record<string, unknown>) => ({
+      version: 2, network: "quickstart",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [{ alias: "seller", source: "derived" }],
+      assets: [{ alias: "sale", code: "SALE", issuer: "seller" }],
+      offers: [{ seller: "seller", selling: "sale", buying: "native",
+        type: "manageSellOffer", price: { numerator: "1", denominator: "2" }, ...offer }],
+    });
+    const run = async (command: "apply" | "verify", value: Record<string, unknown>) => {
+      await writeFile(manifestPath, JSON.stringify(manifest(value)));
+      const args = [resolve("apps/cli/dist/bin.js"), command, manifestPath, "--json",
+        "--rpc-url", instance.rpcUrl, "--evidence-store", evidencePath,
+        ...(command === "apply" ? ["--allow-payments"] : [])];
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          const result = await execFileAsync(process.execPath, args, {
+            env: { ...process.env, RESEED_TEST_SEED: signer.rootSeed }, timeout: 120_000,
+          });
+          expect(result.stdout + result.stderr).not.toContain(signer.rootSeed);
+          return CLI_EXIT_CODES.SUCCESS;
+        } catch (error) {
+          const failure = error as { code?: number; stdout?: string; stderr?: string };
+          expect((failure.stdout ?? "") + (failure.stderr ?? "")).not.toContain(signer.rootSeed);
+          const result = JSON.parse(failure.stdout ?? "{}") as { halt?: { code?: string } };
+          if (command === "apply" && result.halt?.code === "OBSERVATION_NOT_TERMINAL_SUCCESS") {
+            // Reopen the same evidence store for read-only recovery after ledger close.
+            await instance.waitForNextLedgers((await rpc.getLatestLedger()).sequence + 2);
+            continue;
+          }
+          throw new Error(`CLI ${command} failed (${String(failure.code)}): ${failure.stdout ?? ""}`, { cause: error });
+        }
+      }
+      throw new Error("Offer observation did not settle.");
+    };
+    const history = async (): Promise<{ attempts: { txHash: string }[] }> =>
+      JSON.parse(await readFile(evidencePath, "utf8")) as { attempts: { txHash: string }[] };
+    const create = { alias: "create-sale", offerId: "0", amount: "10" };
+    expect(await run("apply", create)).toBe(CLI_EXIT_CODES.SUCCESS);
+    const createdHistory = await history();
+    expect(createdHistory.attempts).toHaveLength(1);
+    const firstAttempt = createdHistory.attempts[0];
+    if (firstAttempt === undefined) throw new Error("Missing recorded offer attempt.");
+    const observation = await rpc.getTransactionStatus(firstAttempt.txHash);
+    if (observation.resultXdr === undefined) throw new Error("Missing offer result.");
+    const created = decodeOfferResultBase64(observation.resultXdr, 0);
+    if (created.effect !== "created") throw new Error("Expected a standing offer.");
+    const offerId = created.offer.offerId;
+    expect(await run("verify", create)).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(await run("apply", create)).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect((await history()).attempts).toHaveLength(1);
+    const update = { alias: "update-sale", offerId, amount: "7" };
+    expect(await run("apply", update)).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect((await rpc.getOffer(seller, offerId))?.amountStroops).toBe("70000000");
+    const cancel = { alias: "cancel-sale", offerId, amount: "0" };
+    expect(await run("apply", cancel)).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(await rpc.getOffer(seller, offerId)).toBeNull();
+    expect(await run("verify", cancel)).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(await run("apply", cancel)).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect((await history()).attempts).toHaveLength(3);
+  } finally {
+    await instance.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 300_000);
+
 it("binds offer results to exact ledger entries across creation, update and removal", async () => {
   const instance = await startDisposableQuickstart("reseed-offers");
   try {
@@ -124,3 +202,9 @@ it("binds offer results to exact ledger entries across creation, update and remo
     await instance.stop();
   }
 });
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { CLI_EXIT_CODES } from "@reseed/cli";

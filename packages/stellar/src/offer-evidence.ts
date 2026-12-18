@@ -39,6 +39,62 @@ export interface OfferEvidenceInput {
   };
 }
 
+/** Bind a historical offer result to its recorded seller and transaction hash.
+ * This proves identity only. It does not establish current standing terms.
+ * @see https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getTransaction
+ */
+export function bindHistoricalOfferIdentity(input: {
+  readonly network: SupportedNetwork;
+  readonly expectedTxHash: string;
+  readonly expectedSeller: string;
+  readonly expectedOperation: OfferEvidenceInput["expectedOperation"];
+  readonly observation: OfferEvidenceInput["observation"];
+}): DecodedOfferResult {
+  const passphrase = getExpectedPassphrase(input.network);
+  assertNotMainnetPassphrase(passphrase);
+  assertValidPublicKey(input.expectedSeller, "Expected offer seller");
+  if (!/^[0-9a-f]{64}$/.test(input.expectedTxHash) ||
+      input.observation.txHash !== input.expectedTxHash || input.observation.getStatus !== "SUCCESS") {
+    throw new InvalidInputError("Historical offer transaction does not match.");
+  }
+  const envelope = assertCanonicalBase64(input.observation.envelopeXdr, "TransactionEnvelope");
+  let transaction: ReturnType<typeof TransactionBuilder.fromXdr>;
+  try {
+    transaction = TransactionBuilder.fromXdr(envelope, passphrase);
+  } catch {
+    throw new InvalidInputError("Invalid historical offer envelope.");
+  }
+  if (!(transaction instanceof Transaction) || transaction.signatures.length === 0 ||
+      Buffer.from(transaction.hash()).toString("hex") !== input.expectedTxHash ||
+      transaction.operations.length !== 1) {
+    throw new InvalidInputError("Historical offer envelope does not match.");
+  }
+  const operation = transaction.operations[0];
+  if (operation === undefined || operation.type !== input.expectedOperation ||
+      (operation.source ?? transaction.source) !== input.expectedSeller) {
+    throw new InvalidInputError("Historical offer source or operation does not match.");
+  }
+  const result = decodeOfferResultBase64(input.observation.resultXdr, 0);
+  if ((result.operationType !== input.expectedOperation &&
+      !(input.expectedOperation === "createPassiveSellOffer" && result.operationType === "manageSellOffer")) ||
+      (result.effect !== "deleted" && result.offer.sellerId !== input.expectedSeller)) {
+    throw new InvalidInputError("Historical offer result does not match.");
+  }
+  const requestedId = operation.type === "manageBuyOffer" || operation.type === "manageSellOffer"
+    ? operation.offerId : "0";
+  if ((result.effect === "created" && requestedId !== "0") ||
+      (result.effect === "updated" && (requestedId === "0" || result.offer.offerId !== requestedId)) ||
+      (operation.type === "createPassiveSellOffer" && result.effect !== "deleted" && (result.offer.flags & 1) === 0)) {
+    throw new InvalidInputError("Historical offer effect does not match.");
+  }
+  if (result.effect === "updated" &&
+      (operation.type === "manageBuyOffer" || operation.type === "manageSellOffer") &&
+      operation.offerId !== result.offer.offerId) {
+    throw new InvalidInputError("Historical offer target does not match.");
+  }
+  return result;
+}
+
 /**
  * Bind a successful RPC result to a recorded transaction and offer intent.
  * The caller must obtain the observation from its trusted Stellar RPC client.

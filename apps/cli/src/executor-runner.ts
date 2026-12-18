@@ -56,6 +56,7 @@ export interface ExecutorRunnerInput {
    * scheduler fails closed without them.
    */
   readonly paymentIdentities?: ReadonlyMap<string, PaymentIdentity>;
+  readonly authorizedOfferSteps?: ReadonlySet<string>;
   readonly policy: ExecutorSchedulingPolicy;
   readonly transactionPort: ExecutorTransactionPort;
   /**
@@ -308,6 +309,7 @@ export async function executeScheduledPlan(
   const schedule = scheduleExecutionWaves({
     plan: input.plan,
     reconciliation: input.reconciliation,
+    ...(input.authorizedOfferSteps !== undefined ? { authorizedOfferSteps: input.authorizedOfferSteps } : {}),
     ...(input.paymentIdentities !== undefined
       ? { paymentIdentities: input.paymentIdentities }
       : {}),

@@ -85,7 +85,7 @@ import {
 } from "@reseed/stellar";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
-import { fingerprintOfferTerms } from "./offer-evidence.js";
+import { fingerprintOfferTerms, type OfferExecutionEvidence } from "./offer-evidence.js";
 import {
   applySetOptionsPayload,
   evaluateLedgerAuthorization,
@@ -196,6 +196,7 @@ type LocatedDecision =
     };
 
 export interface ExecutorTransactionAdapterDeps {
+  readonly offerEvidence?: OfferExecutionEvidence;
   /** MUST match `plan.network`; cross-checked at construction. */
   readonly network: SupportedNetwork;
   /** Full execution plan (required by the mapper for payment identity binding). */
@@ -341,8 +342,9 @@ export function deriveNonPaymentAttemptIdentity(input: {
   ]);
   const occurrenceId = sha256Hex("reseed-nonpayment-occurrence-v2", [
     logicalIntentId,
-    input.step.path,
-    String(input.step.declarationIndex),
+    ...(input.step.kind === "offer" ? ["offer-alias"] : [
+      input.step.path, String(input.step.declarationIndex),
+    ]),
   ]);
   const effectiveOperationSource =
     input.built.operationSourceAccount ??
@@ -978,6 +980,10 @@ export function createExecutorTransactionPortAdapter(
         ? { rpcSourceAccountProvider: deps.rpcSourceAccountProvider }
         : {}),
       allowPayments: input.allowPayments,
+      ...(deps.offerEvidence !== undefined ? {
+        authorizedOfferCreates: deps.offerEvidence.authorizedOfferCreates,
+        verifiedOfferResults: deps.offerEvidence.verifiedOfferTargets,
+      } : {}),
       ...(deps.paymentIdentities !== undefined
         ? { paymentIdentities: deps.paymentIdentities }
         : {}),
@@ -1049,7 +1055,7 @@ export function createExecutorTransactionPortAdapter(
     readonly predictedBalanceIdHex?: string;
     /** True for path payments: value-moving, opt-in gated at submission. */
     readonly pathPayment?: true;
-    readonly offer?: true;
+    readonly offer?: { readonly targetId?: string };
   }
   const signedTransactionByPrepared = new WeakMap<
     ExecutorPreparedTransaction,
@@ -1419,7 +1425,10 @@ export function createExecutorTransactionPortAdapter(
         request.kind === "pathPaymentStrictReceive"
           ? { pathPayment: true as const }
           : {}),
-        ...(request.kind === "offer" ? { offer: true as const } : {}),
+        ...(request.kind === "offer" ? { offer: {
+          ...(request.request.kind !== "createPassiveSellOffer" && request.request.offerId !== "0"
+            ? { targetId: request.request.offerId } : {}),
+        } } : {}),
       };
       signedTransactionByPrepared.set(prepared, signedRecord);
       signedTransactionByTxHash.set(signed.txHash.toLowerCase(), signedRecord);
@@ -1462,7 +1471,7 @@ export function createExecutorTransactionPortAdapter(
       try {
         await assertLiveNetwork(rpcClient);
         if (
-          (record.paymentDetails !== undefined || record.pathPayment === true || record.offer === true) &&
+          (record.paymentDetails !== undefined || record.pathPayment === true || record.offer !== undefined) &&
           !input.allowPayments
         ) {
           adapterFail(
@@ -1470,6 +1479,13 @@ export function createExecutorTransactionPortAdapter(
             "Payment submission requires explicit allowPayments.",
             { blockedBasis: "payment_opt_in_required" },
           );
+        }
+        if (record.offer?.targetId !== undefined) {
+          const target = await rpcClient.getOffer?.(record.sourceAccount, record.offer.targetId);
+          if (target === undefined || target === null || target.sellerId !== record.sourceAccount ||
+              target.offerId !== record.offer.targetId) {
+            adapterFail("SUBMISSION_BLOCKED", "Verified offer target is no longer standing.");
+          }
         }
         // Ledger authorization reads happen outside the evidence lock.
         await evaluateAuthorization(record, rpcClient);
@@ -1484,6 +1500,22 @@ export function createExecutorTransactionPortAdapter(
                 attempt.logicalIntentId === identity.logicalIntentId &&
                 attempt.occurrenceId === identity.occurrenceId,
             );
+            if (record.offer !== undefined && (
+              !deps.offerEvidence?.authorizedOfferSteps.has(input.prepared.stepId) ||
+              sameIdentity.some((attempt) => attempt.stage === "terminal_failure") &&
+                deps.deliberatePaymentReauthorization !== true ||
+              deps.offerEvidence.authorizedOfferCreates.has(input.prepared.stepId) &&
+                history.attempts.some((attempt) => attempt.stepKind === "offer" &&
+                  attempt.sourceAccount === record.sourceAccount && deps.plan.stepById[attempt.stepId] === undefined)
+            )) {
+              return {
+                result: {
+                  ok: false as const,
+                  blockedBasis: "prior_attempt_blocking",
+                  message: "Offer submission requires current attempt-history authorization.",
+                },
+              };
+            }
             if (sameIdentity.some((attempt) => attempt.payloadFingerprint !== identity.payloadFingerprint)) {
               return {
                 result: {

@@ -164,6 +164,20 @@ describe("ledger authorization evaluator", () => {
     });
   });
 
+  it.each(["manageBuyOffer", "manageSellOffer", "createPassiveSellOffer"])(
+    "requires the medium threshold for %s", (operationType) => {
+      const decision = evaluateLedgerAuthorization({
+        transactionSourceAccountId: PK_A,
+        operations: [{ operationType, sourceAccountId: PK_A }],
+        entriesByAccountId: new Map([[PK_A, makeEntry({
+          thresholds: { masterWeight: 1, low: 0, medium: 2, high: 3 },
+        })]]),
+        signerPublicKeys: [PK_A],
+      });
+      expect(decision).toMatchObject({ authorized: false, reason: "INSUFFICIENT_WEIGHT" });
+    },
+  );
+
   it("applies the medium threshold to createAccount and changeTrust", () => {
     const entry = makeEntry({
       thresholds: { masterWeight: 1, low: 0, medium: 4, high: 9 },
