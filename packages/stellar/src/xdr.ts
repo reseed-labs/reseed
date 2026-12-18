@@ -458,7 +458,7 @@ export function buildClaimableBalanceLedgerKeyBase64(balanceIdHex: string): stri
 
 // Zero is a create instruction, never an existing ledger identity.
 // https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#manage-sell-offer
-function standingOfferId(value: string): bigint {
+export function standingOfferId(value: string): bigint {
   if (typeof value !== "string" || !/^[1-9][0-9]{0,18}$/.test(value)) {
     throw new InvalidInputError("An existing offer ID must be a canonical positive decimal string.");
   }

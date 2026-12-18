@@ -60,7 +60,7 @@ All are `error` severity and extend `StellarBoundaryError`.
 | `FRIENDBOT_REQUEST_FAILED` | `@reseed/stellar` | error | `4` | Friendbot request failed, timed out, exhausted warmup retries, or returned an unexpected response. | [errors.test.ts](../packages/stellar/test/errors.test.ts) |
 | `SOURCE_ACCOUNT_NOT_FOUND` | `@reseed/stellar` | error | `4` | RPC source-account loading found no account on the target ledger. | [errors.test.ts](../packages/stellar/test/errors.test.ts) |
 | `EXTERNAL_SIGNER_UNSUPPORTED` | `@reseed/stellar` | error | `4` | External account has no in-memory derived signer; signing cannot proceed. | [signing.test.ts](../packages/stellar/test/signing.test.ts) |
-| `PAYMENT_OPT_IN_REQUIRED` | `@reseed/stellar` | error | `4` | Payment signing/submission attempted without `allowPayments: true`; normally preempted by the executor and reported as exit `5`. | [signing.test.ts](../packages/stellar/test/signing.test.ts) |
+| `PAYMENT_OPT_IN_REQUIRED` | `@reseed/stellar` | error | `4` | Payment or offer signing or submission attempted without `allowPayments: true`. The CLI normally blocks unauthorized payments earlier with exit `5`. | [signing.test.ts](../packages/stellar/test/signing.test.ts) |
 
 ## 4. `@reseed/core` diagnostic codes
 

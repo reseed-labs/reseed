@@ -33,6 +33,7 @@ import {
   assertRuntimeObject,
   assertValidPublicKey,
   parseClaimableBalanceIdHex,
+  standingOfferId,
   toSdkAsset,
   type ClassicAssetRef,
   type DecodedClaimPredicate,
@@ -96,6 +97,7 @@ const MAX_DATA_VALUE_BYTES = 64;
 const UTF8_ENCODER = new TextEncoder();
 
 export type ClassicOperationType =
+  | OfferOperationInput["kind"]
   | "createAccount"
   | "setOptions"
   | "changeTrust"
@@ -275,6 +277,23 @@ export interface BuildManageDataTxInput extends BaseTransactionBuildOptions {
   readonly operationSource?: string;
 }
 
+/**
+ * "0" explicitly creates a new managed offer. A positive ID updates it,
+ * or cancels it when the corresponding amount is zero. Prices stay exact.
+ */
+export type OfferOperationInput = {
+  readonly selling: ClassicAssetRef;
+  readonly buying: ClassicAssetRef;
+  readonly price: { readonly n: number; readonly d: number };
+  readonly operationSource?: string;
+} & (
+  | { readonly kind: "manageSellOffer"; readonly offerId: string; readonly amount: string }
+  | { readonly kind: "manageBuyOffer"; readonly offerId: string; readonly buyAmount: string }
+  | { readonly kind: "createPassiveSellOffer"; readonly amount: string }
+);
+
+export type BuildOfferTxInput = BaseTransactionBuildOptions & OfferOperationInput;
+
 export interface BuildPathPaymentStrictSendTxInput extends BaseTransactionBuildOptions {
   /** Asset deducted from the sender. */
   readonly sendAsset: ClassicAssetRef;
@@ -346,6 +365,7 @@ export interface CreateClaimableBalanceTransactionResult extends UnsignedTransac
  * Soroban operations (`createStellarAssetContract`) are excluded per Stellar's 1-op Soroban rule.
  */
 export type ClassicOperationInput =
+  | OfferOperationInput
   | ({ readonly kind: "createAccount" } & Omit<BuildCreateAccountTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "setOptions" } & Omit<BuildSetOptionsTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "changeTrust" } & Omit<BuildChangeTrustTxInput, keyof BaseTransactionBuildOptions>)
@@ -362,7 +382,7 @@ export interface BuildMultiOperationTxInput extends BaseTransactionBuildOptions 
   /** Ordered list of 1..100 classic operations to include in a single unsigned transaction. */
   readonly operations: readonly ClassicOperationInput[];
   /**
-   * Explicit opt-in required per ADR-0007 whenever `operations` contains a `"payment"` operation.
+   * Explicit opt-in required per ADR-0007 for batches containing payments, path payments or offers.
    * Building remains unsigned and unsubmitted.
    */
   readonly allowPayments?: boolean;
@@ -1180,6 +1200,64 @@ function preparePath(
   return entries.map((asset) => toSdkClassicAsset(asset).sdkAsset);
 }
 
+/** Shared across batch preparation and decoded-envelope policy checks. */
+export function isOfferOperationType(kind: string): kind is OfferOperationInput["kind"] {
+  return kind === "manageSellOffer" || kind === "manageBuyOffer" || kind === "createPassiveSellOffer";
+}
+
+// Buy price is selling units per unit bought. Sell and passive price is
+// buying units per unit sold. Neither side goes through floating point.
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#manage-buy-offer
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#manage-sell-offer
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#create-passive-sell-offer
+function prepareOfferOperation(input: OfferOperationInput): PreparedOperation {
+  if (!isOfferOperationType(input.kind)) throw new InvalidInputError("Expected an offer operation.");
+  const selling = toSdkClassicAsset(input.selling).sdkAsset;
+  const buying = toSdkClassicAsset(input.buying).sdkAsset;
+  if (selling.equals(buying)) throw new InvalidInputError("Offer assets must differ.");
+  assertRuntimeObject(input.price, "An offer requires an exact rational price.");
+  const { n, d } = input.price;
+  if (![n, d].every((value) => Number.isInteger(value) && value > 0 && value <= 2_147_483_647)) {
+    throw new InvalidInputError("Offer price numerator and denominator must be positive int32 integers.");
+  }
+  if (input.kind === "manageBuyOffer" ? "amount" in input : "buyAmount" in input) {
+    throw new InvalidInputError("Use buyAmount for buy offers and amount for sell offers.");
+  }
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+  const common = {
+    selling, buying, price: { n, d },
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}),
+  };
+  let operation: xdr.Operation;
+  if (input.kind === "createPassiveSellOffer") {
+    if ("offerId" in input) throw new InvalidInputError("Passive offer creation cannot take an offer ID.");
+    const amount = parseStellarAmountString(input.amount, { allowZero: false, label: "passive sell amount" });
+    operation = Operation.createPassiveSellOffer({ ...common, amount });
+  } else {
+    const offerId = input.offerId === "0" ? 0n : standingOfferId(input.offerId);
+    const amount = parseStellarAmountString(input.kind === "manageBuyOffer" ? input.buyAmount : input.amount, {
+      allowZero: offerId > 0n, label: "managed offer amount",
+    });
+    operation = input.kind === "manageBuyOffer"
+      ? Operation.manageBuyOffer({ ...common, offerId, buyAmount: amount })
+      : Operation.manageSellOffer({ ...common, offerId, amount });
+  }
+  return { operation, ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}) };
+}
+
+/** Builds one unsigned offer transaction. No standing offer ID is predicted. */
+export async function buildOfferTransaction(input: BuildOfferTxInput): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "Expected an offer transaction input.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = prepareOfferOperation(input);
+  const sourceAccount = await resolveSourceAccount(network, input.sourceAccount);
+  return buildUnsignedSingleOpTransaction({
+    network, passphrase, sourceAccount, operationType: input.kind, ...prepared, feeStroops, timeoutSeconds,
+  });
+}
+
 function preparePathPaymentStrictSendOperation(
   input: Omit<BuildPathPaymentStrictSendTxInput, keyof BaseTransactionBuildOptions>,
 ): PreparedOperation {
@@ -1642,6 +1720,10 @@ function prepareClassicOperation(
         kind: "setTrustLineFlags",
         prepared: prepareSetTrustlineFlagsOperation(op, txSourceAccountId),
       };
+    case "manageBuyOffer":
+    case "manageSellOffer":
+    case "createPassiveSellOffer":
+      return { kind: op.kind, prepared: prepareOfferOperation(op) };
     case "pathPaymentStrictSend":
       return {
         kind: "pathPaymentStrictSend",
@@ -1654,7 +1736,7 @@ function prepareClassicOperation(
       };
     default:
       throw new InvalidInputError(
-        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", "payment", "manageData", "createClaimableBalance", "claimClaimableBalance", "bumpSequence", "setTrustLineFlags", "pathPaymentStrictSend", or "pathPaymentStrictReceive".`,
+        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", "payment", "manageData", "createClaimableBalance", "claimClaimableBalance", "bumpSequence", "setTrustLineFlags", "manageBuyOffer", "manageSellOffer", "createPassiveSellOffer", "pathPaymentStrictSend", or "pathPaymentStrictReceive".`,
       );
   }
 }
@@ -1709,6 +1791,7 @@ export async function buildClassicOperationsTransaction(
       input.sourceAccount.accountId,
     );
     if (
+      isOfferOperationType(kind) ||
       kind === "payment" ||
       kind === "pathPaymentStrictSend" ||
       kind === "pathPaymentStrictReceive"
