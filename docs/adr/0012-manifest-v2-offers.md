@@ -22,4 +22,6 @@ The CLI evidence loader matches the recorded payload fingerprint, seller, operat
 
 The request mapper requires payment opt-in and either scheduler authorization for creation or verified standing identity for a targeted operation. The transaction adapter records the same intent fingerprint used by the evidence loader and checks payment opt-in again at submission. Scheduler integration and CLI enablement remain pending.
 
+The core scheduler rejects caller-supplied offer actions until offer attempt-history scheduling is available. Verified present offers can be skipped.
+
 Before live execution, require a matching recorded intent and confirmed result for the same network, seller and operation. Bind the signed envelope, hash and operation index to that evidence. A deleted effect may also indicate an immediate fill. Missing evidence, a changed payload or an absent ledger entry must never trigger blind creation or replay.

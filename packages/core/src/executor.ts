@@ -2133,6 +2133,23 @@ export function scheduleExecutionWaves(
       continue;
     }
 
+    if (step.kind === "offer" && reconciled.action.kind !== "none") {
+      // Offer requests require attempt-history authorization before execution.
+      // Until the scheduler supplies that authorization, reject even an action
+      // supplied by a caller. A standing offer can still be skipped below.
+      diagnostics.push(createExecutorDiagnostic(
+        "EXECUTOR_UNACTIONABLE_RESOURCE", "error",
+        `Offer step "${step.id}" requires offer attempt-history scheduling before mutation.`,
+        { stepId: step.id, path: step.path, blocksRun: true },
+      ));
+      decisions.push({
+        stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
+        actionKind: reconciled.action.kind, disposition: "blocked",
+        blockReason: "EXECUTOR_UNACTIONABLE_RESOURCE",
+      });
+      continue;
+    }
+
     if (step.kind === "pathPayment") {
       // Payment-family (ADR-0011 D3): value-moving, but no three-part payment
       // identity is required. Without opt-in the step is blocked (not
