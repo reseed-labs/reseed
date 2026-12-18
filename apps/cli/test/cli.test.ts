@@ -870,7 +870,7 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     const rpcMismatchCap = captureIo();
     expect(
       await runCli(
-        ["seed", manifestPath, "--evidence-store", join(dir, "evidence.json"), "--json"],
+        ["seed", manifestPath, "--evidence-store", join(dir, "evidence-mismatch.json"), "--json"],
         rpcMismatchCap.io,
         {
         env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
@@ -902,7 +902,7 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     const rpcVerifyErrCap = captureIo();
     expect(
       await runCli(
-        ["seed", manifestPath, "--evidence-store", join(dir, "evidence.json"), "--json"],
+        ["seed", manifestPath, "--evidence-store", join(dir, "evidence-rpc-error.json"), "--json"],
         rpcVerifyErrCap.io,
         {
         env: { RESEED_TEST_SEED: TEST_ONLY_ROOT_SEED },
@@ -1808,7 +1808,8 @@ describe("@reseed/cli commands, exit codes, and security", () => {
     expect(exit).toBe(CLI_EXIT_CODES.RPC_OR_IO_ERROR);
     expect(cap.stdoutLines.join("\n")).toContain("FRIENDBOT_NOT_VERIFIED");
     expect(sendSpy).not.toHaveBeenCalled();
-    await expect(readFile(evidencePath, "utf8")).rejects.toThrow();
+    const recorded = JSON.parse(await readFile(evidencePath, "utf8")) as { funding: { stage: string }[] };
+    expect(recorded.funding[0]?.stage).toBe("intent_recorded");
   });
 
   it("live seed blocks non-payment unknown at Gate F and fails closed on corrupt evidence or missing RPC capability", async () => {

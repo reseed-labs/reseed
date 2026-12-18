@@ -208,3 +208,18 @@ Use `plan manifest.json --compare other-manifest.json` to compare two validated 
 The preview includes a partial base-fee estimate for known classic operations. Atomic account options and SAC deployment are excluded when their costs cannot be determined. Actual fees depend on network conditions. See the [Stellar fee documentation](https://developers.stellar.org/docs/learn/fundamentals/fees-resource-limits-metering).
 
 A profile can inherit another profile on the same network with `"extends": "local"`. Child variables and overlays override inherited values. Try `--profile local-dev` with the example project. Cycles, missing parents and network changes are rejected.
+
+## Recovery and evidence
+
+Use the original evidence store for each run. Inspection never submits transactions.
+
+```bash
+reseed inspect --network testnet --evidence-store evidence.json --export --json
+reseed recover --network testnet --evidence-store evidence.json --dry-run --json
+reseed recover --network testnet --evidence-store evidence.json --migrate --json
+reseed recover --network testnet --evidence-store evidence.json --resolve --rpc-url "$RPC_URL" --json
+```
+
+The default recovery mode and `--dry-run` only inspect. `--migrate` atomically upgrades the local store to v2. `--resolve` queries RPC and records only matching terminal outcomes. It can also confirm the existence of a previously requested Friendbot account. Neither operation submits transactions. The commands return 0 on a successful inspection or update, 2 for invalid arguments, and 4 for file, integrity or RPC errors. An unresolved attempt can remain after a successful inspection. Inspect the report before resuming with `apply` and the same store.
+
+A checksum detects accidental corruption and does not authenticate the store. Keep backups and protect exported public metadata. If RPC retention has expired or evidence is contradictory, investigate manually. Do not delete the journal to force a replay. A confirmed claimable balance that is no longer present is not recreated. Predicate checks use the latest observed ledger close time, which may advance before transaction inclusion. See [ADR-0015](adr/0015-recovery-evidence.md).

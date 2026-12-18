@@ -19,9 +19,9 @@ The updated roadmap retains Phases 8–20 and adds an extended exploration track
 | 7 | Implemented | Claimable balances and claims, [audit](phase-7-audit.md). Durable BalanceID recovery still requires investigation under Phase 12. |
 | 8 | Implemented on open stack | Signers, thresholds, authorization and Quickstart coverage, [audit](phase-8-audit.md), PRs #190–194. |
 | 9 | Implemented with exceptions on open stack | Bump, trustline flags, path payments and offers, [audit](phase-9-audit.md), PRs #195–203. Sponsorship, clawback and pools are deferred with documented safety reasons. AllowTrust is superseded by trustline flags. |
-| 10 | Partially implemented on open stack | [Audit](phase-10-audit.md), PR #204. Profiles, overlays, imports and variables exist. Safe profile inheritance needs explicit implementation and tests. |
+| 10 | Implemented on open stack | [Audit](phase-10-audit.md), PR #204. Profiles, overlays, imports and variables exist. Safe profile inheritance was added in #207. |
 | 11 | Implemented on open stack | [Audit](phase-11-audit.md), PR #205. Preview, comparison, validation, duplicate warnings, funding and partial fee estimates. Network costs remain estimates. |
-| 12 | In progress | Existing checkpoints, intent journal and reset detection are implemented. Recovery inspection, migration, evidence export, durable identities and safe resume require verification and completion. |
+| 12 | Implemented on feature branch | [Phase 12 audit](phase-12-audit.md) covers recovery inspection, migration, evidence export, durable identities and safe resume. Pending merge and CI. |
 | 13 | Partial | Existing validate, plan, apply and verify commands. Project initialization, diff, status, doctor and export workflows remain to be assessed or implemented. |
 | 14 | Partial | Repository CI and disposable Quickstart workflows exist. Reusable consumer workflows, safe testnet jobs and artifact guidance remain. |
 | 15 | Planned | Packages currently private. Packaging, compatibility, release automation, versioning and migration guidance remain. |
@@ -46,4 +46,4 @@ The roadmap uses exploratory wording for advanced operations. Any expansion of t
 
 ## Follow-up
 
-The Phase 10 inheritance gap was implemented after this assessment. See the [Phase 10 audit](phase-10-audit.md). Phase 12 remains the next implementation task.
+The Phase 10 inheritance gap was implemented after this assessment. See the [Phase 10 audit](phase-10-audit.md). The [Phase 12 audit](phase-12-audit.md) records subsequent recovery implementation. Phase 13 is next.

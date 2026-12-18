@@ -1,18 +1,30 @@
 import { parseArgs } from "node:util";
+import { isSupportedNetworkName, type SupportedNetwork } from "@reseed/stellar";
 import { CLI_EXIT_CODES } from "./exit-codes.js";
 import { CliOperationError } from "./io.js";
 
 export const CLI_VERSION = "0.1.0" as const;
 
-export const SUPPORTED_CLI_COMMANDS = ["validate", "resolve", "plan", "apply", "seed", "verify"] as const;
+export const SUPPORTED_CLI_COMMANDS = ["validate", "resolve", "plan", "apply", "seed", "verify", "inspect", "recover"] as const;
 export type CliCommandName = (typeof SUPPORTED_CLI_COMMANDS)[number];
 
 export type ParsedCliAction =
   | { readonly kind: "help" }
   | { readonly kind: "version" }
   | {
+      readonly kind: "evidence";
+      readonly command: "inspect" | "recover";
+      readonly network: SupportedNetwork;
+      readonly evidenceStorePath: string;
+      readonly json: boolean;
+      readonly migrate: boolean;
+      readonly resolve: boolean;
+      readonly exportEvidence: boolean;
+      readonly rpcUrl?: string;
+    }
+  | {
       readonly kind: "command";
-      readonly command: CliCommandName;
+      readonly command: Exclude<CliCommandName, "inspect" | "recover">;
       readonly manifestPath: string;
       readonly json: boolean;
       readonly rpcUrl?: string;
@@ -40,6 +52,8 @@ Commands:
   apply       Reconcile ledger, run Friendbot funding, and execute manifest mutations (canonical)
   seed        Deprecated alias for apply (use 'reseed apply')
   verify      Reconcile desired manifest against Stellar RPC ledger state and reset baseline
+  inspect     Inspect an evidence store without changing it
+  recover     Preview recovery or explicitly migrate an evidence store
 
 Options:
   -m, --manifest <path>          Path to manifest JSON file
@@ -54,6 +68,10 @@ Options:
       --allow-payments           Explicitly authorize payment execution (apply/seed only; ADR-0007 D3.1)
       --accept-reset             Accept a detected network reset and recover against live RPC (apply/seed live only; requires --checkpoint; ADR-0007 D5.2)
       --evidence-store <path>    Executor evidence store (verify/apply/seed; required for live execution)
+      --network <name>           Explicit network for inspect/recover
+      --migrate                  Atomically migrate evidence format (recover only)
+      --resolve                  Record proven RPC outcomes without submitting (recover only)
+      --export                   Include validated public evidence in JSON (inspect only)
   -h, --help                     Show this help message
   -v, --version                  Show CLI version
 
@@ -94,6 +112,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
         "allow-payments": { type: "boolean", default: false },
         "accept-reset": { type: "boolean", default: false },
         "evidence-store": { type: "string" },
+        network: { type: "string" },
+        migrate: { type: "boolean", default: false },
+        resolve: { type: "boolean", default: false },
+        export: { type: "boolean", default: false },
         profile: { type: "string" },
         compare: { type: "string" },
         help: { type: "boolean", short: "h", default: false },
@@ -130,6 +152,37 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
   if (parsed.values["compare"] !== undefined && rawCommand !== "plan") {
     throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "UNSUPPORTED_FLAG_FOR_COMMAND",
       "--compare is reserved for plan.");
+  }
+
+  if (rawCommand === "inspect" || rawCommand === "recover") {
+    const network = parsed.values["network"];
+    const evidenceStorePath = parsed.values["evidence-store"];
+    const migrate = parsed.values["migrate"] === true;
+    const resolve = parsed.values["resolve"] === true;
+    const exportEvidence = parsed.values["export"] === true;
+    const dryRun = parsed.values["dry-run"] === true;
+    const rpcUrl = parsed.values["rpc-url"];
+    if (restPositionals.length > 0 || parsed.values["manifest"] !== undefined ||
+      parsed.values["profile"] !== undefined || parsed.values["friendbot-url"] !== undefined ||
+      parsed.values["checkpoint"] !== undefined || parsed.values["write-checkpoint"] !== undefined ||
+      parsed.values["allow-payments"] === true || parsed.values["accept-reset"] === true ||
+      typeof network !== "string" || !isSupportedNetworkName(network) ||
+      typeof evidenceStorePath !== "string" || evidenceStorePath.length === 0 ||
+      (exportEvidence && (rawCommand !== "inspect" || parsed.values["json"] !== true)) ||
+      (rawCommand === "inspect" && (migrate || resolve || dryRun || rpcUrl !== undefined)) ||
+      (rawCommand === "recover" && ([migrate, resolve, dryRun].filter(Boolean).length !== 1 ||
+        (migrate && rpcUrl !== undefined) || (resolve && rpcUrl === undefined)))) {
+      throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "INVALID_EVIDENCE_COMMAND",
+        "Use inspect with --network and --evidence-store, or recover with exactly one of --dry-run, --migrate or --resolve. Resolve requires --rpc-url.");
+    }
+    return { kind: "evidence", command: rawCommand, network, evidenceStorePath,
+      json: parsed.values["json"] === true, migrate, resolve, exportEvidence,
+      ...(typeof rpcUrl === "string" ? { rpcUrl } : {}) };
+  }
+  if (parsed.values["network"] !== undefined || parsed.values["migrate"] === true ||
+      parsed.values["resolve"] === true || parsed.values["export"] === true) {
+    throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "UNSUPPORTED_FLAG_FOR_COMMAND",
+      "--network and --migrate are reserved for evidence commands.");
   }
 
   if (restPositionals.length > 1) {

@@ -116,7 +116,14 @@ export interface LedgerClaimableBalanceObservation {
 function claimPredicateEquals(
   a: ManifestClaimPredicate,
   b: ManifestClaimPredicate,
+  createdAt?: number,
 ): boolean {
+  // https://developers.stellar.org/docs/build/guides/transactions/claimable-balances
+  // The ledger converts relative deadlines using the creation ledger close time.
+  if (a.type === "beforeRelativeTime" && b.type === "beforeAbsoluteTime" && createdAt !== undefined) {
+    const deadline = BigInt(createdAt) + BigInt(a.seconds);
+    return deadline <= 9223372036854775807n && deadline === BigInt(b.timeSeconds);
+  }
   if (a.type !== b.type) {
     return false;
   }
@@ -134,12 +141,29 @@ function claimPredicateEquals(
       }
       return a.predicates.every((nested, index) => {
         const other = b.predicates[index];
-        return other !== undefined && claimPredicateEquals(nested, other);
+        return other !== undefined && claimPredicateEquals(nested, other, createdAt);
       });
     }
     case "not":
-      return b.type === "not" && claimPredicateEquals(a.predicate, b.predicate);
+      return b.type === "not" && claimPredicateEquals(a.predicate, b.predicate, createdAt);
   }
+}
+
+/** Evaluate against an observed ledger close time. A later inclusion may differ. */
+export function evaluateClaimPredicate(predicate: ManifestClaimPredicate, closeTime: string | undefined): boolean | undefined {
+  if (predicate.type === "unconditional") return true;
+  if (predicate.type === "not") {
+    const value = evaluateClaimPredicate(predicate.predicate, closeTime);
+    return value === undefined ? undefined : !value;
+  }
+  if (predicate.type === "and" || predicate.type === "or") {
+    const values = predicate.predicates.map((nested) => evaluateClaimPredicate(nested, closeTime));
+    if (predicate.type === "and" && values.includes(false)) return false;
+    if (predicate.type === "or" && values.includes(true)) return true;
+    return values.includes(undefined) ? undefined : predicate.type === "and";
+  }
+  if (predicate.type !== "beforeAbsoluteTime" || closeTime === undefined || !/^\d+$/.test(closeTime)) return undefined;
+  return BigInt(closeTime) < BigInt(predicate.timeSeconds);
 }
 
 export type ResourceReconciliationStatus = "present" | "missing" | "drifted" | "unknown";
@@ -199,6 +223,9 @@ export interface ReconcileExecutionPlanOptions {
    * reconciles as `unknown`.
    */
   readonly predictedClaimableBalanceIds?: ReadonlyMap<string, string>;
+  /** Successful creation attempts bound to the current declaration and source sequence. */
+  readonly confirmedClaimableBalanceSteps?: ReadonlySet<string>;
+  readonly claimableCreationTimes?: ReadonlyMap<string, number>;
   /** Results bound to recorded attempts by the caller using bindOfferEvidence.
    * Missing evidence never authorizes creation or replay.
    */
@@ -1731,6 +1758,11 @@ export async function reconcileExecutionPlan(
           break;
         }
         if (lookup.value === null) {
+          if (options.confirmedClaimableBalanceSteps?.has(step.id) === true) {
+            status = "present";
+            reasons.push(`Claimable balance ${balanceIdHex} was created successfully and is no longer on the ledger. Its consumption is not attributed.`);
+            break;
+          }
           status = "missing";
           action = stepAction(
             step,
@@ -1793,7 +1825,7 @@ export async function reconcileExecutionPlan(
             return (
               observedClaimant !== undefined &&
               observedClaimant.destination === desiredClaimantIds[claimantIndex] &&
-              claimPredicateEquals(claimant.predicate, observedClaimant.predicate)
+              claimPredicateEquals(claimant.predicate, observedClaimant.predicate, options.claimableCreationTimes?.get(step.id))
             );
           });
         if (!claimantsMatch) {
@@ -1905,7 +1937,8 @@ export async function reconcileExecutionPlan(
             );
             break;
           }
-          if (!claimPredicateEquals(desiredPredicate, observedClaimant.predicate)) {
+          if (!claimPredicateEquals(desiredPredicate, observedClaimant.predicate,
+            options.claimableCreationTimes?.get(claimableBalanceNodeId(step.claim.resolvedBalance.index)))) {
             status = "drifted";
             reasons.push(
               `Observed predicate for claimant "${step.claim.claimant}" on claimable balance ${balanceIdHex} differs from the desired create declaration; the claim is blocked and no action is taken.`,
@@ -1914,6 +1947,14 @@ export async function reconcileExecutionPlan(
           }
         }
 
+        const claimableNow = evaluateClaimPredicate(observedClaimant.predicate, currentCheckpoint?.closeTime);
+        if (claimableNow !== true) {
+          status = claimableNow === undefined ? "unknown" : "drifted";
+          reasons.push(claimableNow === undefined
+            ? "The claim predicate cannot be evaluated from the observed ledger."
+            : "The claim predicate is false at the latest observed ledger close time.");
+          break;
+        }
         status = "drifted";
         action = stepAction(
           step,

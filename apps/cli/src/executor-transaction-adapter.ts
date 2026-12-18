@@ -193,6 +193,8 @@ type LocatedDecision =
       readonly found: true;
       readonly attemptId: string;
       readonly stage: TransactionAttemptEvidence["stage"];
+      readonly stepKind: TransactionAttemptEvidence["stepKind"];
+      readonly claimableBalanceIdHex?: string;
     };
 
 export interface ExecutorTransactionAdapterDeps {
@@ -1048,9 +1050,7 @@ export function createExecutorTransactionPortAdapter(
     readonly paymentDetails?: PaymentEvidenceDetails;
     /**
      * Builder-predicted BalanceID for `createClaimableBalance` preparations
-     * (ADR-0009 D3/D5). Kept only in this in-process record; `observe()`
-     * cross-checks it against the result-derived BalanceID in the same
-     * process run. Durable evidence does not yet carry BalanceIDs.
+     * (ADR-0009 D3/D5). Persisted with intent and checked during observation.
      */
     readonly predictedBalanceIdHex?: string;
     /** True for path payments: value-moving, opt-in gated at submission. */
@@ -1623,6 +1623,8 @@ export function createExecutorTransactionPortAdapter(
               stage: "intent_recorded",
               txHash: record.txHash,
               sourceAccount: record.sourceAccount,
+              ...(record.predictedBalanceIdHex !== undefined
+                ? { claimableBalanceIdHex: record.predictedBalanceIdHex } : {}),
               transactionSequence: record.transactionSequence,
               operationTypes: [...record.operationTypes],
               pollAttempts: 0,
@@ -1763,6 +1765,9 @@ export function createExecutorTransactionPortAdapter(
                     found: true as const,
                     attemptId: attempt.attemptId,
                     stage: attempt.stage,
+                    stepKind: attempt.stepKind,
+                    ...(attempt.claimableBalanceIdHex !== undefined
+                      ? { claimableBalanceIdHex: attempt.claimableBalanceIdHex } : {}),
                   },
           };
         })
@@ -1843,32 +1848,18 @@ export function createExecutorTransactionPortAdapter(
           );
         }
 
-        // ADR-0009 D5 double anchor: a successful createClaimableBalance
-        // observed in this process must carry the builder-predicted
-        // BalanceID in its result. Any mismatch (including a missing
-        // create result) downgrades the observation to a terminal failure
-        // instead of silently adopting a different entry identity.
-        const predictedForTx = signedTransactionByTxHash.get(normalizedHash)
-          ?.predictedBalanceIdHex;
-        if (
-          predictedForTx !== undefined &&
-          observation.outcome === "success" &&
-          observation.resultXdr !== undefined
-        ) {
-          const resultBalanceIdHex = decodeClaimableBalanceResultIdHex(
-            observation.resultXdr,
-          );
-          if (resultBalanceIdHex !== predictedForTx) {
+        // Compare the result with the ID persisted before submission. An
+        // unreadable or mismatched result remains ambiguous and cannot be retried.
+        const predictedForTx = located.claimableBalanceIdHex ??
+          signedTransactionByTxHash.get(normalizedHash)?.predictedBalanceIdHex;
+        if ((predictedForTx !== undefined || located.stepKind === "claimableBalance") && observation.outcome === "success") {
+          const resultId = observation.resultXdr !== undefined
+            ? decodeClaimableBalanceResultIdHex(observation.resultXdr) : undefined;
+          if (resultId !== predictedForTx) {
             observation = {
-              ...observation,
-              outcome: "failed",
-              ambiguous: false,
-              // Encode the adapter's terminal classification in the
-              // status/result fields so the evidence transition accepts it
-              // as a terminal failure; the diagnostic carries the detail.
-              getStatus: "FAILED",
-              resultCode: "txClaimableBalanceIdMismatch",
-              diagnostic: `Claimable balance ID mismatch: predicted ${predictedForTx}, result ${resultBalanceIdHex ?? "none"}.`,
+              network: observation.network, txHash: observation.txHash,
+              outcome: "unknown", ambiguous: true,
+              diagnostic: "Claimable balance result identity could not be established.",
             };
           }
         }
@@ -1911,6 +1902,8 @@ export function createExecutorTransactionPortAdapter(
             const transitioned = transitionAttempt(current, {
               stage: effectiveStage,
               outcome: effectiveOutcome,
+              ...(current.stepKind === "claimableBalance" && effectiveStage === "success" && observation.createdAt !== undefined
+                ? { claimableCreatedAt: observation.createdAt } : {}),
               ...(observation.getStatus !== undefined ? { getStatus: observation.getStatus } : {}),
               ...(observation.resultCode !== undefined
                 ? { resultCode: observation.resultCode }

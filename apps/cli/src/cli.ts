@@ -3,6 +3,7 @@ import {
   buildExecutionPlanPreview,
   compareExecutionPlans,
   validateAndBuildExecutionPlan,
+  buildEvidenceRecoveryReport,
   inspectNetworkForReset,
   isUnresolvedAttemptStage,
   reconcileExecutionPlan,
@@ -29,6 +30,7 @@ import {
   NetworkMismatchError,
   StellarRpcClient,
   assertNotMainnetPassphrase,
+  assertNetworkPassphraseMatches,
   assertSupportedNetworkName,
   getExpectedPassphrase,
   isSupportedNetworkName,
@@ -55,6 +57,8 @@ import {
 import { ExecutionRequestMappingError } from "./execution-requests.js";
 import { loadOfferExecutionEvidence, loadVerifiedOfferResults } from "./offer-evidence.js";
 import { createProjectDocumentReader } from "./project-files.js";
+import { recoverClaimableBalanceIds } from "./claimable-evidence.js";
+import { recordRecoveryObservations } from "./recovery-resolution.js";
 import { formatExecutionPlanPreview } from "./plan-preview.js";
 import { createExecutorTransactionPortAdapter, ExecutorTransactionAdapterError } from "./executor-transaction-adapter.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
@@ -168,6 +172,19 @@ async function derivePredictedIdsSafe(
   }
 }
 
+async function resolveClaimableIds(
+  plan: ExecutionPlan,
+  addresses: ReadonlyMap<string, string>,
+  rpcClient: CliRpcClient,
+  store?: ExecutorEvidenceStore,
+): ReturnType<typeof recoverClaimableBalanceIds> {
+  const predicted = await derivePredictedIdsSafe(plan, addresses, rpcClient);
+  if (store === undefined || !plan.steps.some((step) => step.kind === "claimableBalance")) {
+    return { ids: predicted, confirmed: new Set(), creationTimes: new Map() };
+  }
+  return recoverClaimableBalanceIds({ plan, addresses, predicted, history: await store.load() });
+}
+
 function defaultCreateRpcClient(network: SupportedNetwork, rpcUrl?: string): CliRpcClient {
   return new StellarRpcClient(network, rpcUrl !== undefined ? { rpcUrl } : {});
 }
@@ -179,6 +196,7 @@ function defaultCreateFriendbotClient(
 ): CliFriendbotClient {
   return new FriendbotClient(network, {
     rpcClient,
+    maxRetries: 0,
     ...(friendbotUrl !== undefined ? { friendbotUrl } : {}),
   });
 }
@@ -296,6 +314,9 @@ function mapCaughtErrorToCliError(err: unknown, rootSeed?: string): CliOperation
   if (err instanceof CliOperationError) {
     return err;
   }
+  if (err instanceof ExecutorEvidenceStoreError) {
+    return new CliOperationError(CLI_EXIT_CODES.RPC_OR_IO_ERROR, err.code, err.message);
+  }
   if (err instanceof MainnetRefusedError) {
     return new CliOperationError(
       CLI_EXIT_CODES.VALIDATION_ERROR,
@@ -381,6 +402,62 @@ export async function runCli(
 
     activeCommand = parsed.command;
     jsonRequested = parsed.json;
+
+    if (parsed.kind === "evidence") {
+      const store = createFilesystemExecutorEvidenceStore({
+        path: parsed.evidenceStorePath, network: parsed.network,
+      });
+      if (parsed.migrate) await store.migrateToV2();
+      let { format, history, funding } = await store.snapshot();
+      if (!format.exists) {
+        throw new CliOperationError(CLI_EXIT_CODES.RPC_OR_IO_ERROR, "STORE_MISSING", "Evidence store does not exist.");
+      }
+      const observations: TransactionObservationResult[] = [];
+      let confirmedFunding = 0;
+      if (parsed.rpcUrl !== undefined) {
+        const { client } = createSafeRpcClient(createRpcClient, parsed.network, parsed.rpcUrl);
+        const network = await client.getNetwork();
+        assertNetworkPassphraseMatches(parsed.network, network.passphrase);
+        for (const attempt of history.attempts.filter((item) => isUnresolvedAttemptStage(item.stage))) {
+          try {
+            const result = await client.getTransactionStatus(attempt.txHash);
+            if (result.txHash === attempt.txHash && result.network === parsed.network) observations.push(result);
+          } catch {
+            // An unavailable observation leaves the attempt unresolved.
+          }
+        }
+        if (parsed.resolve) {
+          for (const entry of funding.filter((item) => item.stage === "intent_recorded")) {
+            try {
+              const account = await client.getAccountEntry(entry.accountId);
+              if (account?.accountId === entry.accountId) {
+                await store.confirmFriendbotFunding(entry.accountId);
+                confirmedFunding++;
+              }
+            } catch {
+              // Unavailable ledger evidence leaves the funding intent unresolved.
+            }
+          }
+        }
+      }
+      const resolvedCount = parsed.resolve
+        ? await recordRecoveryObservations(store, parsed.network, observations) : 0;
+      if (parsed.resolve) ({ format, history, funding } = await store.snapshot());
+      const report = buildEvidenceRecoveryReport(history, observations);
+      const payload = { ok: true, command: parsed.command, exitCode: CLI_EXIT_CODES.SUCCESS, format,
+        migrated: parsed.migrate, resolvedCount, confirmedFunding, funding, report,
+        ...(parsed.exportEvidence ? { exportedEvidence: { history, funding } } : {}) };
+      emitOutput(io, parsed.json, payload, [
+        `Evidence format v${String(format.version)}, ${String(format.attemptCount)} attempt(s).`,
+        ...(parsed.migrate ? ["Evidence format migration completed."] : []),
+        ...(parsed.resolve ? [`Recorded ${String(resolvedCount)} proven outcome(s).`] : []),
+        ...funding.map((entry) => `  Friendbot ${entry.stepId}: ${entry.stage} (${entry.accountId})`),
+        ...report.lineages.flatMap((lineage) => lineage.attempts.map((attempt) =>
+          `  ${attempt.attemptId} ${attempt.stage}: ${attempt.decision}. ${attempt.reason}`)),
+        "No transactions were submitted.",
+      ], false);
+      return CLI_EXIT_CODES.SUCCESS;
+    }
 
     const seedDeprecationDiagnostics: CliStructuredDiagnostic[] =
       parsed.command === "seed"
@@ -635,17 +712,16 @@ export async function runCli(
       offerEvidence = await loadOfferExecutionEvidence(plan, addresses, history, rpcClient, parsed.allowPayments);
     }
 
-    const predictedForReport = await derivePredictedIdsSafe(
-      plan,
-      deriveKnownAddressMap(plan.manifest, rootSeed),
-      rpcClient,
-    );
+    const claimableStore = parsed.evidenceStorePath !== undefined &&
+      plan.steps.some((step) => step.kind === "claimableBalance")
+      ? createEvidenceStore(parsed.evidenceStorePath, plan.network) : undefined;
+    const predictedForReport = await resolveClaimableIds(plan, addresses, rpcClient, claimableStore);
     const report = await reconcileExecutionPlan(plan, rpcClient, {
       ...(rootSeed !== undefined ? { rootSeed } : {}),
       ...(offerEvidence !== undefined ? offerEvidence : {}),
-      ...(predictedForReport.size > 0
-        ? { predictedClaimableBalanceIds: predictedForReport }
-        : {}),
+      predictedClaimableBalanceIds: predictedForReport.ids,
+      confirmedClaimableBalanceSteps: predictedForReport.confirmed,
+      claimableCreationTimes: predictedForReport.creationTimes,
       ...(previousCheckpoint !== undefined ? { previousCheckpoint } : {}),
     });
 
@@ -1019,6 +1095,19 @@ export async function runCli(
             });
             continue;
           }
+          try {
+            if (preflightedEvidenceStore?.beginFriendbotFunding === undefined ||
+              !(await preflightedEvidenceStore.beginFriendbotFunding(targetPk, fundStep.step.id,
+                acceptedReset && previousCheckpoint?.ledgerId !== undefined && /^[0-9a-f]{64}$/.test(previousCheckpoint.ledgerId)
+                  ? previousCheckpoint.ledgerId : undefined))) {
+              throw new Error("A prior funding intent exists or durable funding evidence is unavailable. Review the evidence before retrying.");
+            }
+          } catch (error) {
+            friendbotFailure = true;
+            friendbotExecutions.push({ stepId: fundStep.step.id, alias, status: "failed",
+              error: sanitizeCliText(error instanceof Error ? error.message : "Funding intent could not be recorded.", capturedRootSeed) });
+            continue;
+          }
           let fbRes: FriendbotFundingResult;
           try {
             fbRes = await friendbotClient.fundAccount(targetPk);
@@ -1052,7 +1141,15 @@ export async function runCli(
           }
 
           try {
-            const verifiedEntry = await rpcClient.getAccountEntry(targetPk);
+            let verifiedEntry = await rpcClient.getAccountEntry(targetPk);
+            // A successful faucet response can precede RPC ingestion. Poll only reads.
+            if (deps.createRpcClient === undefined) {
+              const deadline = Date.now() + 45_000;
+              while (verifiedEntry === null && Date.now() < deadline) {
+                await new Promise<void>((resolve) => setTimeout(resolve, 1500));
+                verifiedEntry = await rpcClient.getAccountEntry(targetPk);
+              }
+            }
             if (verifiedEntry === null || verifiedEntry.accountId !== targetPk) {
               friendbotFailure = true;
               friendbotExecutions.push({
@@ -1070,6 +1167,10 @@ export async function runCli(
                     : "Observed ledger accountId did not match requested public key.",
               });
             } else {
+              if (preflightedEvidenceStore.confirmFriendbotFunding === undefined) {
+                throw new Error("Funding evidence cannot be confirmed.");
+              }
+              await preflightedEvidenceStore.confirmFriendbotFunding(targetPk, fbRes.transactionHash);
               friendbotExecutions.push({
                 stepId: fundStep.step.id,
                 alias,
@@ -1102,13 +1203,15 @@ export async function runCli(
         }
 
         // Re-verify ledger state cleanly if any Friendbot accounts were funded.
-        const predictedForRemaining = await derivePredictedIdsSafe(plan, addresses, rpcClient);
+        const predictedForRemaining = await resolveClaimableIds(plan, addresses, rpcClient, claimableStore);
         remainingReport = await reconcileExecutionPlan(plan, rpcClient, {
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           ...(offerEvidence !== undefined ? offerEvidence : {}),
-          ...(predictedForRemaining.size > 0
-            ? { predictedClaimableBalanceIds: predictedForRemaining }
+          ...(predictedForRemaining.ids.size > 0
+            ? { predictedClaimableBalanceIds: predictedForRemaining.ids }
             : {}),
+          confirmedClaimableBalanceSteps: predictedForRemaining.confirmed,
+      claimableCreationTimes: predictedForRemaining.creationTimes,
           ...(previousCheckpoint !== undefined ? { previousCheckpoint } : {}),
         });
       }
@@ -1251,7 +1354,7 @@ export async function runCli(
         return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, false, {}, [...diagLines()]);
       }
 
-      const predictedForComposition = await derivePredictedIdsSafe(plan, addresses, rpcClient);
+      const predictedForComposition = await resolveClaimableIds(plan, addresses, rpcClient, claimableStore);
 
       let composition: ExecutorComposition;
       try {
@@ -1271,8 +1374,8 @@ export async function runCli(
           ...(plan.manifest.accounts[0]?.alias !== undefined
             ? { fallbackSacSourceAlias: plan.manifest.accounts[0].alias }
             : {}),
-          ...(predictedForComposition.size > 0
-            ? { predictedClaimableBalanceIds: predictedForComposition }
+          ...(predictedForComposition.ids.size > 0
+            ? { predictedClaimableBalanceIds: predictedForComposition.ids }
             : {}),
         });
       } catch (error) {
@@ -1315,7 +1418,7 @@ export async function runCli(
       }
       let postReport: ReconciliationReport | undefined;
       try {
-        const predictedForPost = await derivePredictedIdsSafe(plan, addresses, rpcClient);
+        const predictedForPost = await resolveClaimableIds(plan, addresses, rpcClient, claimableStore);
         const verifiedOfferResults = attemptsAfter !== undefined && plan.steps.some((step) => step.kind === "offer")
           ? await loadVerifiedOfferResults(plan, addresses, {
               version: 1,
@@ -1327,9 +1430,11 @@ export async function runCli(
         postReport = await reconcileExecutionPlan(plan, rpcClient, {
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           ...(verifiedOfferResults !== undefined ? { verifiedOfferResults } : {}),
-          ...(predictedForPost.size > 0
-            ? { predictedClaimableBalanceIds: predictedForPost }
+          ...(predictedForPost.ids.size > 0
+            ? { predictedClaimableBalanceIds: predictedForPost.ids }
             : {}),
+          confirmedClaimableBalanceSteps: predictedForPost.confirmed,
+      claimableCreationTimes: predictedForPost.creationTimes,
           ...(previousCheckpoint !== undefined ? { previousCheckpoint } : {}),
         });
       } catch {

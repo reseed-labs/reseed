@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import { lstat, open, readFile, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { LedgerCheckpoint } from "@reseed/core";
@@ -92,7 +93,15 @@ export async function readManifestJsonFile(filePath: string): Promise<unknown> {
 export async function readCheckpointJsonFile(filePath: string): Promise<LedgerCheckpoint> {
   let rawText: string;
   try {
-    rawText = await readFile(filePath, "utf8");
+    const stat = await lstat(filePath);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Checkpoint must be a regular file.");
+    const handle = await open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    try {
+      if (!(await handle.stat()).isFile()) throw new Error("Checkpoint must be a regular file.");
+      rawText = await handle.readFile("utf8");
+    } finally {
+      await handle.close();
+    }
   } catch (err) {
     const detail = err instanceof Error ? err.message : "Unable to read checkpoint file.";
     throw new CliOperationError(
@@ -230,6 +239,7 @@ export async function writeCheckpointJsonFile(
 ): Promise<void> {
   assertSupportedNetworkName(checkpoint.network);
   assertNotMainnetPassphrase(checkpoint.networkPassphrase);
+  assertNetworkPassphraseMatches(checkpoint.network, checkpoint.networkPassphrase);
   const safePayload: LedgerCheckpoint = {
     network: checkpoint.network,
     networkPassphrase: checkpoint.networkPassphrase,
@@ -279,6 +289,14 @@ export async function writeCheckpointJsonFile(
       await handle.close();
     }
     await rename(tmpPath, filePath);
+    // Directory fsync is unavailable on some platforms. The file itself has
+    // already been synced and atomically renamed.
+    try {
+      const directory = await open(destDir, fsConstants.O_RDONLY);
+      try { await directory.sync(); } finally { await directory.close(); }
+    } catch {
+      // Best-effort directory durability.
+    }
   } catch (err) {
     await rm(tmpPath, { force: true }).catch(() => undefined);
     if (err instanceof CliOperationError) {

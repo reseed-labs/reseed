@@ -207,3 +207,4 @@ export {
 } from "./plan-preview.js";
 
 export * from "./plan-comparison.js";
+export * from "./evidence-recovery.js";
