@@ -202,3 +202,7 @@ reseed plan examples/projects/basic/reseed.json --profile test
 `plan --json` includes a `preview` with step descriptions, dependencies, risk reasons, grouping, funding and transaction upper bounds. Terminal output renders the same information. Plain planning is offline. `apply --dry-run --json` includes the reconciled preview alongside unsigned transactions.
 
 The preview distinguishes intended work from observed state. Payment settlement requires evidence and SAC deployment is unsupported in live execution. Counts exclude Friendbot and may change after reconciliation. An atomic account-options transaction has a ledger-dependent operation count. Funding totals cover declared starting balances only, excluding fees, reserves, liabilities and existing balances. See [ADR-0014](./adr/0014-execution-preview.md).
+
+Use `plan manifest.json --compare other-manifest.json` to compare two validated standalone manifests on the same network. The comparison reports added, removed and changed step identities, dependencies and execution waves. Repeated value-moving intents are reported for review and remain distinct actions. Manifest validation rejects conflicting resource declarations.
+
+The preview includes a partial base-fee estimate for known classic operations. Atomic account options and SAC deployment are excluded when their costs cannot be determined. Actual fees depend on network conditions. See the [Stellar fee documentation](https://developers.stellar.org/docs/learn/fundamentals/fees-resource-limits-metering).

@@ -24,6 +24,7 @@ export type ParsedCliAction =
       readonly acceptReset: boolean;
       readonly evidenceStorePath?: string;
       readonly profile?: string;
+      readonly comparePath?: string;
     };
 
 export const CLI_USAGE_TEXT = `Reseed CLI (${CLI_VERSION}) — Deterministic, RPC-only Stellar/Soroban fixture seeder
@@ -44,6 +45,7 @@ Options:
   -m, --manifest <path>          Path to manifest JSON file
       --json                     Emit machine-readable JSON output to stdout
       --profile <name>           Select an explicit project profile
+      --compare <manifest>       Compare a second standalone manifest (plan only)
       --rpc-url <url>            Override Stellar RPC endpoint URL
       --friendbot-url <url>      Override Friendbot faucet endpoint URL (apply/seed only)
       --checkpoint <path>        Prior LedgerCheckpoint JSON file for reset detection
@@ -93,6 +95,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
         "accept-reset": { type: "boolean", default: false },
         "evidence-store": { type: "string" },
         profile: { type: "string" },
+        compare: { type: "string" },
         help: { type: "boolean", short: "h", default: false },
         version: { type: "boolean", short: "v", default: false },
       },
@@ -123,6 +126,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       "UNKNOWN_COMMAND",
       `Unknown command "${rawCommand}". Expected one of: ${SUPPORTED_CLI_COMMANDS.join(", ")}.`,
     );
+  }
+  if (parsed.values["compare"] !== undefined && rawCommand !== "plan") {
+    throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "UNSUPPORTED_FLAG_FOR_COMMAND",
+      "--compare is reserved for plan.");
   }
 
   if (restPositionals.length > 1) {
@@ -267,5 +274,6 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
     acceptReset,
     ...(evidenceStorePath !== undefined ? { evidenceStorePath } : {}),
     ...(typeof parsed.values["profile"] === "string" ? { profile: parsed.values["profile"] } : {}),
+    ...(typeof parsed.values["compare"] === "string" ? { comparePath: parsed.values["compare"] } : {}),
   };
 }

@@ -11,7 +11,9 @@ export function formatExecutionPlanPreview(preview: ExecutionPlanPreview): reado
       (step.dependencies.length > 0 ? `\n    Depends on ${step.dependencies.map((dep) => `${dep.id} (${dep.reason})`).join(", ")}` : "")),
     `Transaction upper bound: ${String(summary.transactionUpperBound)}`,
     `Operation upper bound: ${summary.operationCountUpperBound === null ? "depends on account state" : String(summary.operationCountUpperBound)}`,
+    `Known classic base-fee estimate: ${summary.inclusionFeeEstimate.knownOperationsStroops} stroops${summary.inclusionFeeEstimate.incomplete ? " (incomplete)" : ""}. ${summary.inclusionFeeEstimate.note}`,
     ...preview.operationGroups.map((group) => `  ${group.kind} (${String(group.stepIds.length)} step(s))`),
+    ...preview.duplicateActions.map((group) => `Warning: repeated ${group.kind} intent: ${group.stepIds.join(", ")}. Review before execution.`),
     `Risk steps: ${String(summary.riskSteps.low)} low, ${String(summary.riskSteps.medium)} medium, ${String(summary.riskSteps.high)} high.`,
     ...summary.requestedAccountFunding.map((funding) =>
       `  Account funding from ${funding.source}: ${funding.nativeAmount} XLM`),

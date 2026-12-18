@@ -408,6 +408,22 @@ describe("CLI --json output snapshots", () => {
     `);
   });
 
+  it("compares standalone plans offline and rejects invalid comparisons", async () => {
+    const dir = await makeTempDir();
+    const manifest = await writeManifest(dir, "base.json", validManifest());
+    const other = await writeManifest(dir, "other.json", validManifest());
+    const capture = captureIo();
+    expect(await runCli(["plan", manifest, "--compare", other, "--json"], capture.io, {
+      createRpcClient: () => { throw new Error("Unexpected RPC"); },
+    })).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(readJsonOutput(capture)["comparison"]).toMatchObject({ added: [], removed: [], changed: [] });
+    const invalid = await writeManifest(dir, "invalid.json", { version: 1, network: "mainnet" });
+    const rejected = captureIo();
+    expect(await runCli(["plan", manifest, "--compare", invalid, "--json"], rejected.io)).toBe(CLI_EXIT_CODES.VALIDATION_ERROR);
+    expect(readJsonOutput(rejected)["error"]).toMatchObject({ code: "PLAN_COMPARISON_INVALID" });
+    expectNoSecretLeakage(capture);
+  });
+
   it("snapshots a dependency-cycle plan payload without steps or waveCount", async () => {
     const dir = await makeTempDir();
     const manifestPath = await writeManifest(dir, "cycle.plan.json", {

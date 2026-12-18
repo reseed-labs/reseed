@@ -19,3 +19,7 @@
 - [Core preview tests](../../../packages/core/test/plan-preview.test.ts) cover deterministic output, funding precision, grouping, risk, missing observations and seed exclusion.
 - [CLI JSON tests](../../../apps/cli/test/cli-json-snapshots.test.ts) cover stable preview output and secret exclusion.
 - Full checks and disposable Quickstart regression are recorded in the pull request. Merge and CI verification remain pending.
+
+## Updated roadmap coverage
+
+[Plan comparison](../../../packages/core/src/plan-comparison.ts) reports step, payload, dependency and wave changes. Existing validation rejects conflicting resource declarations. Repeated value-moving intents are surfaced for review. The preview includes a partial minimum classic base-fee estimate with explicit exclusions. [Comparison tests](../../../packages/core/test/plan-comparison.test.ts) and CLI tests cover these paths.

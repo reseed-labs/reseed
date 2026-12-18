@@ -1,6 +1,8 @@
 import {
   buildExecutionPlan,
   buildExecutionPlanPreview,
+  compareExecutionPlans,
+  validateAndBuildExecutionPlan,
   inspectNetworkForReset,
   isUnresolvedAttemptStage,
   reconcileExecutionPlan,
@@ -528,6 +530,16 @@ export async function runCli(
 
     // `plan`: static deterministic DAG plan + optional reset check if `--checkpoint` is explicitly supplied.
     if (parsed.command === "plan") {
+      let comparison: ReturnType<typeof compareExecutionPlans> | undefined;
+      if (parsed.comparePath !== undefined) {
+        const other = await readManifestJsonFile(parsed.comparePath);
+        try {
+          comparison = compareExecutionPlans(plan, validateAndBuildExecutionPlan(other));
+        } catch {
+          throw new CliOperationError(CLI_EXIT_CODES.VALIDATION_ERROR, "PLAN_COMPARISON_INVALID",
+            "Comparison requires a valid standalone manifest on the same network.");
+        }
+      }
       let resetDetection: ResetDetectionResult | undefined;
       let safeRpcUrl: string | undefined;
 
@@ -564,12 +576,19 @@ export async function runCli(
         waveCount: plan.waveCount,
         steps: planSteps,
         preview,
+        ...(comparison !== undefined ? { comparison } : {}),
         ...(resetDetection !== undefined ? { resetDetection } : {}),
         diagnostics,
       };
       const humanLines = [
         `Plan built for network "${plan.network}": ${String(plan.steps.length)} step(s) across ${String(plan.waveCount)} wave(s).`,
         ...formatExecutionPlanPreview(preview),
+        ...(comparison !== undefined ? [
+          `Comparison: ${String(comparison.added.length)} added, ${String(comparison.removed.length)} removed, ${String(comparison.changed.length)} changed.`,
+          ...comparison.added.map((id) => `  + ${id}`),
+          ...comparison.removed.map((id) => `  - ${id}`),
+          ...comparison.changed.map((item) => `  ~ ${item.id}`),
+        ] : []),
         ...(resetDetection !== undefined ? formatResetSectionHuman(resetDetection) : []),
       ];
       emitOutput(io, parsed.json, payload, humanLines, exitCode !== CLI_EXIT_CODES.SUCCESS);

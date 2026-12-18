@@ -1,4 +1,6 @@
 import type { ExecutionPlan, ExecutionPlanStep, ExecutionPlanStepKind } from "./planner.js";
+import { DEFAULT_BASE_FEE_STROOPS } from "@reseed/stellar";
+import { findDuplicatePlanActions, type PlanComparison } from "./plan-comparison.js";
 import type { ReconciledPlanStep, ResourceReconciliationStatus } from "./reconciler.js";
 
 export type PreviewRisk = "low" | "medium" | "high";
@@ -35,10 +37,17 @@ export interface ExecutionPlanPreview {
     readonly stepIds: readonly string[];
     readonly transactionUpperBound: number;
   }[];
+  readonly duplicateActions: PlanComparison["duplicateActions"];
   readonly summary: {
     readonly stepCount: number;
     readonly transactionUpperBound: number;
     readonly operationCountUpperBound: number | null;
+    readonly inclusionFeeEstimate: {
+      readonly baseFeeStroops: string;
+      readonly knownOperationsStroops: string;
+      readonly incomplete: boolean;
+      readonly note: string;
+    };
     readonly riskSteps: Readonly<Record<PreviewRisk, number>>;
     readonly requestedAccountFunding: readonly { readonly source: string; readonly nativeAmount: string }[];
     readonly friendbotAccounts: readonly string[];
@@ -177,12 +186,22 @@ export function buildExecutionPlanPreview(
       transactionUpperBound: members.reduce((sum, step) => sum + step.transactionUpperBound, 0) };
   });
   const transactionUpperBound = steps.reduce((sum, step) => sum + step.transactionUpperBound, 0);
+  const knownOperations = steps.filter((step) => step.transactionUpperBound > 0 &&
+    step.grouping === "single" && step.kind !== "sac").length;
   return {
     network: plan.network, observation: reconciliation === undefined ? "static" : "reconciled", steps, waves, operationGroups,
+    duplicateActions: findDuplicatePlanActions(plan),
     summary: {
       stepCount: steps.length,
       transactionUpperBound,
       operationCountUpperBound: steps.some((step) => step.grouping === "atomic_options") ? null : transactionUpperBound,
+      inclusionFeeEstimate: {
+        baseFeeStroops: DEFAULT_BASE_FEE_STROOPS,
+        knownOperationsStroops: (BigInt(knownOperations) * BigInt(DEFAULT_BASE_FEE_STROOPS)).toString(),
+        incomplete: steps.some((step) => step.grouping === "atomic_options" ||
+          (step.kind === "sac" && step.transactionUpperBound > 0)),
+        note: "Minimum base-fee estimate for known classic operations only. Actual fees and execution may differ.",
+      },
       riskSteps,
       requestedAccountFunding: [...funding].map(([source, amount]) => ({ source, nativeAmount: formatStroops(amount) })),
       friendbotAccounts,

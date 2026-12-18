@@ -15,3 +15,9 @@ Funding totals sum declared account starting balances per source using integer s
 ## Consequences
 
 Consumers can inspect the additive `preview` field in JSON output. Reconciliation can remove already-present steps from the estimate and mark unknown or missing observations as blocked. The preview never executes a transaction and contains no seed or transaction envelope.
+
+## Comparison and fee estimates
+
+Compare validated plans by step identity on the same network. Report changes to payloads, dependencies and waves without exposing payload values. Repeated value-moving intents are warnings and are never deduplicated automatically. Existing manifest validation rejects conflicting resource declarations.
+
+The preview estimates the minimum base fee for known classic operations using the SDK's base fee. Atomic options and SAC are excluded from the known subtotal. The network may charge a different fee, and this estimate excludes reserves and resource fees. See [Stellar fee documentation](https://developers.stellar.org/docs/learn/fundamentals/fees-resource-limits-metering).

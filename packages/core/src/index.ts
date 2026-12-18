@@ -205,3 +205,5 @@ export {
   type PreviewRisk,
   type PreviewStep,
 } from "./plan-preview.js";
+
+export * from "./plan-comparison.js";
