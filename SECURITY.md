@@ -11,7 +11,8 @@ Reseed is a pre-1.0 developer tool for Stellar `quickstart`, `testnet`, and
 | Pre-1.0 tags and branches | No |
 
 Security fixes are applied to `main` only. Older tags and long-lived branches
-are not supported.
+are not supported. The [maintainer guide](docs/maintainer-guide.md) describes
+how future support windows and deprecations are announced.
 
 ## Reporting a vulnerability
 

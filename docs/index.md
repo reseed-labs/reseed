@@ -22,3 +22,6 @@
 - [Contributing](../CONTRIBUTING.md)
 - [Security reporting](../SECURITY.md)
 - [Roadmap assessment](roadmap/audits/updated-roadmap-assessment-2026-12-18.md)
+
+- [Maintainer guide](maintainer-guide.md)
+- [Release readiness](release-readiness.md)

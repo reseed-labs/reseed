@@ -69,3 +69,5 @@ Reseed is pre-1.0. Until a maintainer explicitly approves a release, nothing is 
 ## 3. Out of scope here
 
 Registry accounts and credentials, artifact signing/provenance, and supported-version policy beyond `SECURITY.md` require the publication governance gates. See [package distribution](package-distribution.md) for the preparation workflow.
+
+For the triage, roadmap and deprecation workflow, see the [maintainer guide](maintainer-guide.md).
