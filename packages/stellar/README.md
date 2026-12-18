@@ -18,14 +18,20 @@ Sole `@stellar/stellar-sdk` encapsulation package for **Reseed** (pinned to `@st
 - `StellarRpcClient` (`getHealth`, `getNetwork`, `getLatestLedger`, `getAccountSummary`, `getAccountEntry`, `getTrustlineEntry`, `getDataEntry`, `getClaimableBalanceEntry`, `getClaimableBalance`, `getContractDataEntry`, `getLedgerEntriesBase64`, `verifyReady`)
 - Typed errors: `StellarBoundaryError`, `MainnetRefusedError`, `UnsupportedNetworkError`, `NetworkMismatchError`, `InvalidRpcUrlError`, `InvalidInputError`, `UnsupportedLedgerEntryError`, `RpcRequestError`, `FriendbotRequestError`, `SourceAccountNotFoundError`, `ExternalSignerUnsupportedError`, `PaymentOptInRequiredError`
 
-### Base64 XDR Builders & Decoders (Task 3 + Phases 6–7)
+### Base64 XDR Builders & Decoders
 
-- **LedgerKey builders (base64 XDR):** `buildAccountLedgerKeyBase64`, `buildTrustlineLedgerKeyBase64`, `buildDataLedgerKeyBase64`, `buildClaimableBalanceLedgerKeyBase64`, `buildContractDataLedgerKeyBase64`, `buildContractInstanceLedgerKeyBase64`
+- **LedgerKey builders (base64 XDR):** `buildAccountLedgerKeyBase64`, `buildTrustlineLedgerKeyBase64`, `buildDataLedgerKeyBase64`, `buildOfferLedgerKeyBase64`, `buildClaimableBalanceLedgerKeyBase64`, `buildContractDataLedgerKeyBase64`, `buildContractInstanceLedgerKeyBase64`
 - **LedgerKey decoder:** `decodeLedgerKeyBase64` -> `DecodedLedgerKey`
-- **LedgerEntryData decoders:** `decodeLedgerEntryDataBase64`, `decodeAccountEntryBase64`, `decodeTrustlineEntryBase64`, `decodeDataEntryBase64`, `decodeClaimableBalanceEntryBase64`, `decodeContractDataEntryBase64`
+- **LedgerEntryData decoders:** `decodeLedgerEntryDataBase64`, `decodeAccountEntryBase64`, `decodeTrustlineEntryBase64`, `decodeDataEntryBase64`, `decodeOfferEntryBase64`, `decodeClaimableBalanceEntryBase64`, `decodeContractDataEntryBase64`
 - **Result XDR decoder:** `decodeClaimableBalanceResultIdHex` (extracts v0 72-hex BalanceID from `TransactionResult` XDR)
-- **Domain DTOs (zero `@stellar/stellar-sdk` type leakage):** `IssuedAssetRef`, `ClassicAssetRef`, `ContractDataDurability`, `ContractDataKeyInput`, `DecodedAccountEntry` (includes `inflationDest: string | null`), `DecodedTrustlineEntry`, `DecodedDataEntry`, `DecodedClaimableBalanceEntry`, `DecodedClaimant`, `DecodedClaimPredicate`, `DecodedContractDataEntry`, `DecodedContractInstance`, `DecodedContractExecutable`, `DecodedLedgerEntryData`, `DecodedLedgerKey`
-- Non-MVP entry variants (`offer`, `liquidityPool`, `contractCode`, `configSetting`, `ttl`, `trustline:assetTypePoolShare`) throw `UnsupportedLedgerEntryError`; non-canonical/malformed base64, invalid XDR, and invalid durability values throw sanitized `InvalidInputError`.
+- **Domain DTOs (zero `@stellar/stellar-sdk` type leakage):** `IssuedAssetRef`, `ClassicAssetRef`, `ContractDataDurability`, `ContractDataKeyInput`, `DecodedAccountEntry` (includes `inflationDest: string | null`), `DecodedTrustlineEntry`, `DecodedDataEntry`, `DecodedOfferEntry`, `DecodedOfferResult`, `DecodedClaimableBalanceEntry`, `DecodedClaimant`, `DecodedClaimPredicate`, `DecodedContractDataEntry`, `DecodedContractInstance`, `DecodedContractExecutable`, `DecodedLedgerEntryData`, `DecodedLedgerKey`
+- Unsupported entry variants (`liquidityPool`, `contractCode`, `configSetting`, `ttl`, `trustline:assetTypePoolShare`) throw `UnsupportedLedgerEntryError`; non-canonical/malformed base64, invalid XDR, and invalid durability values throw sanitized `InvalidInputError`.
+
+#### Offer identity (Phase 9 T3)
+
+`decodeOfferResultBase64(resultXdr, operationIndex)` reads one zero-based operation from the [RPC transaction result](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getTransaction). It accepts successful classic buy, sell and passive sell results. A created or updated offer includes the standing entry. A deleted effect has no entry or ID. A failed transaction, wrong operation, missing index or malformed XDR raises `InvalidInputError`. Bind the transaction hash, position, operation type and seller to the intended attempt before using the result.
+
+Use `buildOfferLedgerKeyBase64(sellerId, offerId)` with `getLedgerEntriesBase64` and `decodeOfferEntryBase64` for an [exact ledger lookup](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries). Compare the returned seller and ID with the request. IDs are positive signed 64-bit decimal strings. Zero is reserved for creation. The ledger stores the remaining sell amount in stroops and the price as an exact ratio `{ n, d }` in buying units per unit sold. These codecs alone do not enable manifest or CLI offer execution.
 
 ### Deterministic Derivation (`reseed-kdf-v1`, Task 4)
 

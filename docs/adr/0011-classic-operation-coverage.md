@@ -14,7 +14,7 @@ Phases 1–8 (`main@e02551f`) shipped createAccount, setOptions (incl. atomic mu
 Official semantics verified against the [List of Operations](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations) and [Signatures and Multisig](https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-multisig):
 
 - **Path payments** (strict send/receive): Medium threshold; explicit intermediate asset path in the operation (no pathfinding service); payment-family value movement.
-- **Offers** (manage buy/sell, passive sell): Medium; `offerId = 0` creates, existing ID updates/deletes (`amount = 0` deletes); offer IDs are ledger-assigned from the account's `nextOfferId` sequence — **not predictable** before execution (unlike claimable BalanceIDs).
+- **Offers** (manage buy/sell, passive sell): Medium; `offerId = 0` creates, existing ID updates/deletes (`amount = 0` deletes); Reseed takes standing offer IDs from successful transaction results. A create need not leave an offer on the ledger.
 - **AllowTrust** is **deprecated since Protocol 17** in favor of **SetTrustlineFlags** (Low; operates on trustline authorization/clawback flags 1/2/4). Issuer-only.
 - **BumpSequence**: Low; absolute `bumpTo` sequence (0..int64 max); stateless.
 - **Sponsored reserves**: begin (Medium) must be paired with end (Medium) in the **same transaction**; revoke (Medium) targets a ledger key or signer of an existing entry.
@@ -57,7 +57,7 @@ Path payment steps get their own step kinds but inherit payment policy: Medium t
 
 ### D4: Offer identity is evidence-derived, never predicted
 
-Offer IDs cannot be predicted (sequential `nextOfferId` assignment). Therefore:
+Use [transaction result XDR](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getTransaction) to identify a standing offer. Decode the exact operation index in a successful classic transaction and bind it to the recorded attempt. A created or updated effect supplies the seller and ID for an [exact ledger read](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries). A deleted effect supplies no standing entry. It can also follow an immediate fill. Never infer a new ID, assume a cancellation, or retry creation based on absence alone. Malformed, failed or mismatched results cannot establish identity.
 
 - Create steps reconcile `unknown` until transaction evidence supplies the result-derived offer ID (extracted from `ManageSellOfferResult`/`ManageBuyOfferResult` in result XDR, mirroring claimable result extraction).
 - Reconciliation after execution consumes an evidence-derived ID map (step id → result offer ID) supplied by the CLI, inspecting the exact `LedgerKeyOffer` entry Horizon-free — the same caller-supplied-map pattern as claimable predicted IDs, but anchored in *result* evidence rather than prediction.

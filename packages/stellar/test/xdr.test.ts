@@ -387,12 +387,6 @@ describe("packages/stellar XDR LedgerKey builders and decoder", () => {
     // Test-only ephemeral keypair.
     const kp = Keypair.random();
     const unsupportedKeys: readonly xdr.LedgerKey[] = [
-      xdr.LedgerKey.offer(
-        new xdr.LedgerKeyOffer({
-          sellerId: kp.xdrPublicKey(),
-          offerId: 1n,
-        }),
-      ),
       xdr.LedgerKey.liquidityPool(
         new xdr.LedgerKeyLiquidityPool({
           liquidityPoolId: xdr.PoolId.fromXdrObject(Buffer.alloc(32, 3)),
@@ -686,18 +680,6 @@ describe("packages/stellar XDR LedgerEntryData decoders", () => {
     const kp = Keypair.random();
 
     const unsupportedEntries: readonly xdr.LedgerEntryData[] = [
-      xdr.LedgerEntryData.offer(
-        new xdr.OfferEntry({
-          sellerId: kp.xdrPublicKey(),
-          offerId: 1n,
-          selling: Asset.native().toXdrObject(),
-          buying: new Asset("USDC", kp.publicKey()).toXdrObject(),
-          amount: 100n,
-          price: new xdr.Price({ n: 1, d: 1 }),
-          flags: 0,
-          ext: xdr.OfferEntryExt.v0(),
-        }),
-      ),
       xdr.LedgerEntryData.liquidityPool(
         xdr.LiquidityPoolEntry.fromXdrObject({
           liquidityPoolId: Buffer.alloc(32, 2),

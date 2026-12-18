@@ -130,7 +130,27 @@ export interface DecodedClaimableBalanceEntry {
   readonly claimants: readonly DecodedClaimant[];
 }
 
+/** A standing offer. The price is buying units per unit of selling. */
+export interface DecodedOfferEntry {
+  readonly type: "offer";
+  readonly sellerId: string;
+  readonly offerId: string;
+  readonly selling: ClassicAssetRef;
+  readonly buying: ClassicAssetRef;
+  readonly amountStroops: string;
+  readonly price: { readonly n: number; readonly d: number };
+  readonly flags: number;
+}
+
+export type DecodedOfferResult = {
+  readonly operationType: "manageBuyOffer" | "manageSellOffer" | "createPassiveSellOffer";
+} & (
+  | { readonly effect: "created" | "updated"; readonly offer: DecodedOfferEntry }
+  | { readonly effect: "deleted" }
+);
+
 export type DecodedLedgerEntryData =
+  | DecodedOfferEntry
   | DecodedAccountEntry
   | DecodedTrustlineEntry
   | DecodedDataEntry
@@ -138,6 +158,7 @@ export type DecodedLedgerEntryData =
   | DecodedContractDataEntry;
 
 export type DecodedLedgerKey =
+  | { readonly type: "offer"; readonly sellerId: string; readonly offerId: string }
   | { readonly type: "account"; readonly accountId: string }
   | { readonly type: "trustline"; readonly accountId: string; readonly asset: ClassicAssetRef }
   | { readonly type: "data"; readonly accountId: string; readonly name: string }
@@ -435,6 +456,28 @@ export function buildClaimableBalanceLedgerKeyBase64(balanceIdHex: string): stri
   return buildClaimableBalanceLedgerKeyXdr(balanceIdHex).toXdr("base64");
 }
 
+// Zero is a create instruction, never an existing ledger identity.
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#manage-sell-offer
+function standingOfferId(value: string): bigint {
+  if (typeof value !== "string" || !/^[1-9][0-9]{0,18}$/.test(value)) {
+    throw new InvalidInputError("An existing offer ID must be a canonical positive decimal string.");
+  }
+  const id = BigInt(value);
+  if (id > 9_223_372_036_854_775_807n) throw new InvalidInputError("Offer ID exceeds int64.");
+  return id;
+}
+
+/** Exact seller and offer ID key for Stellar RPC.
+ * @see https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries
+ */
+export function buildOfferLedgerKeyBase64(sellerId: string, offerId: string): string {
+  assertValidPublicKey(sellerId, "Offer seller");
+  return xdr.LedgerKey.offer(new xdr.LedgerKeyOffer({
+    sellerId: Keypair.fromPublicKey(sellerId).xdrPublicKey(),
+    offerId: standingOfferId(offerId),
+  })).toXdr("base64");
+}
+
 /**
  * Internal SDK-typed builder for `xdr.LedgerKey.account`.
  */
@@ -580,6 +623,8 @@ export function decodeLedgerKeyBase64(keyBase64: string): DecodedLedgerKey {
           accountId: encodePublicKeyXdr(key.value.accountId),
           name: key.value.dataName.toString(),
         };
+      case "offer":
+        return decodeOfferIdentity(key.value);
       case "claimableBalance":
         return {
           type: "claimableBalance",
@@ -778,6 +823,75 @@ export function decodeClaimableBalanceEntryXdr(
   }
 }
 
+function decodeOfferIdentity(value: xdr.LedgerKeyOffer | xdr.OfferEntry) {
+  const offerId = value.offerId.toString();
+  standingOfferId(offerId);
+  return { type: "offer" as const, sellerId: encodePublicKeyXdr(value.sellerId), offerId };
+}
+
+function decodeOfferEntryXdr(entry: xdr.OfferEntry): DecodedOfferEntry {
+  if (entry.amount <= 0n || entry.price.n <= 0 || entry.price.d <= 0) {
+    throw new InvalidInputError("A standing offer requires a positive amount and price.");
+  }
+  return {
+    ...decodeOfferIdentity(entry),
+    selling: decodeClassicAssetXdr(entry.selling),
+    buying: decodeClassicAssetXdr(entry.buying),
+    amountStroops: entry.amount.toString(),
+    price: { n: entry.price.n, d: entry.price.d },
+    flags: entry.flags,
+  };
+}
+
+/**
+ * Decode one explicit operation position in a successful classic transaction.
+ * A deleted effect carries no standing entry, including on a full fill.
+ * A successful inner operation in a failed transaction is never evidence.
+ * @see https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getTransaction
+ * @see https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations
+ */
+export function decodeOfferResultBase64(
+  resultXdrBase64: string,
+  operationIndex: number,
+): DecodedOfferResult {
+  if (!Number.isSafeInteger(operationIndex) || operationIndex < 0) {
+    throw new InvalidInputError("Expected a non-negative offer operation index.");
+  }
+  const canonical = assertCanonicalBase64(resultXdrBase64, "TransactionResult");
+  let transaction: xdr.TransactionResult;
+  try {
+    transaction = xdr.TransactionResult.fromXdr(canonical, "base64");
+  } catch {
+    throw new InvalidInputError("Invalid TransactionResult XDR.");
+  }
+  const { result } = transaction;
+  const op = result.type === "txSuccess" ? result.results[operationIndex] : undefined;
+  if (op?.type !== "opInner") {
+    throw new InvalidInputError("No committed operation at the requested result index.");
+  }
+  const inner = op.value;
+  if (inner.type !== "manageBuyOffer" && inner.type !== "manageSellOffer" && inner.type !== "createPassiveSellOffer") {
+    throw new InvalidInputError("Expected an offer operation at the requested result index.");
+  }
+  const outcome = inner.value;
+  if (outcome.type !== "manageBuyOfferSuccess" && outcome.type !== "manageSellOfferSuccess") {
+    throw new InvalidInputError("Expected a successful offer result.");
+  }
+  const effect = outcome.success.offer;
+  if (effect.type === "manageOfferDeleted") {
+    return { operationType: inner.type, effect: "deleted" };
+  }
+  try {
+    return {
+      operationType: inner.type,
+      effect: effect.type === "manageOfferCreated" ? "created" : "updated",
+      offer: decodeOfferEntryXdr(effect.offer),
+    };
+  } catch {
+    throw new InvalidInputError("Invalid standing offer in transaction result.");
+  }
+}
+
 /**
  * Internal SDK-typed decoder converting `xdr.LedgerEntryData` to {@link DecodedLedgerEntryData}.
  * Throws {@link UnsupportedLedgerEntryError} for non-MVP entry types.
@@ -791,6 +905,8 @@ export function decodeLedgerEntryDataXdr(data: xdr.LedgerEntryData): DecodedLedg
         return decodeTrustlineEntryXdr(data.value);
       case "data":
         return decodeDataEntryXdr(data.value);
+      case "offer":
+        return decodeOfferEntryXdr(data.value);
       case "claimableBalance":
         return decodeClaimableBalanceEntryXdr(data.value);
       case "contractData":
@@ -860,6 +976,13 @@ export function decodeDataEntryBase64(entryBase64: string): DecodedDataEntry {
   if (decoded.type !== "data") {
     throw new UnsupportedLedgerEntryError(decoded.type);
   }
+  return decoded;
+}
+
+/** Decode only a standing offer, never a different ledger entry type. */
+export function decodeOfferEntryBase64(entryBase64: string): DecodedOfferEntry {
+  const decoded = decodeLedgerEntryDataBase64(entryBase64);
+  if (decoded.type !== "offer") throw new UnsupportedLedgerEntryError(decoded.type);
   return decoded;
 }
 
