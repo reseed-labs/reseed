@@ -43,3 +43,7 @@ The reviewed Phase 11 branch passed 927 unit tests, typecheck, lint, build, exam
 Complete Phase 10 inheritance and reverify the stack, then complete Phase 12 recovery. Continue 13–20 in order. Treat 21–25 as the extended track, with individual technical designs and official documentation review before implementing features. The Full Orbit track requires a reproducible demonstration with truthful transaction evidence and clearly labeled simulations. No testnet transaction or hackathon submission is claimed by this assessment.
 
 The roadmap uses exploratory wording for advanced operations. Any expansion of the documented Phase 9 exceptions needs a dedicated protocol and recovery design. Release and package publication require explicit release gates and maintainer authorization.
+
+## Follow-up
+
+The Phase 10 inheritance gap was implemented after this assessment. See the [Phase 10 audit](phase-10-audit.md). Phase 12 remains the next implementation task.

@@ -19,3 +19,9 @@ Variables use `${NAME}` in string values. Profile values override project values
 ## Consequences
 
 Resolution uses the existing strict manifest validator and reference resolver before planning or execution. A profile cannot select mainnet. Use a separate manifest version when introducing new manifest fields. Variable values are intended for public configuration and appear in resolved output. Never put credentials or other secrets in project files.
+
+## Profile inheritance
+
+A profile may extend one named parent with `extends`. Root profiles select a network. Descendants inherit it and may repeat the same network. Cross-network inheritance, missing parents and cycles are rejected, including in unselected profiles. Chains are limited to 32 profiles.
+
+Overlays apply from root to child using the same root-field replacement rules. Variables apply in the same order after project variables. All paths remain relative to the project root. Seed restrictions and document validation apply after inheritance.

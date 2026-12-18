@@ -22,3 +22,7 @@
 - [CLI profile tests](../../../apps/cli/test/project-profiles.test.ts) cover offline resolution, standalone-plan equivalence, invalid files and symlink confinement.
 - Disposable Quickstart regression results are recorded in the pull request.
 - Merge and CI verification remain pending. Record the merge SHA in the progress ledger after landing.
+
+## Updated roadmap follow-up
+
+Safe single-parent inheritance now applies overlays and variables from root to child. All profile graphs are checked for cycles, missing parents and network changes. [Profile tests](../../../packages/core/test/project.test.ts) cover inheritance and rejection paths.

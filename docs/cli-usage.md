@@ -206,3 +206,5 @@ The preview distinguishes intended work from observed state. Payment settlement 
 Use `plan manifest.json --compare other-manifest.json` to compare two validated standalone manifests on the same network. The comparison reports added, removed and changed step identities, dependencies and execution waves. Repeated value-moving intents are reported for review and remain distinct actions. Manifest validation rejects conflicting resource declarations.
 
 The preview includes a partial base-fee estimate for known classic operations. Atomic account options and SAC deployment are excluded when their costs cannot be determined. Actual fees depend on network conditions. See the [Stellar fee documentation](https://developers.stellar.org/docs/learn/fundamentals/fees-resource-limits-metering).
+
+A profile can inherit another profile on the same network with `"extends": "local"`. Child variables and overlays override inherited values. Try `--profile local-dev` with the example project. Cycles, missing parents and network changes are rejected.
