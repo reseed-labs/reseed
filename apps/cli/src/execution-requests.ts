@@ -679,6 +679,7 @@ function assertRecognizedStatusAction(
       allowed = status === "unknown" && action === "none";
       break;
     case "pathPayment":
+    case "offer":
       allowed = status === "unknown" && action === "none";
       break;
     case "dataEntry":
@@ -1077,6 +1078,8 @@ function mapStep(
   assertRecognizedStatusAction(step, reconciled);
 
   switch (step.kind) {
+    case "offer":
+      return fail("NOT_EXECUTABLE", "Offer execution requires verified transaction evidence.", step);
     case "dataEntry": {
       const expectedAction =
         step.entry.value === null

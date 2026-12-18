@@ -469,6 +469,21 @@ export async function runCli(
       return CLI_EXIT_CODES.SUCCESS;
     }
 
+    // Until offer evidence and execution are wired, prevent partial provisioning.
+    if (resolved.offers.length > 0) {
+      const payload = {
+        ok: false,
+        command: parsed.command,
+        exitCode: CLI_EXIT_CODES.VALIDATION_ERROR,
+        network: resolved.manifest.network,
+        diagnostics: [...seedDeprecationDiagnostics, {
+          severity: "error", phase: "planner", code: "PLAN_UNSUPPORTED_RESOURCE",
+          path: "offers", message: "Offer execution requires verified transaction evidence.",
+        }],
+      };
+      emitOutput(io, parsed.json, payload, [`[planner:PLAN_UNSUPPORTED_RESOURCE] offers: Offer execution requires verified transaction evidence.`], true);
+      return CLI_EXIT_CODES.VALIDATION_ERROR;
+    }
     const planRes = buildExecutionPlan(resolved);
     if (!planRes.ok) {
       const payload = {

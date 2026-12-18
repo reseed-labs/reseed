@@ -36,7 +36,7 @@ Root JSON value must be a plain object containing only the following keys:
 | `bumpSequences` | `ManifestBumpSequence[]` | No | Declared bump-sequence operations (defaults to `[]`). See §4.10. |
 | `trustlineFlags` | `ManifestTrustlineFlagChange[]` | No | Declared trustline flag changes (defaults to `[]`). See §4.11. |
 | `pathPayments` | `ManifestPathPayment[]` | No | Declared path payments (defaults to `[]`). See §4.12. |
-| `offers` | `ManifestOffer[]` | No | v2 only, defaults to `[]`. A nonempty list blocks planning. See §4.13. |
+| `offers` | `ManifestOffer[]` | No | v2 only, defaults to `[]`. CLI execution remains unavailable. See §4.13. |
 
 Unknown top-level or nested keys produce `[schema:UNKNOWN_FIELD]`.
 
@@ -205,7 +205,7 @@ Planner step IDs are index-based (`path-payment:<index>`) and are payment-family
 
 ### 4.13 `offers[]` (v2 only)
 
-**Validation only.** Run `reseed validate examples/manifests/valid-offers.json --json` to check the [example](../examples/manifests/valid-offers.json) offline. A nonempty list blocks the entire plan with `PLAN_UNSUPPORTED_RESOURCE` (exit `3`). This includes `verify`, `apply` and the deprecated `seed` command, even with `--dry-run` or `--allow-payments`. No account funding or other provisioning takes place.
+Run `reseed validate examples/manifests/valid-offers.json --json` to check the [example](../examples/manifests/valid-offers.json) offline. The core planner produces offer steps with account, asset and trustline dependencies. The CLI currently blocks manifests containing offers with `PLAN_UNSUPPORTED_RESOURCE` (exit `3`) until evidence binding is available. This includes `plan`, `verify`, `apply` and the deprecated `seed` command, even with `--dry-run` or `--allow-payments`. No account funding or other provisioning takes place.
 
 Each offer requires a globally unique `alias`, a `type`, a `seller` account alias, distinct `selling` and `buying` assets, and a `price`. Each asset is either `"native"` or an issued asset alias. Write the price as an object such as `{ "numerator": "1", "denominator": "2" }`. Both components are decimal integer strings from `"1"` through `"2147483647"` with no leading zeros. Reseed preserves the exact ratio.
 

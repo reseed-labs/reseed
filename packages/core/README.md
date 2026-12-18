@@ -31,7 +31,7 @@ Pure manifest schema, validation, cross-resource reference resolution, determini
    - `{ alias?, from: "<account-alias>", to: "<account-alias>", asset: "native" | "<asset-alias>", amount: "<positive-decimal>" }`.
 6. **`sacs[]`:**
    - `{ alias?, asset: "native" | "<asset-alias>", source?: "<account-alias>" }` (protocol-native Stellar Asset Contracts only).
-7. **[`offers[]`](../../docs/manifest-specification.md#413-offers-v2-only) (v2 only)** — Validates and resolves managed buy, managed sell and passive sell declarations. A nonempty list blocks the entire plan with `PLAN_UNSUPPORTED_RESOURCE`.
+7. **[`offers[]`](../../docs/manifest-specification.md#413-offers-v2-only) (v2 only)** — Validates, resolves and plans managed buy, managed sell and passive sell declarations. Core reconciliation reports offers as unknown until result evidence is integrated. The CLI blocks execution of manifests containing offers.
 
 ## Validation & Reference Resolution Rules
 

@@ -108,9 +108,9 @@ describe("manifest v2 offer declarations", () => {
     const offers = [{ ...sell, offerId: "42", amount: "0" }, { ...buy, buyAmount: "5" }];
     const resolved = validateAndResolveManifest({ ...base, offers });
     expect(resolved.manifest.offers).toEqual(offers);
-    expect(buildExecutionPlan({ ...resolved, offers: [] })).toMatchObject({
-      ok: false, diagnostics: [{ path: "offers", code: "PLAN_UNSUPPORTED_RESOURCE" }],
-    });
+    const result = buildExecutionPlan({ ...resolved, offers: [] });
+    if (!result.ok) throw new Error("Expected a plan.");
+    expect(result.plan.stepById["offer:0"]).toMatchObject({ kind: "offer", offer: { offerId: "42" } });
   });
 
   it.each([
@@ -143,9 +143,28 @@ describe("manifest v2 offer declarations", () => {
     expect(validateAndResolveManifest({ ...base, accounts, offers }).offers).toHaveLength(3);
   });
 
-  it.each([buy, sell, passive])("blocks the whole plan for a single $type", (offer) => {
-    expect(() => validateAndBuildExecutionPlan({ ...base, offers: [offer] }))
-      .toThrow(/PLAN_UNSUPPORTED_RESOURCE/);
+  it.each([buy, sell, passive])("plans a single $type without dropping its intent", (offer) => {
+    const plan = validateAndBuildExecutionPlan({ ...base, offers: [offer] });
+    const step = plan.stepById["offer:0"];
+    expect(step).toMatchObject({
+      id: "offer:0", kind: "offer", dependsOn: ["account:issuer", "asset:sale"],
+    });
+    if (step?.kind !== "offer") throw new Error("Expected an offer step.");
+    expect(step.offer).toMatchObject(offer);
+  });
+
+  it("requires active seller trustlines for issued assets", () => {
+    const accounts = [...base.accounts, { alias: "trader", source: "derived" }];
+    const input = { ...base, accounts, offers: [{ ...sell, seller: "trader" }] };
+    expect(buildExecutionPlan(validateAndResolveManifest(input))).toMatchObject({
+      ok: false, diagnostics: [{ code: "PLAN_MISSING_DEPENDENCY", path: "offers[0].selling" }],
+    });
+    const plan = validateAndBuildExecutionPlan({
+      ...input, trustlines: [{ account: "trader", asset: "sale" }],
+    });
+    expect(plan.stepById["offer:0"]).toMatchObject({
+      dependsOn: ["account:trader", "asset:sale", "trustline:0"],
+    });
   });
 
   it("keeps mainnet refusal and rejects unknown future versions with offers", () => {

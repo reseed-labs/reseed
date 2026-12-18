@@ -1054,6 +1054,11 @@ export async function reconcileExecutionPlan(
     let resolvedTargetAddress: string | undefined;
 
     switch (step.kind) {
+      case "offer":
+        status = "unknown";
+        reasons.push("Offer identity requires verified transaction result evidence.");
+        action = stepAction(step, "none", "Offer execution is unavailable until evidence binding is implemented.");
+        break;
       case "account": {
         const accountId = accountAddressByAlias.get(step.account.alias);
         resolvedTargetAddress = accountId;
