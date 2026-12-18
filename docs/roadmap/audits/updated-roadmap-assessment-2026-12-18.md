@@ -26,7 +26,7 @@ The updated roadmap retains Phases 8–20 and adds an extended exploration track
 | 14 | Implemented on feature branch | [Phase 14 audit](phase-14-audit.md) covers the composite action, reusable workflows and protected testnet fixture path. Hosted execution remains to be verified. |
 | 15 | Implemented on feature branch | [Phase 15 audit](phase-15-audit.md) covers release archive preparation, versioning and consumer verification. Publication remains gated. |
 | 16 | Implemented on feature branch | [Phase 16 audit](phase-16-audit.md) covers compatibility, lockfile auditing, SBOM and unsigned build-input records. Signed provenance remains a publication gate. |
-| 17 | Partial | CLI JSON, diagnostics and transaction references exist. Unified reports, timing and recovery reporting remain. |
+| 17 | Implemented on feature branch | [Phase 17 audit](phase-17-audit.md) covers versioned execution reports, timing and recovery observations. Pending merge and CI. |
 | 18 | Partial | README, CLI guides, examples and contribution guidance exist. Adoption tutorials, integration guides and feedback workflows need completion. |
 | 19 | Partial | CONTRIBUTING and SECURITY exist. Release, triage, support and deprecation policies require consolidation. |
 | 20 | Planned | Release gates depend on merged phases, public API decisions, security review and release verification. |
@@ -46,4 +46,4 @@ The roadmap uses exploratory wording for advanced operations. Any expansion of t
 
 ## Follow-up
 
-The Phase 10 inheritance gap was implemented after this assessment. See the [Phase 10 audit](phase-10-audit.md). The [Phase 12 audit](phase-12-audit.md) records subsequent recovery implementation. Phase 13 is documented in its [audit](phase-13-audit.md). Phase 14 is documented in its [audit](phase-14-audit.md). Phase 15 is documented in its [audit](phase-15-audit.md). Phase 16 is documented in its [audit](phase-16-audit.md). Phase 17 is next.
+The Phase 10 inheritance gap was implemented after this assessment. See the [Phase 10 audit](phase-10-audit.md). The [Phase 12 audit](phase-12-audit.md) records subsequent recovery implementation. Phase 13 is documented in its [audit](phase-13-audit.md). Phase 14 is documented in its [audit](phase-14-audit.md). Phase 15 is documented in its [audit](phase-15-audit.md). Phase 16 is documented in its [audit](phase-16-audit.md). Phase 17 is documented in its [audit](phase-17-audit.md). Phase 18 is next.

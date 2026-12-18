@@ -1,5 +1,10 @@
+import { constants as fsConstants } from "node:fs";
+import { open, realpath } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   buildExecutionPlan,
+  buildExecutionReport,
+  type ExecutionReport,
   buildExecutionPlanPreview,
   compareExecutionPlans,
   validateAndBuildExecutionPlan,
@@ -277,6 +282,14 @@ function toStructuredDiagnostics(
   }));
 }
 
+interface ReportContext {
+  readonly command: "apply" | "seed";
+  readonly startedAt: string;
+  readonly start: number;
+  report?: ExecutionReport;
+}
+const reportContexts = new WeakMap<CliIoStreams, ReportContext>();
+
 function emitOutput(
   io: CliIoStreams,
   json: boolean,
@@ -285,6 +298,16 @@ function emitOutput(
   isError: boolean,
   rootSeed?: string,
 ): void {
+  const context = reportContexts.get(io);
+  if (context !== undefined) {
+    const safe = sanitizeCliOutput(payload, rootSeed);
+    const record = safe !== null && typeof safe === "object" ? safe as Record<string, unknown> : {};
+    context.report = buildExecutionReport({ command: context.command, payload: safe, startedAt: context.startedAt,
+      completedAt: new Date().toISOString(), durationMs: performance.now() - context.start,
+      exitCode: typeof record["exitCode"] === "number" ? record["exitCode"] : 1 });
+    payload = { ...record, executionReport: context.report };
+    humanLines = [...humanLines, `Execution report: ${String(context.report.durationMs)}ms, exit ${String(context.report.exitCode)}.`];
+  }
   if (json) {
     const clean = sanitizeCliOutput(payload, rootSeed);
     io.stdout(JSON.stringify(clean, null, 2));
@@ -364,11 +387,64 @@ function createSafeRpcClient(
   return { client, ...(safeRpcUrl !== undefined ? { safeRpcUrl } : {}) };
 }
 
+/** Execute the CLI, optionally reserving a new report file before any side effects. */
+export async function runCli(
+  argv: readonly string[],
+  io: CliIoStreams = { stdout: (line) => { console.log(line); }, stderr: (line) => { console.error(line); } },
+  deps: CliRuntimeDeps = {},
+): Promise<CliExitCode> {
+  if (!argv.some((arg) => arg === "--report" || arg.startsWith("--report="))) return runCliInternal(argv, io, deps);
+  let parsed: ReturnType<typeof parseCliArgs>;
+  try { parsed = parseCliArgs(argv); } catch { return runCliInternal(argv, io, deps); }
+  if (parsed.kind !== "command" || (parsed.command !== "apply" && parsed.command !== "seed") || !parsed.reportPath) {
+    return runCliInternal(argv, io, deps);
+  }
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    const canonical = async (path: string): Promise<string> => {
+      const absolute = resolve(path);
+      try { return join(await realpath(dirname(absolute)), basename(absolute)); } catch { return absolute; }
+    };
+    const reportPath = await canonical(parsed.reportPath);
+    for (const path of [parsed.manifestPath, parsed.evidenceStorePath, parsed.checkpointPath, parsed.writeCheckpointPath]) {
+      if (path !== undefined && await canonical(path) === reportPath) throw new Error("Report path conflicts with an input.");
+    }
+    handle = await open(parsed.reportPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600);
+  } catch {
+    emitOutput(io, parsed.json, { ok: false, exitCode: CLI_EXIT_CODES.RPC_OR_IO_ERROR,
+      error: { code: "REPORT_CREATE_FAILED", message: "Report must be a new writable file." } },
+      ["Error [REPORT_CREATE_FAILED]: Report must be a new writable file."], true);
+    return CLI_EXIT_CODES.RPC_OR_IO_ERROR;
+  }
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const buffered: CliIoStreams = { stdout: (line) => stdout.push(line), stderr: (line) => stderr.push(line) };
+  const context: ReportContext = { command: parsed.command, startedAt: new Date().toISOString(), start: performance.now() };
+  reportContexts.set(buffered, context);
+  try {
+    const exit = await runCliInternal(argv, buffered, deps);
+    if (context.report === undefined) throw new Error("Report unavailable.");
+    await handle.writeFile(JSON.stringify(context.report, null, 2) + "\n");
+    await handle.sync();
+    stdout.forEach((line) => { io.stdout(line); });
+    stderr.forEach((line) => { io.stderr(line); });
+    return exit;
+  } catch {
+    emitOutput(io, parsed.json, { ok: false, exitCode: CLI_EXIT_CODES.RPC_OR_IO_ERROR,
+      error: { code: "REPORT_WRITE_FAILED", message: "Report writing failed. Execution may have occurred. Inspect the evidence store." } },
+      ["Error [REPORT_WRITE_FAILED]: Report writing failed. Execution may have occurred. Inspect the evidence store."], true);
+    return CLI_EXIT_CODES.RPC_OR_IO_ERROR;
+  } finally {
+    reportContexts.delete(buffered);
+    await handle.close();
+  }
+}
+
 /**
  * Executes the Reseed CLI (`validate`, `plan`, `seed`, `verify`) without mutating
  * global `process.exitCode` or leaking secrets, returning the stable documented exit code.
  */
-export async function runCli(
+async function runCliInternal(
   argv: readonly string[],
   io: CliIoStreams = {
     stdout: (line) => {
@@ -1474,7 +1550,7 @@ export async function runCli(
             ? { predictedClaimableBalanceIds: predictedForPost.ids }
             : {}),
           confirmedClaimableBalanceSteps: predictedForPost.confirmed,
-      claimableCreationTimes: predictedForPost.creationTimes,
+          claimableCreationTimes: predictedForPost.creationTimes,
           ...(previousCheckpoint !== undefined ? { previousCheckpoint } : {}),
         });
       } catch {
@@ -1648,10 +1724,12 @@ export async function runCli(
         submittedAny,
         {
           summary: reportForPayload.summary,
+          ...(reportForPayload.currentCheckpoint !== undefined ? { currentCheckpoint: reportForPayload.currentCheckpoint } : {}),
           execution: {
             status: runResult.status,
             halted: runResult.halted,
             stepResults: runResult.stepResults,
+            recoveryObservations: runResult.recoveryObservations,
           },
           ...(runResult.halt !== undefined ? { halt: runResult.halt } : {}),
           verification: {

@@ -208,3 +208,4 @@ export {
 
 export * from "./plan-comparison.js";
 export * from "./evidence-recovery.js";
+export { buildExecutionReport, type ExecutionReport, type ExecutionReportStep } from "./execution-report.js";

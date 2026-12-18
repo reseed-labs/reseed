@@ -246,3 +246,16 @@ reseed doctor --network quickstart --rpc-url "$RPC_URL" --json
 | `doctor` | Checks the Node runtime. With `--network` and `--rpc-url`, also checks RPC network identity. | 0 when checks pass, 2 for invalid arguments, 4 when a check fails. |
 
 Project files require explicit profile selection. Comparisons never submit transactions. `status` is read-only and cannot write a checkpoint. For evidence export, use `inspect --export --json` as described in the recovery section. A failed initialization can leave a partially created directory for inspection.
+
+## Execution reports
+
+```bash
+reseed apply manifest.json --evidence-store evidence.json --report run-001.json --json
+reseed apply manifest.json --dry-run --report preview-001.json --json
+```
+
+`--report` creates a new file with owner-only permissions where supported. Existing files and paths that conflict with the manifest, evidence store or checkpoints are refused before execution. The JSON response includes the same `executionReport` object. Human output includes elapsed time and the exit code. Reports are written for failed runs as well. The command retains its normal exit code when report writing succeeds.
+
+The report records elapsed wall duration, network and observed ledger metadata when available, operation statuses, public transaction hashes, funding and recovery observations, and diagnostic codes. It omits raw messages, seeds, endpoints and transaction envelopes. A hash alone does not prove submission or success. See the [report schema](../schemas/execution-report-v1.schema.json).
+
+If writing fails after execution, exit 4 is returned. Inspect the evidence store before resuming. A process interruption can leave a partial report file. Reports can contain public transaction metadata and should be retained with appropriate access controls.
