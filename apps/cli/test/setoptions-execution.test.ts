@@ -812,6 +812,30 @@ describe("fresh SetOptions observations (ADR-0010 D4/D5)", () => {
     };
   }
 
+  it("blocks a replacement if the last free slot disappears before preview, signing or send", async () => {
+    const keys = Array.from({ length: 20 }, (_, i) => ({
+      type: "ed25519" as const, key: pk(`slot-${String(i)}`), weight: 1,
+    }));
+    const rig = await setup({
+      signers: [
+        { type: "ed25519PublicKey", publicKey: pk("slot-0"), weight: 0 },
+        { type: "account", alias: "holder", weight: 1 },
+      ],
+    }, observedEntry({ signers: keys.slice(0, 19) }));
+    const full = observedEntry({ signers: keys });
+    rig.rpc.getAccountEntry.mockResolvedValueOnce(full).mockResolvedValueOnce(full);
+    expect(await rig.preview()).toMatchObject([{ status: "failed", transactions: [] }]);
+    await expect(rig.prepare()).rejects.toMatchObject({ code: "BUILD_FAILED" });
+    const prepared = await rig.prepare();
+    expect(prepared.operationTypes).toEqual(["setOptions", "setOptions"]);
+    rig.rpc.getAccountEntry.mockResolvedValueOnce(full);
+    await expect(rig.submit(prepared)).rejects.toMatchObject({
+      code: "SUBMISSION_BLOCKED", authorizationReason: "SIGNER_LOCKOUT_RISK",
+    });
+    expect(rig.rpc.sendSignedTransaction.mock.calls.length).toBe(0);
+    expect(rig.memory.getHistory().attempts).toEqual([]);
+  });
+
   it("refuses stale clawback changes when the issuer loses revocability", async () => {
     const rig = await setup({ setFlags: ["clawbackEnabled"] }, observedEntry({ flags: 2 }));
     const fresh = observedEntry({ flags: 0 });

@@ -469,6 +469,7 @@ export function assessSetOptionsSafety(
   let { masterWeight, low, medium, high } = observed.thresholds;
   let flags = observed.flags;
   let invalidFlags = false;
+  let peakSignerCount = signers.size;
   const alreadyLocked = masterWeight === 0 && signers.size === 0;
   for (const op of operations) {
     if (op.clearFlags !== undefined || op.setFlags !== undefined) {
@@ -491,6 +492,10 @@ export function assessSetOptionsSafety(
       const key = `${op.signer.type}:${op.signer.key}`;
       if (op.signer.weight === 0) signers.delete(key);
       else signers.set(key, op.signer.weight);
+      // SET_OPTIONS_TOO_MANY_SIGNERS applies to each addition. A later
+      // deletion cannot free a slot for an earlier operation.
+      // https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options
+      peakSignerCount = Math.max(peakSignerCount, signers.size);
     }
   }
 
@@ -510,8 +515,8 @@ export function assessSetOptionsSafety(
   let reason: string | undefined;
   if (alreadyLocked) {
     reason = "The account already has no positive-weight signer and cannot authorize a repair.";
-  } else if (signers.size > MAX_ACTIVE_SIGNERS) {
-    reason = `Resulting active signer count ${String(signers.size)} exceeds the Stellar protocol maximum of ${String(MAX_ACTIVE_SIGNERS)}.`;
+  } else if (peakSignerCount > MAX_ACTIVE_SIGNERS) {
+    reason = `Peak active signer count ${String(peakSignerCount)} exceeds the Stellar protocol maximum of ${String(MAX_ACTIVE_SIGNERS)}. Free a slot in a separately authorized change before adding a signer.`;
   } else if (requiredWeight > reachableProtocolWeight) {
     reason = reachableProtocolWeight === 0
       ? "Applying these options would lock the account. Keep a positive master weight or establish a replacement signer before removing the last signer."

@@ -145,6 +145,31 @@ describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
     ];
   }
 
+  it("fills 20 signer slots and refuses a temporary 21st signer before submission", async () => {
+    const key = (alias: string) => deriveAccountPublicKey({
+      rootSeed: TEST_ONLY_E2E_ROOT_SEED, network: "quickstart", alias,
+    }).publicKey;
+    const signer = (index: number, weight: number) => ({
+      type: "ed25519PublicKey", publicKey: key(`slot-${String(index)}`), weight,
+    });
+    const manifest = (signers: ReturnType<typeof signer>[]) => ({
+      version: 1,
+      network: "quickstart",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [{ alias: "capacity", source: "derived", funding: { method: "friendbot" }, options: { signers } }],
+    });
+    const setup = await applyManifest("fill-slots", manifest(Array.from({ length: 20 }, (_, i) => signer(i, 1))));
+    expect(setup.exitCode, setup.stdout + setup.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+    const before = await rpc.getAccountEntry(key("capacity"));
+    expect(before?.signers).toHaveLength(20);
+    const result = await applyManifest("replace-at-capacity", manifest([signer(0, 0), signer(20, 1)]), 1);
+    expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.RECONCILIATION_MISMATCH);
+    const payload = JSON.parse(result.stdout) as { diagnostics: { code: string }[] };
+    expect(payload).toMatchObject({ signed: false, submitted: false });
+    expect(payload.diagnostics.map((d) => d.code)).toContain("SIGNER_LOCKOUT_RISK");
+    expect(await rpc.getAccountEntry(key("capacity"))).toEqual(before);
+  });
+
   it("converges signer, thresholds, homeDomain, and inflationDest in one apply", async () => {
     const result = await applyManifest("converge", {
       version: 1,

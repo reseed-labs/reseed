@@ -380,6 +380,29 @@ describe("lockout and signer-count guards (ADR-0010 D4)", () => {
     ).toBe(false);
   });
 
+  it.each([
+    { start: 19, weight: 0, action: "update" },
+    { start: 20, weight: 0, action: "none" },
+    { start: 20, weight: 2, action: "update" },
+  ])("checks capacity after each operation with $start signers and existing target weight $weight", async ({
+    start, weight, action,
+  }) => {
+    const signers = SIGNER_PKS.slice(0, start).map((key) => ({ type: "ed25519" as const, key, weight: 1 }));
+    const { report, step } = await reconcileAdminOptions(
+      optionsManifest({
+        signers: [
+          { type: "ed25519PublicKey", publicKey: SIGNER_PKS[0], weight },
+          ...(weight === 0 ? [{ type: "account", alias: "holder", weight: 1 }] : []),
+        ],
+      }),
+      accountEntry({ signers }),
+    );
+    expect(step.action.kind).toBe(action);
+    const diagnostic = report.diagnostics.find((d) => d.code === "SIGNER_LOCKOUT_RISK");
+    if (action === "none") expect(diagnostic?.message).toContain("21");
+    else expect(diagnostic).toBeUndefined();
+  });
+
   it("blocks additions that would exceed the 20-signer protocol cap", async () => {
     const observedSigners = SIGNER_PKS.slice(0, 20).map((key) => ({
       type: "ed25519" as const,
