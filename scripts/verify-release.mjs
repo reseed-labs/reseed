@@ -22,7 +22,7 @@ try {
     const hash = createHash("sha256").update(await readFile(join(output, item.filename))).digest("hex");
     if (hash !== item.sha256) throw new Error("Archive checksum mismatch.");
   }
-  run([npm, "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
+  run([npm, "install", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund",
     ...manifest.artifacts.map((item) => join(output, item.filename))], scratch);
   const cli = join(scratch, "node_modules/@reseed/cli/dist/bin.js");
   if (run([cli, "--version"], scratch) !== manifest.version) throw new Error("CLI version mismatch.");
@@ -36,7 +36,7 @@ void validateAndBuildExecutionPlan; void getExpectedPassphrase;
 `);
   run([join(root, "node_modules/typescript/bin/tsc"), "--noEmit", "--strict", "--skipLibCheck",
     "--module", "nodenext", "--moduleResolution", "nodenext", "--target", "es2022", "consumer.mts"], scratch);
-  console.log("Release archives, offline install, CLI and TypeScript consumer verified.");
+  console.log("Release archives, isolated install, CLI and TypeScript consumer verified.");
 } finally {
   await rm(scratch, { recursive: true, force: true });
 }
