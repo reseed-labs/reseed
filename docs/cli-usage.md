@@ -31,7 +31,7 @@ reseed <command> [options] <manifest.json>
 reseed <command> --manifest <manifest.json> [options]
 ```
 
-Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print `0.1.0`.
+Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print the installed CLI version.
 
 ### Flag Matrix
 

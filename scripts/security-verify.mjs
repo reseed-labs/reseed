@@ -8,8 +8,14 @@ import { WORKSPACES } from "./release-lib.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2);
-if (args.length && (args.length !== 2 || args[0] !== "--release" || !args[1])) {
-  throw new Error("Use --release <archive-directory> or no arguments.");
+const options = new Map();
+for (let index = 0; index < args.length; index += 2) {
+  const flag = args[index];
+  const value = args[index + 1];
+  if (!["--release", "--output"].includes(flag) || !value || value.startsWith("--") || options.has(flag)) {
+    throw new Error("Use [--release <archive-directory>] [--output <new-directory>].");
+  }
+  options.set(flag, value);
 }
 const npm = process.env.npm_execpath;
 if (!npm) throw new Error("Run through npm run security:verify.");
@@ -27,8 +33,8 @@ const revision = git(["rev-parse", "HEAD"]);
 if (!/^[0-9a-f]{40}$/.test(revision)) throw new Error("Invalid source revision.");
 const report = { sourceRevision: revision, workingTreeClean: git(["status", "--porcelain"]) === "",
   lockfileSha256: digest(lockBytes), sbomSha256: digest(result.stdout), signed: false };
-if (args.length) {
-  const directory = resolve(args[1]);
+if (options.has("--release")) {
+  const directory = resolve(options.get("--release"));
   const manifest = JSON.parse(await readFile(join(directory, "release-manifest.json"), "utf8"));
   if (!Array.isArray(manifest.artifacts) || manifest.artifacts.length !== WORKSPACES.length ||
     WORKSPACES.some((workspace) => !manifest.artifacts.some((item) => item.name === workspace.name))) {
@@ -40,7 +46,7 @@ if (args.length) {
   }
   report.releaseArtifacts = manifest.artifacts.map(({ name, filename, sha256 }) => ({ name, filename, sha256 }));
 }
-const output = join(root, "artifacts", "security");
+const output = options.has("--output") ? resolve(options.get("--output")) : join(root, "artifacts", "security");
 await mkdir(output, { recursive: true });
 await writeFile(join(output, "sbom.cdx.json"), result.stdout, { flag: "wx" });
 await writeFile(join(output, "build-inputs.json"), JSON.stringify(report, null, 2) + "\n", { flag: "wx" });
