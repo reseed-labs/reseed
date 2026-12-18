@@ -1,6 +1,6 @@
 # Phase 10 audit — Project profiles
 
-**Scope:** [Roadmap Phase 10](../MASTER_ROADMAP.md#13-phase-10--manifest-profiles-and-reusable-environments), [ADR-0013](../../adr/0013-project-profiles.md).
+**Scope:** [Roadmap Phase 10](../MASTER_ROADMAP.md#phase-10--manifest-profiles-and-reusable-environments), [ADR-0013](../../adr/0013-project-profiles.md).
 
 **Verdict:** `COMPLETE` for the implemented scope, pending merge. The progress ledger remains in progress until the implementation and audit merge.
 

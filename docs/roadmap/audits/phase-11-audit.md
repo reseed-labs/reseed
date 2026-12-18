@@ -1,6 +1,6 @@
 # Phase 11 audit — Advanced planning and execution preview
 
-**Scope:** [Roadmap Phase 11](../MASTER_ROADMAP.md#14-phase-11--advanced-planning-and-execution-preview), [ADR-0014](../../adr/0014-execution-preview.md).
+**Scope:** [Roadmap Phase 11](../MASTER_ROADMAP.md#phase-11--advanced-planning-and-preview), [ADR-0014](../../adr/0014-execution-preview.md).
 
 **Verdict:** `COMPLETE` for the implemented scope, pending merge.
 
