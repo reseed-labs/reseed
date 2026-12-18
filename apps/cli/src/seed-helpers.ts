@@ -193,7 +193,7 @@ export function checkedSetOptionsDifferential(
   }
   const operations = computeDifferentialSetOptionsOperations(entry, options, addresses);
   const safety = assessSetOptionsSafety(entry, operations);
-  if (!safety.safe) return { reason: `SIGNER_LOCKOUT_RISK: ${safety.reason}` };
+  if (!safety.safe) return { reason: `${safety.code}: ${safety.reason}` };
   if (operations.length === 0) {
     return { reason: "Account options already converged. Refresh the reconciliation report." };
   }

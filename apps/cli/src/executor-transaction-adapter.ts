@@ -1237,7 +1237,7 @@ export function createExecutorTransactionPortAdapter(
       const safety = assessSetOptionsSafety(entry, prepared.operations);
       if (!safety.safe) {
         adapterFail("SUBMISSION_BLOCKED", safety.reason, {
-          authorizationReason: "SIGNER_LOCKOUT_RISK", accountId,
+          authorizationReason: safety.code, accountId,
         });
       }
       if (!isDeepStrictEqual(setOptionsState(entry), prepared.state)) {

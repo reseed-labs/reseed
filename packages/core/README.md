@@ -16,7 +16,7 @@ Pure manifest schema, validation, cross-resource reference resolution, determini
 
 Resolve every signer and inflation destination alias before calling `computeDifferentialSetOptionsOperations(observed, options, addresses)`. The low-level planner skips unresolved aliases. Pass the ordered operations and a decoded account entry to `assessSetOptionsSafety(observed, operations)`.
 
-The returned `SetOptionsSafetyAssessment` includes `activeSignerCount` (excluding the master), `requiredWeight`, `reachableProtocolWeight` and `reachableEd25519Weight`. When `safe` is false, `reason` explains the refusal. This is a pure check of the final signer set and thresholds. Execution must also verify local authorization and use the exact prepared operations for any [fresh-state check](../../docs/adr/0010-signer-convergence.md).
+The returned `SetOptionsSafetyAssessment` includes `activeSignerCount` (excluding the master), `requiredWeight`, `reachableProtocolWeight` and `reachableEd25519Weight`. When `safe` is false, `code` identifies `SIGNER_LOCKOUT_RISK` or `INVALID_RESULTING_ACCOUNT_FLAGS` and `reason` explains the refusal. The pure check covers the final signer set, thresholds and clawback’s revocability requirement after each flag operation. Execution must also verify local authorization and use the exact prepared operations for any [fresh-state check](../../docs/adr/0010-signer-convergence.md).
 
 ## Resource Types & Reference Syntax
 

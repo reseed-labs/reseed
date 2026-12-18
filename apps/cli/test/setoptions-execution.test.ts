@@ -775,16 +775,19 @@ describe("fresh SetOptions observations (ADR-0010 D4/D5)", () => {
     },
   ];
 
-  async function setup(options: ManifestAccountOptions = { thresholds: { masterWeight: 0 } }) {
+  async function setup(
+    options: ManifestAccountOptions = { thresholds: { masterWeight: 0 } },
+    source = initial,
+  ) {
     const plan = validateAndBuildExecutionPlan(derivedManifest(options));
-    const report = await reconcileExecutionPlan(plan, makeCoreReader(initial), {
+    const report = await reconcileExecutionPlan(plan, makeCoreReader(source), {
       rootSeed: TEST_ONLY_ROOT_SEED,
     });
     const target = report.steps.find((s) => s.step.id === "account-options:admin");
     if (target?.action.kind !== "update") throw new Error("Expected a safe initial update.");
     const addresses = new Map([["admin", PK_ADMIN], ["holder", PK_HOLDER]]);
     const memory = makeMemoryEvidenceStore();
-    const rpc = makeFakeRpc(initial);
+    const rpc = makeFakeRpc(source);
     const adapter = createExecutorTransactionPortAdapter({
       network: "testnet",
       plan,
@@ -808,6 +811,23 @@ describe("fresh SetOptions observations (ADR-0010 D4/D5)", () => {
         buildPendingUnsignedTransactions(plan, report, { ...provider, config: { name: network } }, addresses),
     };
   }
+
+  it("refuses stale clawback changes when the issuer loses revocability", async () => {
+    const rig = await setup({ setFlags: ["clawbackEnabled"] }, observedEntry({ flags: 2 }));
+    const fresh = observedEntry({ flags: 0 });
+    rig.rpc.getAccountEntry.mockResolvedValueOnce(fresh).mockResolvedValueOnce(fresh);
+    const [preview] = await rig.preview();
+    expect(preview).toMatchObject({ status: "failed", transactions: [] });
+    expect(preview?.reason).toContain("INVALID_RESULTING_ACCOUNT_FLAGS");
+    await expect(rig.prepare()).rejects.toMatchObject({ code: "BUILD_FAILED" });
+    const prepared = await rig.prepare();
+    rig.rpc.getAccountEntry.mockResolvedValueOnce(fresh);
+    await expect(rig.submit(prepared)).rejects.toMatchObject({
+      code: "SUBMISSION_BLOCKED", authorizationReason: "INVALID_RESULTING_ACCOUNT_FLAGS",
+    });
+    expect(rig.rpc.sendSignedTransaction.mock.calls.length).toBe(0);
+    expect(rig.memory.getHistory().attempts).toEqual([]);
+  });
 
   const unavailable = [
     { scenario: "a missing account", changed: null },
@@ -1006,14 +1026,15 @@ describe("convergence submit authorization (ADR-0010 D5)", () => {
   });
 });
 
-describe("last signer refusal (ADR-0010 D4)", () => {
+describe("account option refusals (ADR-0010 D3/D4)", () => {
   it.each([
-    { mode: "verify", lossAt: "reconciliation", safeReads: 0 },
-    { mode: "dry-run", lossAt: "reconciliation", safeReads: 0 },
-    { mode: "live", lossAt: "reconciliation", safeReads: 0 },
-    { mode: "live", lossAt: "prepare", safeReads: 1 },
-    { mode: "live", lossAt: "submit", safeReads: 2 },
-  ])("preserves files in $mode on signer loss at $lossAt", async ({ mode, lossAt, safeReads }) => {
+    ...["verify", "dry-run", "live"].flatMap((mode) => [
+      { mode, lossAt: "reconciliation", safeReads: 0, code: "SIGNER_LOCKOUT_RISK" },
+      { mode, lossAt: "reconciliation", safeReads: 0, code: "INVALID_RESULTING_ACCOUNT_FLAGS" },
+    ]),
+    { mode: "live", lossAt: "prepare", safeReads: 1, code: "SIGNER_LOCKOUT_RISK" },
+    { mode: "live", lossAt: "submit", safeReads: 2, code: "SIGNER_LOCKOUT_RISK" },
+  ])("preserves files in $mode on $code at $lossAt", async ({ mode, lossAt, safeReads, code }) => {
     const dir = await mkdtemp(join(tmpdir(), "reseed-lockout-"));
     tempDirs.push(dir);
     const manifestPath = join(dir, "manifest.json");
@@ -1026,7 +1047,10 @@ describe("last signer refusal (ADR-0010 D4)", () => {
       network, networkPassphrase, ledgerSequence: 1000, ledgerId: "ledger-1000",
       closeTime: "1700001000", oldestLedger: 100, protocolVersion: "23",
     });
-    await writeFile(manifestPath, JSON.stringify(derivedManifest({ thresholds: { masterWeight: 0 } })));
+    const options: ManifestAccountOptions = code === "INVALID_RESULTING_ACCOUNT_FLAGS"
+      ? { setFlags: ["clawbackEnabled"] }
+      : { thresholds: { masterWeight: 0 } };
+    await writeFile(manifestPath, JSON.stringify(derivedManifest(options)));
     await writeFile(evidencePath, evidence);
     await writeFile(checkpointPath, checkpoint);
 
@@ -1075,7 +1099,7 @@ describe("last signer refusal (ADR-0010 D4)", () => {
         ? CLI_EXIT_CODES.RECONCILIATION_MISMATCH
         : CLI_EXIT_CODES.RPC_OR_IO_ERROR);
       const codes = payload.diagnostics.map((d) => d.code);
-      expect(codes).toContain("SIGNER_LOCKOUT_RISK");
+      expect(codes).toContain(code);
       expect(payload).toMatchObject({ signed: lossAt === "submit", submitted: false });
       if (mode === "verify") {
         expect(codes).toContain("CHECKPOINT_WRITE_SKIPPED");

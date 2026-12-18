@@ -294,7 +294,7 @@ function compareAccountOptions(
   readonly unobservable: string[];
   readonly unknownSignerAlias: string | undefined;
   readonly unlistedSignerCount: number;
-  readonly lockoutReason: string | undefined;
+  readonly blocked: Extract<SetOptionsSafetyAssessment, { safe: false }> | undefined;
   readonly nonEd25519AuthorizationRequired: boolean;
 } {
   const drifts: string[] = [];
@@ -406,7 +406,7 @@ function compareAccountOptions(
     unobservable,
     unknownSignerAlias,
     unlistedSignerCount,
-    lockoutReason: safety?.safe === false ? safety.reason : undefined,
+    blocked: safety?.safe === false ? safety : undefined,
     nonEd25519AuthorizationRequired:
       safety?.safe === true && safety.reachableEd25519Weight < safety.requiredWeight,
   };
@@ -441,7 +441,14 @@ export type SetOptionsSafetyAssessment = {
   readonly reachableProtocolWeight: number;
   readonly reachableEd25519Weight: number;
   readonly requiredWeight: number;
-} & ({ readonly safe: true } | { readonly safe: false; readonly reason: string });
+} & (
+  | { readonly safe: true }
+  | {
+      readonly safe: false;
+      readonly code: "SIGNER_LOCKOUT_RISK" | "INVALID_RESULTING_ACCOUNT_FLAGS";
+      readonly reason: string;
+    }
+);
 
 /**
  * Project the exact ordered changes onto one observed entry (ADR-0010 D4).
@@ -460,8 +467,22 @@ export function assessSetOptionsSafety(
     }
   }
   let { masterWeight, low, medium, high } = observed.thresholds;
+  let flags = observed.flags;
+  let invalidFlags = false;
   const alreadyLocked = masterWeight === 0 && signers.size === 0;
   for (const op of operations) {
+    if (op.clearFlags !== undefined || op.setFlags !== undefined) {
+      // Stellar checks the result of each operation after both masks apply.
+      // https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options
+      for (const flag of op.clearFlags ?? []) flags &= ~STELLAR_ACCOUNT_FLAGS[flag];
+      for (const flag of op.setFlags ?? []) flags |= STELLAR_ACCOUNT_FLAGS[flag];
+      if (
+        (flags & STELLAR_ACCOUNT_FLAGS.clawbackEnabled) !== 0 &&
+        (flags & STELLAR_ACCOUNT_FLAGS.revocable) === 0
+      ) {
+        invalidFlags = true;
+      }
+    }
     masterWeight = op.masterWeight ?? masterWeight;
     low = op.lowThreshold ?? low;
     medium = op.medThreshold ?? medium;
@@ -496,7 +517,16 @@ export function assessSetOptionsSafety(
       ? "Applying these options would lock the account. Keep a positive master weight or establish a replacement signer before removing the last signer."
       : `Desired thresholds require weight ${String(requiredWeight)} but the resulting signer set reaches only ${String(reachableProtocolWeight)} (master ${String(masterWeight)} + all signers). Applying these options would lock the account.`;
   }
-  return reason === undefined ? { ...weights, safe: true } : { ...weights, safe: false, reason };
+  if (reason !== undefined) return { ...weights, safe: false, code: "SIGNER_LOCKOUT_RISK", reason };
+  if (invalidFlags) {
+    return {
+      ...weights,
+      safe: false,
+      code: "INVALID_RESULTING_ACCOUNT_FLAGS",
+      reason: "Issuer flag clawbackEnabled requires revocable. Enable revocable or clear clawbackEnabled in the same operation.",
+    };
+  }
+  return { ...weights, safe: true };
 }
 
 /**
@@ -1164,18 +1194,18 @@ export async function reconcileExecutionPlan(
                 ),
               );
             }
-            if (cmp.lockoutReason !== undefined) {
+            if (cmp.blocked !== undefined) {
               diagnostics.push(
                 createReconciliationDiagnostic(
                   "error",
-                  "SIGNER_LOCKOUT_RISK",
+                  cmp.blocked.code,
                   step.id,
                   step.path,
-                  cmp.lockoutReason,
+                  cmp.blocked.reason,
                 ),
               );
               status = "drifted";
-              reasons.push(cmp.lockoutReason, ...cmp.drifts, ...cmp.unobservable);
+              reasons.push(cmp.blocked.reason, ...cmp.drifts, ...cmp.unobservable);
             } else if (cmp.unknownSignerAlias !== undefined) {
               status = "unknown";
               reasons.push(

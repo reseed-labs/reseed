@@ -218,6 +218,37 @@ describe("unlisted signer notice (ADR-0010 D2)", () => {
   });
 });
 
+describe("resulting issuer flags (ADR-0010 D3)", () => {
+  it.each([
+    { flags: 0, options: { setFlags: ["clawbackEnabled"] } },
+    { flags: 10, options: { clearFlags: ["revocable"] } },
+    { flags: 2, options: { setFlags: ["clawbackEnabled"], clearFlags: ["revocable"] } },
+    { flags: 11, options: { clearFlags: ["revocable"], homeDomain: "new.example" } },
+  ])("refuses $options from flags $flags without scheduling a partial change", async ({ flags, options }) => {
+    const { report, step } = await reconcileAdminOptions(optionsManifest(options), accountEntry({ flags }));
+    expect(step.status).toBe("drifted");
+    expect(step.action.kind).toBe("none");
+    expect(report.diagnostics).toContainEqual(expect.objectContaining({
+      code: "INVALID_RESULTING_ACCOUNT_FLAGS", severity: "error", resourceId: step.step.id,
+    }));
+    expect(step.reasons.join(" ")).toContain("revocable");
+  });
+
+  it.each([
+    { flags: 10, options: { clearFlags: ["revocable", "clawbackEnabled"] }, action: "update" },
+    { flags: 10, options: { clearFlags: ["clawbackEnabled"] }, action: "update" },
+    { flags: 2, options: { setFlags: ["clawbackEnabled"] }, action: "update" },
+    { flags: 10, options: { setFlags: ["clawbackEnabled"] }, action: "none" },
+    { flags: 10, options: { homeDomain: "test.example" }, action: "update" },
+    { flags: 3, options: { clearFlags: ["revocable"] }, action: "update" },
+  ])("allows $options from flags $flags", async ({ flags, options, action }) => {
+    const { report, step } = await reconcileAdminOptions(optionsManifest(options), accountEntry({ flags }));
+    expect(step.action.kind).toBe(action);
+    expect(step.status).toBe(action === "none" ? "present" : "drifted");
+    expect(report.diagnostics.map((d) => d.code)).not.toContain("INVALID_RESULTING_ACCOUNT_FLAGS");
+  });
+});
+
 describe("lockout and signer-count guards (ADR-0010 D4)", () => {
   const zeroThresholds = { low: 0, medium: 0, high: 0 };
   const masterOnly = accountEntry({ thresholds: { ...zeroThresholds, masterWeight: 1 } });

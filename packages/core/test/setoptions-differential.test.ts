@@ -56,6 +56,15 @@ function opsFor(
 }
 
 describe("SetOptions safety projection (ADR-0010 D4)", () => {
+  it("checks each issuer flag operation even if a later one would restore revocability", () => {
+    const enable = { setFlags: ["clawbackEnabled"] } as const;
+    const revoke = { setFlags: ["revocable"] } as const;
+    expect(assessSetOptionsSafety(observed(), [enable, revoke])).toMatchObject({
+      safe: false, code: "INVALID_RESULTING_ACCOUNT_FLAGS",
+    });
+    expect(assessSetOptionsSafety(observed(), [revoke, enable]).safe).toBe(true);
+  });
+
   const holder = { type: "ed25519", key: PK_HOLDER, weight: 1 } as const;
   const hash = { type: "sha256Hash", key: "a".repeat(64), weight: 4 } as const;
 

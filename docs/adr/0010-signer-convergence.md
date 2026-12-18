@@ -49,6 +49,7 @@ Instead of re-applying every declared `options` field unconditionally, a pure SD
 
 1. **Stage 1 — Add or increase positive-weight signers:** Emit one `setOptions` op per missing signer or signer whose weight needs to increase (`targetWeight > observedWeight`).
 2. **Stage 2 — Flags, `homeDomain`, and `inflationDest`:** Bundle drifted `setFlags`, `clearFlags`, `homeDomain`, and `inflationDest` into one `setOptions` op (only fields that actually differ from `DecodedAccountEntry`). Note: clearing `homeDomain` uses `""` when explicitly declared `""`; `inflationDest` only runs when drifted.
+   Apply both masks to the observed account flags for each operation before checking the result. [Stellar requires revocability when clawback is enabled](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options). If the operation would violate that rule, return `INVALID_RESULTING_ACCOUNT_FLAGS` and withhold the entire account options update. Never add undeclared flags, change trustline permissions or split a valid pair. Preview, preparation and submission use the same projection.
 3. **Stage 3 — Threshold updates and `weight: 0` signer deletions:**
    - Emit drifted threshold updates (`lowThreshold`, `medThreshold`, `highThreshold`) and signer reductions/deletions (`weight === 0` or `targetWeight < observedWeight`).
    - Raising `highThreshold` MUST run strictly **after** Stage 1 signer additions are applied so newly added signers already contribute weight on-ledger before higher thresholds take effect.
