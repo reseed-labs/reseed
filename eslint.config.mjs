@@ -95,6 +95,14 @@ export default defineConfig(
     },
   },
   {
+    files: [".github/actions/**/*.mjs"],
+    ...tseslint.configs.disableTypeChecked,
+    languageOptions: {
+      parserOptions: { projectService: false, project: false },
+      globals: { process: "readonly", console: "readonly", URL: "readonly" },
+    },
+  },
+  {
     files: ["test/**/*.ts"],
     rules: {
       "no-restricted-syntax": "off",
