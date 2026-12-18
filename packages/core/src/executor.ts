@@ -577,6 +577,7 @@ export const EXECUTOR_STEP_KINDS = [
   "bumpSequence",
   "trustlineFlags",
   "pathPayment",
+  "offer",
 ] as const satisfies readonly ExecutionPlanStepKind[];
 
 export const EXECUTOR_ACTION_KINDS = [
@@ -591,6 +592,7 @@ export const EXECUTOR_ACTION_KINDS = [
   "bumpSequence",
   "setTrustlineFlags",
   "pathPayment",
+  "offer",
 ] as const;
 
 export type ExecutorActionKind = (typeof EXECUTOR_ACTION_KINDS)[number];
@@ -1201,6 +1203,9 @@ function parseAttemptRecord(
   }
   if (stepKind !== undefined && stepKind !== "payment" && payment !== undefined) {
     pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.payment`, "Only payment attempts may carry payment evidence details.");
+  }
+  if (stepKind !== undefined && actionKind !== undefined && (stepKind === "offer") !== (actionKind === "offer")) {
+    pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.actionKind`, "Offer attempts require an offer step and action.");
   }
 
   if (

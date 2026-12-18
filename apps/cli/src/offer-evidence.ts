@@ -1,0 +1,102 @@
+import { createHash } from "node:crypto";
+import {
+  validateAttemptHistory,
+  type ExecutionPlan,
+  type ExecutorAttemptHistory,
+  type OfferPlanStep,
+} from "@reseed/core";
+import {
+  bindOfferEvidence,
+  type DecodedOfferResult,
+  type TransactionObservationResult,
+} from "@reseed/stellar";
+
+/** Stable fingerprint of the complete declared intent and resolved identities.
+ * Future offer submissions must record this value as their payload fingerprint.
+ */
+export function offerPayloadFingerprint(
+  plan: ExecutionPlan,
+  step: OfferPlanStep,
+  addresses: ReadonlyMap<string, string>,
+): string | undefined {
+  const address = (alias: string): string => {
+    const key = addresses.get(alias);
+    if (key === undefined) throw new Error("Offer account address unavailable.");
+    return key;
+  };
+  const asset = (ref: typeof step.offer.resolvedSelling) => ref.kind === "native"
+    ? ["native"] : ["issued", ref.asset.code, address(ref.asset.issuer)];
+  try {
+    const offer = step.offer;
+    const payload = [
+      "reseed-offer-v1", plan.network, offer.alias, offer.type, address(offer.seller),
+      asset(offer.resolvedSelling), asset(offer.resolvedBuying),
+      offer.price.numerator, offer.price.denominator,
+      offer.type === "createPassiveSellOffer" ? "0" : offer.offerId,
+      offer.type === "manageBuyOffer" ? offer.buyAmount : offer.amount,
+    ];
+    return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Load only unambiguous successful attempts for the exact current intent.
+ * RPC observations are fetched outside the evidence-store lock.
+ */
+export async function loadVerifiedOfferResults(
+  plan: ExecutionPlan,
+  addresses: ReadonlyMap<string, string>,
+  history: ExecutorAttemptHistory,
+  rpc: { getTransactionStatus(hash: string): Promise<TransactionObservationResult> },
+): Promise<ReadonlyMap<string, DecodedOfferResult>> {
+  const checked = validateAttemptHistory(history, plan.network);
+  if (!checked.ok) throw new Error("Offer evidence history is invalid.");
+  const results = new Map<string, DecodedOfferResult>();
+  for (const step of plan.steps) {
+    if (step.kind !== "offer") continue;
+    const seller = addresses.get(step.offer.seller);
+    const fingerprint = offerPayloadFingerprint(plan, step, addresses);
+    if (seller === undefined || fingerprint === undefined) continue;
+    const candidates = checked.history.attempts.filter((attempt) =>
+      attempt.stepId === step.id && attempt.stepKind === "offer" && attempt.actionKind === "offer" &&
+      attempt.payloadFingerprint === fingerprint && attempt.sourceAccount === seller &&
+      attempt.stage === "success" && attempt.outcome === "success" && attempt.getStatus === "SUCCESS" &&
+      attempt.resultCode === "txSuccess" && attempt.operationTypes.length === 1 &&
+      attempt.operationTypes[0] === step.offer.type,
+    );
+    if (candidates.length !== 1) continue;
+    const attempt = candidates[0];
+    if (attempt === undefined) continue;
+    const observation = await rpc.getTransactionStatus(attempt.txHash);
+    if (observation.network !== plan.network || observation.outcome !== "success" ||
+        observation.getStatus !== "SUCCESS" || observation.resultCode !== "txSuccess" ||
+        observation.envelopeXdr === undefined || observation.resultXdr === undefined) continue;
+    try {
+      const asset = (ref: typeof step.offer.resolvedSelling) => {
+        if (ref.kind === "native") return { type: "native" } as const;
+        const issuer = addresses.get(ref.asset.issuer);
+        if (issuer === undefined) throw new Error("Offer issuer address unavailable.");
+        return { type: "issued", code: ref.asset.code, issuer } as const;
+      };
+      results.set(step.id, bindOfferEvidence({
+        network: plan.network, expectedTxHash: attempt.txHash, expectedSeller: seller,
+        expectedOperation: step.offer.type,
+        expectedOfferId: step.offer.type === "createPassiveSellOffer" ? "0" : step.offer.offerId,
+        terms: {
+          selling: asset(step.offer.resolvedSelling), buying: asset(step.offer.resolvedBuying),
+          price: step.offer.price,
+          amount: step.offer.type === "manageBuyOffer" ? step.offer.buyAmount : step.offer.amount,
+        },
+        operationIndex: 0,
+        observation: {
+          txHash: observation.txHash, getStatus: observation.getStatus,
+          envelopeXdr: observation.envelopeXdr, resultXdr: observation.resultXdr,
+        },
+      }));
+    } catch {
+      // Unusable evidence cannot establish a standing identity.
+    }
+  }
+  return results;
+}

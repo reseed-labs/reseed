@@ -18,4 +18,6 @@ Each declaration requires a globally unique alias, a seller account and distinct
 
 Core planning includes offer dependencies. Read-only reconciliation accepts caller-supplied results bound to recorded attempts and checks the exact standing entry. Missing or changed entries remain unknown. The CLI blocks manifests containing offers until [ADR-0011 D4](0011-classic-operation-coverage.md#d4-offer-identity-is-evidence-derived-never-predicted) is implemented end to end. A declared ID alone cannot authorize an update or cancellation.
 
+The CLI evidence loader matches the recorded payload fingerprint, seller, operation and network, then checks the signed envelope against the declared assets, amount and price. RPC lookups occur after the evidence-store lock is released. The loader is connected to post-execution reconciliation for future offer execution. The execution gate remains closed.
+
 Before live execution, require a matching recorded intent and confirmed result for the same network, seller and operation. Bind the signed envelope, hash and operation index to that evidence. A deleted effect may also indicate an immediate fill. Missing evidence, a changed payload or an absent ledger entry must never trigger blind creation or replay.

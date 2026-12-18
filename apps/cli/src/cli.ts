@@ -48,6 +48,7 @@ import {
   type ExecutorEvidenceStore,
 } from "./executor-evidence-store.js";
 import { ExecutionRequestMappingError } from "./execution-requests.js";
+import { loadVerifiedOfferResults } from "./offer-evidence.js";
 import { ExecutorTransactionAdapterError } from "./executor-transaction-adapter.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
 import { CLI_EXIT_CODES, type CliExitCode } from "./exit-codes.js";
@@ -1236,8 +1237,17 @@ export async function runCli(
       let postReport: ReconciliationReport | undefined;
       try {
         const predictedForPost = await derivePredictedIdsSafe(plan, addresses, rpcClient);
+        const verifiedOfferResults = attemptsAfter !== undefined && plan.steps.some((step) => step.kind === "offer")
+          ? await loadVerifiedOfferResults(plan, addresses, {
+              version: 1,
+              network: plan.network,
+              networkPassphrase: getExpectedPassphrase(plan.network),
+              attempts: attemptsAfter,
+            }, rpcClient)
+          : undefined;
         postReport = await reconcileExecutionPlan(plan, rpcClient, {
           ...(rootSeed !== undefined ? { rootSeed } : {}),
+          ...(verifiedOfferResults !== undefined ? { verifiedOfferResults } : {}),
           ...(predictedForPost.size > 0
             ? { predictedClaimableBalanceIds: predictedForPost }
             : {}),

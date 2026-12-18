@@ -1,5 +1,6 @@
 import { Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 import { InvalidInputError } from "./errors.js";
+import { parseStellarAmountString } from "./transactions.js";
 import {
   assertNotMainnetPassphrase,
   getExpectedPassphrase,
@@ -9,6 +10,8 @@ import {
   assertCanonicalBase64,
   assertValidPublicKey,
   decodeOfferResultBase64,
+  decodeClassicAssetXdr,
+  type ClassicAssetRef,
   type DecodedOfferResult,
 } from "./xdr.js";
 
@@ -20,6 +23,12 @@ export interface OfferEvidenceInput {
   readonly expectedOperation: "manageBuyOffer" | "manageSellOffer" | "createPassiveSellOffer";
   /** Zero for creation, otherwise the explicitly recorded standing ID. */
   readonly expectedOfferId: string;
+  readonly terms: {
+    readonly selling: ClassicAssetRef;
+    readonly buying: ClassicAssetRef;
+    readonly amount: string;
+    readonly price: { readonly numerator: string; readonly denominator: string };
+  };
   readonly operationIndex: number;
   /** A single successful getTransaction response for the recorded hash. */
   readonly observation: {
@@ -72,6 +81,29 @@ export function bindOfferEvidence(input: OfferEvidenceInput): DecodedOfferResult
     if (operation.offerId !== input.expectedOfferId) {
       throw new InvalidInputError("Offer ID does not match the recorded intent.");
     }
+  }
+  const envelopeXdr = transaction.toEnvelope();
+  if (envelopeXdr.type !== "envelopeTypeTx") throw new InvalidInputError("Expected a classic transaction.");
+  const body = envelopeXdr.v1.tx.operations[input.operationIndex]?.body;
+  if (body === undefined || (body.type !== "manageBuyOffer" && body.type !== "manageSellOffer" &&
+      body.type !== "createPassiveSellOffer")) {
+    throw new InvalidInputError("Expected an offer operation.");
+  }
+  const terms = body.value;
+  const sameAsset = (actual: ClassicAssetRef, expected: ClassicAssetRef): boolean =>
+    actual.type === "native" ? expected.type === "native" :
+      expected.type === "issued" && actual.code === expected.code && actual.issuer === expected.issuer;
+  const amountText = parseStellarAmountString(input.terms.amount, { allowZero: true, label: "Offer amount" });
+  const [whole = "0", fraction = ""] = amountText.split(".");
+  const amount = BigInt(whole) * 10_000_000n + BigInt(fraction.padEnd(7, "0"));
+  const { numerator, denominator } = input.terms.price;
+  if (!/^[1-9][0-9]{0,9}$/.test(numerator) || !/^[1-9][0-9]{0,9}$/.test(denominator) ||
+      BigInt(numerator) > 2_147_483_647n || BigInt(denominator) > 2_147_483_647n ||
+      !sameAsset(decodeClassicAssetXdr(terms.selling), input.terms.selling) ||
+      !sameAsset(decodeClassicAssetXdr(terms.buying), input.terms.buying) ||
+      (body.type === "manageBuyOffer" ? body.value.buyAmount : body.value.amount) !== amount ||
+      BigInt(terms.price.n) * BigInt(denominator) !== BigInt(terms.price.d) * BigInt(numerator)) {
+    throw new InvalidInputError("Offer terms do not match the recorded intent.");
   }
   const result = decodeOfferResultBase64(observation.resultXdr, input.operationIndex);
   const matchingArm = result.operationType === input.expectedOperation ||

@@ -34,6 +34,8 @@ function fixture(passive = false): OfferEvidenceInput {
     network: "testnet", expectedTxHash: txHash, expectedSeller: seller.publicKey(),
     expectedOperation: passive ? "createPassiveSellOffer" : "manageSellOffer",
     expectedOfferId: "0", operationIndex: 0,
+    terms: { selling: { type: "native" }, buying: { type: "issued", code: "TEST", issuer },
+      amount: "1", price: { numerator: "2", denominator: "1" } },
     observation: { txHash, getStatus: "SUCCESS", envelopeXdr: transaction.toXdr(), resultXdr },
   };
 }
@@ -55,6 +57,9 @@ describe("offer evidence binding", () => {
       { ...input, expectedSeller: issuer }, { ...input, expectedOfferId: "42" },
       { ...input, operationIndex: 1 }, { ...input, operationIndex: -1 },
       { ...input, network: "futurenet" as const },
+      { ...input, terms: { ...input.terms, amount: "2" } },
+      { ...input, terms: { ...input.terms, price: { numerator: "1", denominator: "2" } } },
+      { ...input, terms: { ...input.terms, buying: { type: "native" as const } } },
       { ...input, observation: { ...input.observation, getStatus: "FAILED" } },
       { ...input, observation: { ...input.observation, resultXdr: "AQID" } },
     ]) {
