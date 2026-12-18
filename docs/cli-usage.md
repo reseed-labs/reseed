@@ -185,3 +185,14 @@ standing offer. Replace the original declaration with the targeted change after
 creation. If an outcome is pending, rerun `apply` with the same store to
 observe it before any further submission. A missing or partially filled offer
 cannot be recreated automatically. Retain the evidence store across runs.
+
+## Project profiles
+
+Pass a [project file](../examples/projects/basic/reseed.json) and select a profile explicitly:
+
+```bash
+reseed resolve examples/projects/basic/reseed.json --profile local --json
+reseed plan examples/projects/basic/reseed.json --profile test
+```
+
+`resolve` validates the selected profile offline and prints the resulting manifest. The same selection is available to `validate`, `plan`, `verify` and `apply`. See [ADR-0013](adr/0013-project-profiles.md) for import, overlay and variable rules.

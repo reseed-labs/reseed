@@ -189,3 +189,11 @@ export {
   type UnmatchedPaymentHistoryAuthorization,
   type UnmatchedPriorPaymentHistory,
 } from "./executor.js";
+
+export {
+  ProjectResolutionError,
+  resolveProjectProfile,
+  resolveProjectReference,
+  type ProjectDocumentReader,
+  type ResolvedProject,
+} from "./project.js";

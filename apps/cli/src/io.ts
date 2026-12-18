@@ -80,12 +80,11 @@ export async function readManifestJsonFile(filePath: string): Promise<unknown> {
 
   try {
     return JSON.parse(rawText) as unknown;
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : "Invalid JSON syntax.";
+  } catch {
     throw new CliOperationError(
       CLI_EXIT_CODES.VALIDATION_ERROR,
       "MANIFEST_INVALID_JSON",
-      `Failed to parse manifest JSON in "${filePath}": ${detail}`,
+      `Failed to parse manifest JSON in "${filePath}".`,
     );
   }
 }

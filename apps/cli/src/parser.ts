@@ -4,7 +4,7 @@ import { CliOperationError } from "./io.js";
 
 export const CLI_VERSION = "0.1.0" as const;
 
-export const SUPPORTED_CLI_COMMANDS = ["validate", "plan", "apply", "seed", "verify"] as const;
+export const SUPPORTED_CLI_COMMANDS = ["validate", "resolve", "plan", "apply", "seed", "verify"] as const;
 export type CliCommandName = (typeof SUPPORTED_CLI_COMMANDS)[number];
 
 export type ParsedCliAction =
@@ -23,6 +23,7 @@ export type ParsedCliAction =
       readonly allowPayments: boolean;
       readonly acceptReset: boolean;
       readonly evidenceStorePath?: string;
+      readonly profile?: string;
     };
 
 export const CLI_USAGE_TEXT = `Reseed CLI (${CLI_VERSION}) — Deterministic, RPC-only Stellar/Soroban fixture seeder
@@ -33,6 +34,7 @@ Usage:
 
 Commands:
   validate    Validate manifest schema and cross-resource references (offline)
+  resolve     Resolve and validate a project profile (offline)
   plan        Build deterministic DAG execution plan (offline; optional --checkpoint RPC check)
   apply       Reconcile ledger, run Friendbot funding, and execute manifest mutations (canonical)
   seed        Deprecated alias for apply (use 'reseed apply')
@@ -41,6 +43,7 @@ Commands:
 Options:
   -m, --manifest <path>          Path to manifest JSON file
       --json                     Emit machine-readable JSON output to stdout
+      --profile <name>           Select an explicit project profile
       --rpc-url <url>            Override Stellar RPC endpoint URL
       --friendbot-url <url>      Override Friendbot faucet endpoint URL (apply/seed only)
       --checkpoint <path>        Prior LedgerCheckpoint JSON file for reset detection
@@ -89,6 +92,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
         "allow-payments": { type: "boolean", default: false },
         "accept-reset": { type: "boolean", default: false },
         "evidence-store": { type: "string" },
+        profile: { type: "string" },
         help: { type: "boolean", short: "h", default: false },
         version: { type: "boolean", short: "v", default: false },
       },
@@ -174,7 +178,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       ? parsed.values["evidence-store"]
       : undefined;
 
-  if (rawCommand === "validate") {
+  if (rawCommand === "validate" || rawCommand === "resolve") {
     if (
       rpcUrl !== undefined ||
       friendbotUrl !== undefined ||
@@ -188,7 +192,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       throw new CliOperationError(
         CLI_EXIT_CODES.USAGE_ERROR,
         "UNSUPPORTED_FLAG_FOR_COMMAND",
-        'Command "validate" is offline and only accepts --manifest / <path> and --json.',
+        'Validation and resolution are offline and accept only a manifest path, --profile and --json.',
       );
     }
   } else if (rawCommand === "plan") {
@@ -262,5 +266,6 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
     allowPayments,
     acceptReset,
     ...(evidenceStorePath !== undefined ? { evidenceStorePath } : {}),
+    ...(typeof parsed.values["profile"] === "string" ? { profile: parsed.values["profile"] } : {}),
   };
 }

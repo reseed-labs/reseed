@@ -4,6 +4,8 @@ import {
   isUnresolvedAttemptStage,
   reconcileExecutionPlan,
   resolveManifestReferences,
+  resolveProjectProfile,
+  ProjectResolutionError,
   validateManifestSchema,
   type ExecutionPlan,
   type LedgerCheckpoint,
@@ -49,6 +51,7 @@ import {
 } from "./executor-evidence-store.js";
 import { ExecutionRequestMappingError } from "./execution-requests.js";
 import { loadOfferExecutionEvidence, loadVerifiedOfferResults } from "./offer-evidence.js";
+import { createProjectDocumentReader } from "./project-files.js";
 import { createExecutorTransactionPortAdapter, ExecutorTransactionAdapterError } from "./executor-transaction-adapter.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
 import { CLI_EXIT_CODES, type CliExitCode } from "./exit-codes.js";
@@ -196,6 +199,7 @@ const VALUE_TAKING_FLAGS: ReadonlySet<string> = new Set([
   "--checkpoint",
   "--write-checkpoint",
   "--evidence-store",
+  "--profile",
 ]);
 
 /**
@@ -390,7 +394,24 @@ export async function runCli(
         ? "  [warning:SEED_DEPRECATED] 'reseed seed' is deprecated; use 'reseed apply' instead."
         : undefined;
 
-    const rawManifest = await readManifestJsonFile(parsed.manifestPath);
+    let rawManifest = await readManifestJsonFile(parsed.manifestPath);
+    const isProject = typeof rawManifest === "object" && rawManifest !== null &&
+      !Array.isArray(rawManifest) && (rawManifest as Record<string, unknown>)["kind"] === "reseed-project";
+    if (isProject) {
+      try {
+        const reader = await createProjectDocumentReader(parsed.manifestPath);
+        rawManifest = (await resolveProjectProfile(rawManifest, parsed.profile, reader)).manifest;
+      } catch (error) {
+        if (error instanceof ProjectResolutionError) {
+          throw new CliOperationError(CLI_EXIT_CODES.VALIDATION_ERROR, error.code, error.message);
+        }
+        throw error;
+      }
+    } else if (parsed.profile !== undefined || parsed.command === "resolve") {
+      throw new CliOperationError(
+        CLI_EXIT_CODES.VALIDATION_ERROR, "PROJECT_REQUIRED", "Profile resolution requires a reseed project file.",
+      );
+    }
     const schemaRes = validateManifestSchema(rawManifest);
     if (!schemaRes.ok) {
       const payload = {
@@ -437,6 +458,14 @@ export async function runCli(
     }
 
     const resolved = refRes.resolved;
+    if (parsed.command === "resolve") {
+      const payload = {
+        ok: true, command: "resolve", exitCode: CLI_EXIT_CODES.SUCCESS,
+        profile: parsed.profile, network: resolved.manifest.network, manifest: resolved.manifest, diagnostics: [],
+      };
+      emitOutput(io, parsed.json, payload, [JSON.stringify(resolved.manifest, null, 2)], false);
+      return CLI_EXIT_CODES.SUCCESS;
+    }
     if (parsed.command === "validate") {
       const summary = {
         accounts: resolved.accounts.length,

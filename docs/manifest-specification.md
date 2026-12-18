@@ -364,3 +364,14 @@ Adjust `fileMatch` to your manifest filenames and `url` relative to your setting
 |---|---|---|
 | `2` | Current | [Schema v2](../schemas/reseed.manifest.v2.schema.json) adds optional offer declarations. |
 | `1` | Supported | [Schema v1](../schemas/reseed.manifest.v1.schema.json) keeps its existing resource set through path payments. |
+
+## Project profiles
+
+A [project](../examples/projects/basic/reseed.json) selects a manifest base and an explicit network per profile. The [project schema](../schemas/reseed.project.v1.schema.json) describes the configuration. See [ADR-0013](adr/0013-project-profiles.md) for merge and security rules.
+
+```bash
+reseed resolve examples/projects/basic/reseed.json --profile local --json
+reseed plan examples/projects/basic/reseed.json --profile test --json
+```
+
+The same `--profile` selection works with `validate`, `verify` and `apply`. Imports concatenate resource arrays in order. An overlay replaces each root field it supplies, including entire arrays. Conflicting imports, duplicate identities, cycles and paths escaping the project directory fail. Public string variables use `${NAME}` and profile values override project values. Seed configuration cannot use substitutions. Keep secrets in the existing execution-time environment variable, outside project files.

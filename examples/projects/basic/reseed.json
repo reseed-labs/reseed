@@ -1,0 +1,10 @@
+{
+  "kind": "reseed-project",
+  "version": 1,
+  "base": "manifests/base.json",
+  "variables": { "ASSET_CODE": "USD" },
+  "profiles": {
+    "local": { "network": "quickstart", "overlay": "environments/local.json" },
+    "test": { "network": "testnet", "overlay": "environments/test.json", "variables": { "ASSET_CODE": "TEST" } }
+  }
+}
