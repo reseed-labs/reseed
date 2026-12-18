@@ -114,7 +114,9 @@ describe("offer evidence from TransactionResult XDR", () => {
     xdr.ManageSellOfferResult.manageSellOfferUnderfunded(),
   ));
 
-  it("selects only the requested operation and keeps the operation kind", () => {
+  // A passive creation can return a managed sell arm. Keep the wire
+  // discriminant even on a passive entry and check signed intent separately.
+  it("preserves the result arm and passive flag at the requested index", () => {
     const encoded = result([sell, buy, passive]);
     const offer = decodeOfferEntryBase64(xdr.LedgerEntryData.offer(entry()).toXdr("base64"));
     expect(decodeOfferResultBase64(encoded, 0)).toEqual({ operationType: "manageSellOffer", effect: "created", offer });
