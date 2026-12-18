@@ -22,7 +22,7 @@ The updated roadmap retains Phases 8–20 and adds an extended exploration track
 | 10 | Implemented on open stack | [Audit](phase-10-audit.md), PR #204. Profiles, overlays, imports and variables exist. Safe profile inheritance was added in #207. |
 | 11 | Implemented on open stack | [Audit](phase-11-audit.md), PR #205. Preview, comparison, validation, duplicate warnings, funding and partial fee estimates. Network costs remain estimates. |
 | 12 | Implemented on feature branch | [Phase 12 audit](phase-12-audit.md) covers recovery inspection, migration, evidence export, durable identities and safe resume. Pending merge and CI. |
-| 13 | Partial | Existing validate, plan, apply and verify commands. Project initialization, diff, status, doctor and export workflows remain to be assessed or implemented. |
+| 13 | Implemented on feature branch | [Phase 13 audit](phase-13-audit.md) covers project initialization, diff, status, doctor and export alongside existing commands. Pending merge and CI. |
 | 14 | Partial | Repository CI and disposable Quickstart workflows exist. Reusable consumer workflows, safe testnet jobs and artifact guidance remain. |
 | 15 | Planned | Packages currently private. Packaging, compatibility, release automation, versioning and migration guidance remain. |
 | 16 | Partial | Lockfile, dependency review, audit, CodeQL and security policy exist. Compatibility matrix, SBOM and release provenance remain. |
@@ -46,4 +46,4 @@ The roadmap uses exploratory wording for advanced operations. Any expansion of t
 
 ## Follow-up
 
-The Phase 10 inheritance gap was implemented after this assessment. See the [Phase 10 audit](phase-10-audit.md). The [Phase 12 audit](phase-12-audit.md) records subsequent recovery implementation. Phase 13 is next.
+The Phase 10 inheritance gap was implemented after this assessment. See the [Phase 10 audit](phase-10-audit.md). The [Phase 12 audit](phase-12-audit.md) records subsequent recovery implementation. Phase 13 is documented in its [audit](phase-13-audit.md). Phase 14 is next.

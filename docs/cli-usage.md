@@ -223,3 +223,26 @@ reseed recover --network testnet --evidence-store evidence.json --resolve --rpc-
 The default recovery mode and `--dry-run` only inspect. `--migrate` atomically upgrades the local store to v2. `--resolve` queries RPC and records only matching terminal outcomes. It can also confirm the existence of a previously requested Friendbot account. Neither operation submits transactions. The commands return 0 on a successful inspection or update, 2 for invalid arguments, and 4 for file, integrity or RPC errors. An unresolved attempt can remain after a successful inspection. Inspect the report before resuming with `apply` and the same store.
 
 A checksum detects accidental corruption and does not authenticate the store. Keep backups and protect exported public metadata. If RPC retention has expired or evidence is contradictory, investigate manually. Do not delete the journal to force a replay. A confirmed claimable balance that is no longer present is not recreated. Predicate checks use the latest observed ledger close time, which may advance before transaction inclusion. See [ADR-0015](adr/0015-recovery-evidence.md).
+
+## Project tooling
+
+```bash
+reseed init my-project --network quickstart
+reseed validate my-project/reseed.json --profile default
+reseed export my-project/reseed.json --profile default
+reseed diff my-project/reseed.json --profile default --compare other-manifest.json
+reseed diff examples/projects/basic/reseed.json --profile local --compare-profile local-dev --json
+reseed status my-project/reseed.json --profile default --rpc-url "$RPC_URL" --json
+reseed doctor
+reseed doctor --network quickstart --rpc-url "$RPC_URL" --json
+```
+
+| Command | Input and output | Exit behavior |
+|---|---|---|
+| `init` | A new directory and supported `--network`. Creates a manifest and project file with an explicit `default` profile and an environment seed reference. | 0 on creation, 2 for invalid arguments, 4 for filesystem failure. Existing directories are never overwritten. |
+| `diff` | A manifest or selected project profile and exactly one of `--compare <manifest>` or `--compare-profile <name>`. Reports added, removed and changed steps on the same network. | 0 on comparison, 2 for invalid flags, 3 for invalid or incompatible plans, 4 for file errors. |
+| `status` | A manifest or selected profile and optional RPC URL. Reads live ledger state and reports step status and reasons. | Uses the same codes as `verify`, including 5 for nonconvergence, 6 for detected reset and 4 for RPC errors. |
+| `export` | A manifest or selected profile. Prints the validated resolved manifest; `--json` wraps it in a result object. Inline test seeds are refused. | 0 on success, 2 for invalid flags, 3 for validation errors, 4 for file errors. |
+| `doctor` | Checks the Node runtime. With `--network` and `--rpc-url`, also checks RPC network identity. | 0 when checks pass, 2 for invalid arguments, 4 when a check fails. |
+
+Project files require explicit profile selection. Comparisons never submit transactions. `status` is read-only and cannot write a checkpoint. For evidence export, use `inspect --export --json` as described in the recovery section. A failed initialization can leave a partially created directory for inspection.

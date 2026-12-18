@@ -48,6 +48,10 @@ it("recovers a created balance by durable identity and does not recreate it afte
     await run(apply, true);
     await instance.waitForNextLedgers((await rpc.getLatestLedger()).sequence + 2);
     await run(recover);
+    const doctor = await run(["doctor", "--network", "quickstart", "--rpc-url", instance.rpcUrl]);
+    expect(doctor["ok"]).toBe(true);
+    const status = await run(["status", manifestPath, "--rpc-url", instance.rpcUrl, "--evidence-store", evidencePath]);
+    expect(status).toMatchObject({ command: "status", signed: false, submitted: false });
     const exported = async () => run(["inspect", "--export", "--network", "quickstart", "--evidence-store", evidencePath]);
     const first = await exported();
     const evidence = first["exportedEvidence"] as { history: { attempts: { stage: string; claimableBalanceIdHex?: string }[] } };

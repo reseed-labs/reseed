@@ -57,6 +57,7 @@ import {
 import { ExecutionRequestMappingError } from "./execution-requests.js";
 import { loadOfferExecutionEvidence, loadVerifiedOfferResults } from "./offer-evidence.js";
 import { createProjectDocumentReader } from "./project-files.js";
+import { checkRuntime, initializeProject } from "./project-tooling.js";
 import { recoverClaimableBalanceIds } from "./claimable-evidence.js";
 import { recordRecoveryObservations } from "./recovery-resolution.js";
 import { formatExecutionPlanPreview } from "./plan-preview.js";
@@ -400,8 +401,36 @@ export async function runCli(
       return CLI_EXIT_CODES.SUCCESS;
     }
 
-    activeCommand = parsed.command;
     jsonRequested = parsed.json;
+    if (parsed.kind === "init") {
+      activeCommand = "init";
+      const files = await initializeProject(parsed.directory, parsed.network);
+      emitOutput(io, parsed.json, { ok: true, command: "init", exitCode: 0, network: parsed.network, files },
+        files.map((file) => `Created ${file}`), false);
+      return CLI_EXIT_CODES.SUCCESS;
+    }
+    if (parsed.kind === "doctor") {
+      activeCommand = "doctor";
+      const checks: { name: string; ok: boolean; detail: string }[] = [
+        { name: "node", ok: checkRuntime(), detail: `Node ${process.versions.node}; requires >=22.12.0.` },
+      ];
+      if (parsed.rpcUrl !== undefined && parsed.network !== undefined) {
+        try {
+          const { client } = createSafeRpcClient(createRpcClient, parsed.network, parsed.rpcUrl);
+          const network = await client.getNetwork();
+          assertNotMainnetPassphrase(network.passphrase);
+          assertNetworkPassphraseMatches(parsed.network, network.passphrase);
+          checks.push({ name: "rpc", ok: true, detail: "RPC network passphrase matches the selected network." });
+        } catch {
+          checks.push({ name: "rpc", ok: false, detail: "RPC unavailable or network verification failed." });
+        }
+      }
+      const exitCode = checks.every((check) => check.ok) ? CLI_EXIT_CODES.SUCCESS : CLI_EXIT_CODES.RPC_OR_IO_ERROR;
+      emitOutput(io, parsed.json, { ok: exitCode === 0, command: "doctor", exitCode, checks },
+        checks.map((check) => `${check.ok ? "OK" : "FAIL"} ${check.name}: ${check.detail}`), exitCode !== 0);
+      return exitCode;
+    }
+    activeCommand = parsed.command;
 
     if (parsed.kind === "evidence") {
       const store = createFilesystemExecutorEvidenceStore({
@@ -476,6 +505,7 @@ export async function runCli(
         : undefined;
 
     let rawManifest = await readManifestJsonFile(parsed.manifestPath);
+    const projectDocument = rawManifest;
     const isProject = typeof rawManifest === "object" && rawManifest !== null &&
       !Array.isArray(rawManifest) && (rawManifest as Record<string, unknown>)["kind"] === "reseed-project";
     if (isProject) {
@@ -539,9 +569,13 @@ export async function runCli(
     }
 
     const resolved = refRes.resolved;
-    if (parsed.command === "resolve") {
+    if (parsed.command === "resolve" || parsed.command === "export") {
+      if (resolved.manifest.seed?.mode === "inlineTestSeed") {
+        throw new CliOperationError(CLI_EXIT_CODES.VALIDATION_ERROR, "INLINE_SEED_EXPORT_REFUSED",
+          "Inline test seeds cannot be exported. Use an environment seed reference.");
+      }
       const payload = {
-        ok: true, command: "resolve", exitCode: CLI_EXIT_CODES.SUCCESS,
+        ok: true, command: parsed.command, exitCode: CLI_EXIT_CODES.SUCCESS,
         profile: parsed.profile, network: resolved.manifest.network, manifest: resolved.manifest, diagnostics: [],
       };
       emitOutput(io, parsed.json, payload, [JSON.stringify(resolved.manifest, null, 2)], false);
@@ -606,15 +640,21 @@ export async function runCli(
     const plan = planRes.plan;
 
     // `plan`: static deterministic DAG plan + optional reset check if `--checkpoint` is explicitly supplied.
-    if (parsed.command === "plan") {
+    if (parsed.command === "plan" || parsed.command === "diff") {
       let comparison: ReturnType<typeof compareExecutionPlans> | undefined;
-      if (parsed.comparePath !== undefined) {
-        const other = await readManifestJsonFile(parsed.comparePath);
+      if (parsed.comparePath !== undefined || parsed.compareProfile !== undefined) {
         try {
+          if ((parsed.compareProfile !== undefined && !isProject) ||
+            (parsed.compareProfile === undefined && parsed.comparePath === undefined)) throw new Error("Comparison required.");
+          const other = parsed.compareProfile !== undefined
+            ? (await resolveProjectProfile(projectDocument, parsed.compareProfile,
+                await createProjectDocumentReader(parsed.manifestPath))).manifest
+            : await readManifestJsonFile(parsed.comparePath ?? "");
           comparison = compareExecutionPlans(plan, validateAndBuildExecutionPlan(other));
-        } catch {
+        } catch (error) {
+          if (error instanceof CliOperationError) throw error;
           throw new CliOperationError(CLI_EXIT_CODES.VALIDATION_ERROR, "PLAN_COMPARISON_INVALID",
-            "Comparison requires a valid standalone manifest on the same network.");
+            "Comparison requires a valid manifest or project profile on the same network.");
         }
       }
       let resetDetection: ResetDetectionResult | undefined;
@@ -646,7 +686,7 @@ export async function runCli(
         resetDetection !== undefined ? toStructuredDiagnostics(resetDetection.diagnostics) : [];
       const payload = {
         ok: exitCode === CLI_EXIT_CODES.SUCCESS,
-        command: "plan",
+        command: parsed.command,
         exitCode,
         network: plan.network,
         ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
@@ -739,7 +779,7 @@ export async function runCli(
           ]
         : [];
 
-    if (parsed.command === "verify") {
+    if (parsed.command === "verify" || parsed.command === "status") {
       let exitCode: CliExitCode;
       if (isResetBlockingStatus(report.resetDetection)) {
         exitCode = CLI_EXIT_CODES.RESET_DETECTED;
@@ -789,7 +829,7 @@ export async function runCli(
 
       const payload = {
         ok: exitCode === CLI_EXIT_CODES.SUCCESS,
-        command: "verify",
+        command: parsed.command,
         exitCode,
         signed: false,
         submitted: false,
