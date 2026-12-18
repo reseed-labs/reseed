@@ -76,7 +76,9 @@ export function bindOfferEvidence(input: OfferEvidenceInput): DecodedOfferResult
   const result = decodeOfferResultBase64(observation.resultXdr, input.operationIndex);
   const matchingArm = result.operationType === input.expectedOperation ||
     (input.expectedOperation === "createPassiveSellOffer" && result.operationType === "manageSellOffer");
-  if (!matchingArm || (result.effect !== "deleted" && (
+  const matchingEffect = result.effect === "deleted" ||
+    (input.expectedOfferId === "0" ? result.effect === "created" : result.effect === "updated");
+  if (!matchingArm || !matchingEffect || (result.effect !== "deleted" && (
     result.offer.sellerId !== input.expectedSeller ||
     (input.expectedOfferId !== "0" && result.offer.offerId !== input.expectedOfferId) ||
     (input.expectedOperation === "createPassiveSellOffer" && (result.offer.flags & 1) === 0)

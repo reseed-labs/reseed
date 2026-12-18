@@ -14,6 +14,8 @@ import {
   type DecodedAccountEntry,
   type DecodedContractDataEntry,
   type DecodedTrustlineEntry,
+  type DecodedOfferEntry,
+  type DecodedOfferResult,
   type IssuedAssetRef,
   type RpcHealth,
   type RpcLatestLedger,
@@ -89,6 +91,8 @@ export interface LedgerStateReader {
   getClaimableBalance?(
     balanceIdHex: string,
   ): Promise<LedgerClaimableBalanceObservation | null>;
+  /** Exact-key lookup only. */
+  getOffer?(sellerId: string, offerId: string): Promise<DecodedOfferEntry | null>;
 }
 
 /**
@@ -194,6 +198,10 @@ export interface ReconcileExecutionPlanOptions {
    * reconciles as `unknown`.
    */
   readonly predictedClaimableBalanceIds?: ReadonlyMap<string, string>;
+  /** Results bound to recorded attempts by the caller using bindOfferEvidence.
+   * Missing evidence never authorizes creation or replay.
+   */
+  readonly verifiedOfferResults?: ReadonlyMap<string, DecodedOfferResult>;
   /** Optional prior ledger checkpoint for integrated reset detection. */
   readonly previousCheckpoint?: LedgerCheckpoint;
 }
@@ -1055,10 +1063,70 @@ export async function reconcileExecutionPlan(
 
     switch (step.kind) {
       case "offer":
-        status = "unknown";
-        reasons.push("Offer identity requires verified transaction result evidence.");
-        action = stepAction(step, "none", "Offer execution is unavailable until evidence binding is implemented.");
+      {
+        const evidence = options.verifiedOfferResults?.get(step.id);
+        const seller = accountAddressByAlias.get(step.offer.seller);
+        const intent = step.offer;
+        if (evidence === undefined || seller === undefined || reader.getOffer === undefined) {
+          reasons.push("Verified offer result, seller address or exact ledger reader unavailable.");
+          break;
+        }
+        const armMatches = evidence.operationType === intent.type ||
+          (intent.type === "createPassiveSellOffer" && evidence.operationType === "manageSellOffer");
+        if (!armMatches || evidence.effect === "deleted") {
+          reasons.push("Offer result has no standing identity for this intent.");
+          break;
+        }
+        const recorded = evidence.offer;
+        const creating = intent.type === "createPassiveSellOffer" || intent.offerId === "0";
+        if (evidence.effect !== (creating ? "created" : "updated")) {
+          reasons.push("Offer result effect differs from the declared operation.");
+          break;
+        }
+        if (recorded.sellerId !== seller ||
+            (intent.type !== "createPassiveSellOffer" && intent.offerId !== "0" && recorded.offerId !== intent.offerId)) {
+          reasons.push("Offer result identity differs from the declared seller or target.");
+          break;
+        }
+        try {
+          const observed = await reader.getOffer(seller, recorded.offerId);
+          if (observed === null || observed.sellerId !== seller || observed.offerId !== recorded.offerId) {
+            reasons.push("Standing offer is absent or its identity does not match. Replay is unsafe.");
+            break;
+          }
+          const matchesAsset = (
+            ref: typeof intent.resolvedSelling,
+            actual: DecodedOfferEntry["selling"],
+          ): boolean => ref.kind === "native" ? actual.type === "native" :
+            actual.type === "issued" && actual.code === ref.asset.code &&
+              actual.issuer === accountAddressByAlias.get(ref.asset.issuer);
+          const n = BigInt(intent.price.numerator);
+          const d = BigInt(intent.price.denominator);
+          const buy = intent.type === "manageBuyOffer";
+          const priceMatches = buy
+            ? BigInt(observed.price.n) * n === BigInt(observed.price.d) * d
+            : BigInt(observed.price.n) * d === BigInt(observed.price.d) * n;
+          const amount = decimalAmountToStroops(buy ? intent.buyAmount : intent.amount);
+          const amountMatches = buy
+            ? BigInt(observed.amountStroops) * BigInt(observed.price.n) === amount * BigInt(observed.price.d)
+            : BigInt(observed.amountStroops) === amount;
+          if (matchesAsset(intent.resolvedSelling, observed.selling) &&
+              matchesAsset(intent.resolvedBuying, observed.buying) && priceMatches && amountMatches &&
+              (intent.type !== "createPassiveSellOffer" || (observed.flags & 1) !== 0)) {
+            status = "present";
+            resolvedTargetAddress = recorded.offerId;
+            reasons.push("Verified offer identity and exact standing terms match.");
+          } else {
+            reasons.push("Standing terms differ or the offer partially filled. Automatic replay is unsafe.");
+          }
+        } catch (error) {
+          reasons.push(`Offer observation failed: ${sanitizeErrorMessage(error instanceof Error ? error.message : "RPC error")}.`);
+          diagnostics.push(createReconciliationDiagnostic(
+            "error", "RPC_OBSERVATION_FAILED", step.id, step.path, "Exact offer lookup failed.",
+          ));
+        }
         break;
+      }
       case "account": {
         const accountId = accountAddressByAlias.get(step.account.alias);
         resolvedTargetAddress = accountId;
