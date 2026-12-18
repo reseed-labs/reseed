@@ -1,5 +1,6 @@
 import {
   buildExecutionPlan,
+  buildExecutionPlanPreview,
   inspectNetworkForReset,
   isUnresolvedAttemptStage,
   reconcileExecutionPlan,
@@ -52,6 +53,7 @@ import {
 import { ExecutionRequestMappingError } from "./execution-requests.js";
 import { loadOfferExecutionEvidence, loadVerifiedOfferResults } from "./offer-evidence.js";
 import { createProjectDocumentReader } from "./project-files.js";
+import { formatExecutionPlanPreview } from "./plan-preview.js";
 import { createExecutorTransactionPortAdapter, ExecutorTransactionAdapterError } from "./executor-transaction-adapter.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
 import { CLI_EXIT_CODES, type CliExitCode } from "./exit-codes.js";
@@ -550,6 +552,7 @@ export async function runCli(
         wave: s.wave,
         dependsOn: s.dependsOn,
       }));
+      const preview = buildExecutionPlanPreview(plan);
       const diagnostics =
         resetDetection !== undefined ? toStructuredDiagnostics(resetDetection.diagnostics) : [];
       const payload = {
@@ -560,15 +563,13 @@ export async function runCli(
         ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
         waveCount: plan.waveCount,
         steps: planSteps,
+        preview,
         ...(resetDetection !== undefined ? { resetDetection } : {}),
         diagnostics,
       };
       const humanLines = [
         `Plan built for network "${plan.network}": ${String(plan.steps.length)} step(s) across ${String(plan.waveCount)} wave(s).`,
-        ...plan.steps.map(
-          (s) =>
-            `  [wave ${String(s.wave)}] ${s.id} (${s.kind})${s.dependsOn.length > 0 ? ` <- [${s.dependsOn.join(", ")}]` : ""}`,
-        ),
+        ...formatExecutionPlanPreview(preview),
         ...(resetDetection !== undefined ? formatResetSectionHuman(resetDetection) : []),
       ];
       emitOutput(io, parsed.json, payload, humanLines, exitCode !== CLI_EXIT_CODES.SUCCESS);
@@ -1603,6 +1604,7 @@ export async function runCli(
       });
     }
 
+    const preview = buildExecutionPlanPreview(plan, remainingReport.steps);
     const payload = {
       ok: exitCode === CLI_EXIT_CODES.SUCCESS,
       command: parsed.command,
@@ -1613,6 +1615,7 @@ export async function runCli(
       network: remainingReport.network,
       ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
       summary: remainingReport.summary,
+      preview,
       friendbotExecutions,
       unsignedTransactions,
       ...(remainingReport.currentCheckpoint !== undefined
@@ -1626,6 +1629,7 @@ export async function runCli(
 
     const humanLines = [
       `${executionNoun} (${mode}, signed=false, submitted=false, network=${remainingReport.network}): present=${String(remainingReport.summary.present)}, missing=${String(remainingReport.summary.missing)}, drifted=${String(remainingReport.summary.drifted)}, unknown=${String(remainingReport.summary.unknown)}.`,
+      ...formatExecutionPlanPreview(preview),
       ...friendbotExecutions.map(
         (f) =>
           `  - Friendbot ${f.stepId}: ${f.status}${f.error !== undefined ? ` (${f.error})` : ""}`,

@@ -197,3 +197,11 @@ export {
   type ProjectDocumentReader,
   type ResolvedProject,
 } from "./project.js";
+
+export {
+  buildExecutionPlanPreview,
+  type ExecutionPlanPreview,
+  type PreviewDisposition,
+  type PreviewRisk,
+  type PreviewStep,
+} from "./plan-preview.js";

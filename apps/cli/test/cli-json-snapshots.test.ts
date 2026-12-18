@@ -346,6 +346,7 @@ describe("CLI --json output snapshots", () => {
       "network",
       "waveCount",
       "steps",
+      "preview",
       "diagnostics",
     ]);
     const steps = payload["steps"];
@@ -354,8 +355,11 @@ describe("CLI --json output snapshots", () => {
       (steps as readonly { readonly id: string }[]).map((step) => step.id),
     ).toEqual(["account:deployer", "account:issuer", "asset:usdc", "trustline:0"]);
     expect(readJsonOutput(secondCapture)["steps"]).toEqual(steps);
+    expect(readJsonOutput(secondCapture)["preview"]).toEqual(payload["preview"]);
+    const { preview, ...legacyPayload } = payload;
+    expect(preview).toMatchObject({ observation: "static", summary: { stepCount: 4 } });
     expectNoSecretLeakage(firstCapture);
-    expect(payload).toMatchInlineSnapshot(`
+    expect(legacyPayload).toMatchInlineSnapshot(`
       {
         "command": "plan",
         "diagnostics": [],

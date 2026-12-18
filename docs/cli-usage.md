@@ -196,3 +196,9 @@ reseed plan examples/projects/basic/reseed.json --profile test
 ```
 
 `resolve` validates the selected profile offline and prints the resulting manifest. The same selection is available to `validate`, `plan`, `verify` and `apply`. See [ADR-0013](adr/0013-project-profiles.md) for import, overlay and variable rules.
+
+## Execution previews
+
+`plan --json` includes a `preview` with step descriptions, dependencies, risk reasons, grouping, funding and transaction upper bounds. Terminal output renders the same information. Plain planning is offline. `apply --dry-run --json` includes the reconciled preview alongside unsigned transactions.
+
+The preview distinguishes intended work from observed state. Payment settlement requires evidence and SAC deployment is unsupported in live execution. Counts exclude Friendbot and may change after reconciliation. An atomic account-options transaction has a ledger-dependent operation count. Funding totals cover declared starting balances only, excluding fees, reserves, liabilities and existing balances. See [ADR-0014](./adr/0014-execution-preview.md).
