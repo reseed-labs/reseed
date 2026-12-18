@@ -63,7 +63,7 @@ Reseed is pre-1.0. Until a maintainer explicitly approves a release, nothing is 
 
 - Dependabot proposes weekly npm and GitHub Actions updates (`.github/dependabot.yml`, limit 5 open PRs each). Review the manifest **and** lockfile diff; never merge a lockfile-skipping bump.
 - `@stellar/stellar-sdk` is exact-pinned in `packages/stellar` (the sole SDK boundary). Treat SDK bumps as boundary changes: full `npm run check`, build, and Quickstart E2E must pass.
-- `typescript` major bumps (blocked on `typescript-eslint` peer support) and `@types/node` major bumps (must stay aligned with the `node >=22.12.0` baseline) are deliberate toolchain migrations, not automatic updates — see the ignore rationale in `.github/dependabot.yml`.
+- `typescript` major bumps (blocked on `typescript-eslint` peer support) and `@types/node` major bumps (must stay aligned with the `node >=22.13.0` baseline) are deliberate toolchain migrations, not automatic updates — see the ignore rationale in `.github/dependabot.yml`.
 - After any update: `npm ci`, `npm run check`, `npm run build`, and `npm audit` clean (or exceptions recorded).
 
 ## 3. Out of scope here

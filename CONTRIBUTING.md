@@ -27,7 +27,7 @@ labeled as test-only.
 
 ## Setup
 
-Requirements: Node.js `>= 22.12.0` and npm. Docker is required only for the
+Requirements: Node.js `>= 22.13.0` and npm. Docker is required only for the
 Quickstart E2E suite.
 
 ```bash
@@ -41,7 +41,7 @@ npm ci
    ```bash
    git clone https://github.com/reseed-labs/reseed.git
    cd reseed
-   node --version # must be >= 22.12.0 (see `engines` in package.json)
+   node --version # must be >= 22.13.0 (see `engines` in package.json)
    npm ci
    ```
 
@@ -91,7 +91,7 @@ npm ci
 - E2E cannot start containers: confirm the Docker daemon is running, then
   see [docs/quickstart-ci.md](docs/quickstart-ci.md) for the pinned image
   and cleanup behavior.
-- Node version errors: `node --version` must be `>= 22.12.0`.
+- Node version errors: `node --version` must be `>= 22.13.0`.
 - Windows path quoting and separators: see the path notes in
   [docs/cli-usage.md](docs/cli-usage.md).
 

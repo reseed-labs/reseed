@@ -12,7 +12,7 @@ Reseed is RPC-only (plus Friendbot funding on supported test networks), supports
 
 ### Prerequisites
 
-- Node.js `>= 22.12.0`
+- Node.js `>= 22.13.0` for development, `>= 22.12.0` for packaged runtime
 - Docker (only for the local Quickstart container and the E2E suite)
 
 ### 1. Install and build

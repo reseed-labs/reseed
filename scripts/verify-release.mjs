@@ -18,6 +18,10 @@ function run(args, cwd = root) {
 try {
   run([npm, "run", "release:pack", "--", "--output", output]);
   const manifest = JSON.parse(await readFile(join(output, "release-manifest.json"), "utf8"));
+  const repeat = join(scratch, "repeat");
+  run([npm, "run", "release:pack", "--", "--output", repeat]);
+  const second = JSON.parse(await readFile(join(repeat, "release-manifest.json"), "utf8"));
+  if (JSON.stringify(manifest) !== JSON.stringify(second)) throw new Error("Repeated archive hashes differ.");
   for (const item of manifest.artifacts) {
     const hash = createHash("sha256").update(await readFile(join(output, item.filename))).digest("hex");
     if (hash !== item.sha256) throw new Error("Archive checksum mismatch.");
