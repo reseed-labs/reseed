@@ -8,7 +8,7 @@ All commands target `quickstart`, `testnet`, and `futurenet` exclusively (mainne
 
 ### `reseed validate <manifest.json>`
 
-Validates manifest v1 JSON syntax, schema rules, mainnet refusal, and cross-resource references offline.
+Validates v1 and v2 JSON syntax, schema rules, mainnet refusal, and cross-resource references offline. Version 2 supports [offer declarations](../../docs/manifest-specification.md#413-offers-v2-only) for validation only. A nonempty `offers` list blocks the entire plan with exit `3`.
 
 ```bash
 reseed validate manifest.json

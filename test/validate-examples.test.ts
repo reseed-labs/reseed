@@ -47,6 +47,7 @@ describe("validate:examples automation", () => {
     expect(run.stdout).toContain("validate:examples passed");
     expect(run.stdout).toContain("examples/manifests/valid-minimal.json");
     expect(run.stdout).toContain("examples/manifests/valid-full.json");
+    expect(run.stdout).toContain("examples/manifests/valid-offers.json");
     expect(run.stdout).toContain("examples/manifests/invalid-network.json");
     expect(run.stdout).toContain("examples/manifests/invalid-account-reference.json");
     expect(run.stdout).toContain("examples/recipes/asset-and-sac.manifest.json");

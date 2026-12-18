@@ -529,6 +529,19 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
   }
 
   const canonical = refCheck.resolved;
+  // ADR-0012: never drop declarations from a plan while offer execution is unavailable.
+  if (canonical.offers.length > 0) {
+    return {
+      ok: false,
+      diagnostics: [
+        createPlanDiagnostic(
+          "PLAN_UNSUPPORTED_RESOURCE",
+          "offers",
+          "Offer declarations support validation only. No resources in this manifest can be planned or applied.",
+        ),
+      ],
+    };
+  }
   const draftSteps: DraftStep[] = [];
 
   // Index declared active trustlines by `(accountAlias, canonicalAssetIdentity)` and collect missing payment prerequisite errors.
@@ -1033,7 +1046,7 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
 /**
  * Validates, resolves, and builds a deterministic {@link ExecutionPlan} from a
  * raw manifest payload, throwing {@link ManifestValidationError} on schema/reference
- * errors or {@link PlanBuildError} on DAG dependency errors.
+ * errors or {@link PlanBuildError} on unsupported resources or DAG dependency errors.
  */
 export function validateAndBuildExecutionPlan(rawManifest: unknown): ExecutionPlan {
   const resolved = validateAndResolveManifest(rawManifest);

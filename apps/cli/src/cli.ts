@@ -443,6 +443,7 @@ export async function runCli(
         trustlines: resolved.trustlines.length,
         payments: resolved.payments.length,
         sacs: resolved.sacs.length,
+        ...(resolved.manifest.version === 2 ? { offers: resolved.offers.length } : {}),
       };
       const payload = {
         ok: true,
@@ -459,6 +460,9 @@ export async function runCli(
         payload,
         [
           `Manifest valid (v${String(resolved.manifest.version)}, network: ${resolved.manifest.network}): ${String(summary.accounts)} account(s), ${String(summary.assets)} asset(s), ${String(summary.trustlines)} trustline(s), ${String(summary.payments)} payment(s), ${String(summary.sacs)} SAC(s).`,
+          ...(resolved.offers.length > 0
+            ? [`Validated ${String(resolved.offers.length)} offer${resolved.offers.length === 1 ? "" : "s"}. Planning and execution are unavailable for this manifest.`]
+            : []),
         ],
         false,
       );

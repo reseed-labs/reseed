@@ -60,9 +60,12 @@ Incompatible flags (for example `--dry-run` on `validate`/`verify`, or `--rpc-ur
 
 Performs offline JSON parsing, schema validation, mainnet refusal, and cross-resource reference resolution without touching environment secrets or RPC.
 
+Both manifest versions are supported. Version 2 adds [offer declarations](./manifest-specification.md#413-offers-v2-only) for offline validation. The v2 JSON result includes `summary.offers`. If the list contains any offers, `plan`, `verify`, `apply` and `seed` stop with `PLAN_UNSUPPORTED_RESOURCE` (exit `3`) before any RPC call or provisioning, even with `--dry-run` or `--allow-payments`.
+
 ```bash
 node apps/cli/dist/bin.js validate manifest.json
 node apps/cli/dist/bin.js validate --manifest manifest.json --json
+node apps/cli/dist/bin.js validate examples/manifests/valid-offers.json --json
 ```
 
 ### 3.2 `reseed plan`
@@ -144,7 +147,7 @@ node apps/cli/dist/bin.js apply manifest.json \
 | `0` | `SUCCESS` | Validation, plan, clean dry-run, converged verification, or converged Friendbot seed succeeded. |
 | `1` | `INTERNAL_ERROR` | Unexpected internal error (sanitized). |
 | `2` | `USAGE_ERROR` | Invalid CLI syntax, unknown command/flag, incompatible flag combination, or missing manifest path. |
-| `3` | `VALIDATION_ERROR` | Invalid manifest JSON syntax, schema error, mainnet refusal, reference error, DAG cycle/prerequisite error, or unsigned builder `VALIDATION_ERROR`. |
+| `3` | `VALIDATION_ERROR` | Invalid manifest JSON syntax, schema error, mainnet refusal, reference error, unsupported plan resource, DAG cycle/prerequisite error, or unsigned builder `VALIDATION_ERROR`. |
 | `4` | `RPC_OR_IO_ERROR` | Manifest/checkpoint file I/O failure, invalid checkpoint JSON/schema, RPC or Friendbot failure, network mismatch, missing/invalid `env` root seed, or builder `RPC_ERROR`. |
 | `5` | `RECONCILIATION_MISMATCH` | `verify` (or `apply`/`seed`) encountered `missing`, `drifted`, or `unknown` resources (including `PAYMENT_UNVERIFIABLE` and unactionable external accounts). |
 | `6` | `RESET_DETECTED` | `conflicting_history_detected` or `suspected_reset` detected against `--checkpoint`. |

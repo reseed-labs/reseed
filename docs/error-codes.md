@@ -98,6 +98,7 @@ All are `error` severity and map to exit `3`.
 | `INVALID_BUMP_SEQUENCE` | `@reseed/core` | error | `3` | Bump-sequence `bumpTo` is not an unsigned decimal string within int64 range. | [manifest-bump-trustline-flags.test.ts](../packages/core/test/manifest-bump-trustline-flags.test.ts) |
 | `INVALID_TRUSTLINE_FLAGS` | `@reseed/core` | error | `3` | Trustline flag map is empty, or `authorized` and `authorizedToMaintainLiabilities` are both true (mutually exclusive). | [manifest-bump-trustline-flags.test.ts](../packages/core/test/manifest-bump-trustline-flags.test.ts) |
 | `INVALID_PATH_PAYMENT` | `@reseed/core` | error | `3` | Path payment `path` exceeds the protocol's 5 intermediate assets. | [manifest-path-payments.test.ts](../packages/core/test/manifest-path-payments.test.ts) |
+| `INVALID_OFFER` | `@reseed/core` | error | `3` | An offer has an invalid ID or price component, or uses the same asset on both sides. | [manifest-offers.test.ts](../packages/core/test/manifest-offers.test.ts) |
 
 ### 4.2 Manifest resolver diagnostics
 
@@ -114,6 +115,7 @@ All are `error` severity and map to exit `3`.
 | `DUPLICATE_DATA_ENTRY` | `@reseed/core` | error | `3` | Data entry `(account, name)` is declared more than once (by alias or canonical identity). | [manifest-data-entries.test.ts](../packages/core/test/manifest-data-entries.test.ts) |
 | `DUPLICATE_CLAIMABLE_CLAIM` | `@reseed/core` | error | `3` | Claimable balance claim `(balance, claimant)` is declared more than once (by create alias/index or explicit BalanceID, and claimant alias or canonical identity). | [manifest-claimable-balances.test.ts](../packages/core/test/manifest-claimable-balances.test.ts) |
 | `DUPLICATE_TRUSTLINE_FLAGS` | `@reseed/core` | error | `3` | Trustline flag change `(issuer, trustor, asset)` is declared more than once (by canonical account/asset identities). | [manifest-bump-trustline-flags.test.ts](../packages/core/test/manifest-bump-trustline-flags.test.ts) |
+| `DUPLICATE_OFFER_TARGET` | `@reseed/core` | error | `3` | Two declarations target the same seller and positive offer ID. | [manifest-offers.test.ts](../packages/core/test/manifest-offers.test.ts) |
 | `DUPLICATE_SIGNER` | `@reseed/core` | error | `3` | Signer is declared more than once for an account. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `MISSING_REFERENCE` | `@reseed/core` | error | `3` | Alias/reference target does not exist. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `WRONG_RESOURCE_TYPE` | `@reseed/core` | error | `3` | Reference points at the wrong resource kind. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
@@ -129,6 +131,7 @@ All are `error` severity and map to exit `3`.
 | `PLAN_DEPENDENCY_CYCLE` | `@reseed/core` | error | `3` | Execution DAG contains a dependency cycle. | [planner.test.ts](../packages/core/test/planner.test.ts) |
 | `PLAN_MISSING_DEPENDENCY` | `@reseed/core` | error | `3` | A planned step depends on a node that is absent. | [planner.test.ts](../packages/core/test/planner.test.ts) |
 | `PLAN_INVALID_INPUT` | `@reseed/core` | error | `3` | Planner received malformed runtime input. | [planner.test.ts](../packages/core/test/planner.test.ts) |
+| `PLAN_UNSUPPORTED_RESOURCE` | `@reseed/core` | error | `3` | A nonempty `offers` array prevents the planner from building any part of the plan. | [manifest-version-compatibility.test.ts](../apps/cli/test/manifest-version-compatibility.test.ts) |
 
 ### 4.4 Reconciler diagnostics
 

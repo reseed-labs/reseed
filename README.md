@@ -101,7 +101,7 @@ Reseed is a strict three-layer TypeScript monorepo:
 
 ## Documentation
 
-- [Manifest Specification](./docs/manifest-specification.md) — Manifest v1 schema, validation rules, and resource types.
+- [Manifest Specification](./docs/manifest-specification.md) — v1 and v2 schemas, validation rules, and resource types. Version 2 adds offer declarations for offline validation only.
 - [CLI Usage Guide](./docs/cli-usage.md) — canonical `apply` (and deprecated `seed` alias) reference: flags, dry-run vs live execution, evidence store, checkpoints, reset recovery, and exit codes.
 - [Quickstart & CI Guide](./docs/quickstart-ci.md) — pinned Quickstart Docker setup, E2E execution, cleanup, and CI workflows.
 - [GitHub Actions Integration Design](./docs/github-actions-integration-design.md) — design note for a future CI validation action (implementation is Phase 14).

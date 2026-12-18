@@ -183,7 +183,7 @@ describe("CLI --json output snapshots", () => {
 
   it("snapshots a schema-error validate payload without a network field", async () => {
     const dir = await makeTempDir();
-    const manifest = { ...validManifest(), version: 2 };
+    const manifest = { ...validManifest(), version: 3 };
     const manifestPath = await writeManifest(dir, "schema-error.validate.json", manifest);
 
     const capture = captureIo();
@@ -201,7 +201,7 @@ describe("CLI --json output snapshots", () => {
         "diagnostics": [
           {
             "code": "UNSUPPORTED_VERSION",
-            "message": "Unsupported manifest version 2; expected 1.",
+            "message": "Unsupported manifest version 3; expected 1 or 2.",
             "path": "version",
             "phase": "schema",
             "severity": "error",

@@ -29,6 +29,7 @@ import {
   type ManifestClaimant,
   type ManifestDataEntry,
   type ManifestIssuedAsset,
+  type ManifestOffer,
   type ManifestPathPayment,
   type ManifestPayment,
   type ManifestSacDeclaration,
@@ -52,7 +53,7 @@ const MAX_HOME_DOMAIN_BYTES = 32;
 // validating asset codes via `@reseed/stellar`'s issued-asset guard.
 const DUMMY_FORMAT_VALID_ISSUER = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 
-const TOP_LEVEL_KEYS = new Set([
+const V1_KEYS = new Set([
   "version",
   "network",
   "seed",
@@ -68,6 +69,8 @@ const TOP_LEVEL_KEYS = new Set([
   "trustlineFlags",
   "pathPayments",
 ]);
+
+const V2_KEYS = new Set([...V1_KEYS, "offers"]);
 
 const ENV_SEED_KEYS = new Set(["mode", "envVar", "testOnly"]);
 const INLINE_SEED_KEYS = new Set(["mode", "value", "testOnly"]);
@@ -1969,14 +1972,14 @@ function validatePathPaymentsArray(
 
     let amountField: { readonly key: string; readonly value: string } | undefined;
     if (type === "strictSend") {
-      const sendAmount = requiredPositiveAmount(
+      const sendAmount = requiredAmount(
         item,
         "sendAmount",
         "path payment send amount",
         path,
         diagnostics,
       );
-      const destMin = requiredPositiveAmount(
+      const destMin = requiredAmount(
         item,
         "destMin",
         "path payment destination minimum",
@@ -1987,14 +1990,14 @@ function validatePathPaymentsArray(
         amountField = { key: "strictSend", value: `${sendAmount}|${destMin}` };
       }
     } else {
-      const sendMax = requiredPositiveAmount(
+      const sendMax = requiredAmount(
         item,
         "sendMax",
         "path payment send maximum",
         path,
         diagnostics,
       );
-      const destAmount = requiredPositiveAmount(
+      const destAmount = requiredAmount(
         item,
         "destAmount",
         "path payment destination amount",
@@ -2058,24 +2061,136 @@ function requiredAssetItem(
     : validateAssetRefOrNative(item[key], `${path}.${key}`, diagnostics);
 }
 
-function requiredPositiveAmount(
+function requiredAmount(
   item: Record<string, unknown>,
   key: string,
   label: string,
   path: string,
   diagnostics: ManifestDiagnostic[],
+  allowZero = false,
 ): string | undefined {
   return item[key] === undefined
     ? (addDiag(diagnostics, "MISSING_REQUIRED_FIELD", `${path}.${key}`, `Missing ${label}.`),
       undefined)
     : validateDecimalAmountField(
         item[key],
-        false,
+        allowZero,
         "INVALID_AMOUNT",
         `${path}.${key}`,
         label,
         diagnostics,
       );
+}
+
+const OFFER_FIELDS = ["alias", "type", "seller", "selling", "buying", "price"];
+const OFFER_KEYS: Record<ManifestOffer["type"], ReadonlySet<string>> = {
+  manageBuyOffer: new Set([...OFFER_FIELDS, "offerId", "buyAmount"]),
+  manageSellOffer: new Set([...OFFER_FIELDS, "offerId", "amount"]),
+  createPassiveSellOffer: new Set([...OFFER_FIELDS, "amount"]),
+};
+const OFFER_PRICE_KEYS = new Set(["numerator", "denominator"]);
+
+function validateOfferInteger(
+  value: unknown,
+  path: string,
+  field: "offerId" | "price",
+  diagnostics: ManifestDiagnostic[],
+): string | undefined {
+  const isId = field === "offerId";
+  if (value === undefined) {
+    addDiag(diagnostics, "MISSING_REQUIRED_FIELD", path, "Missing required offer field.");
+  } else if (typeof value !== "string") {
+    addDiag(diagnostics, "INVALID_TYPE", path, "Expected an integer decimal string.");
+  } else if (isId && value === "0") {
+    return value;
+  } else if (/^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= (isId ? MAX_INT64 : 2_147_483_647n)) {
+    return value;
+  } else {
+    addDiag(
+      diagnostics,
+      "INVALID_OFFER",
+      path,
+      isId
+        ? 'Use "0" for creation or a positive int64 offer ID without leading zeros.'
+        : "Expected a positive int32 price component without leading zeros.",
+    );
+  }
+  return undefined;
+}
+
+// Buy prices use selling units per unit bought. Sell prices use buying units
+// per unit sold. Preserve the submitted ratio, including non-reduced fractions.
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#manage-buy-offer
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#manage-sell-offer
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#create-passive-sell-offer
+function validateOffersArray(raw: unknown, diagnostics: ManifestDiagnostic[]): ManifestOffer[] {
+  if (raw === undefined) return [];
+  const items = asUnknownArray(raw);
+  if (items === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "offers", "Offers must be an array.");
+    return [];
+  }
+  const parsed: ManifestOffer[] = [];
+  for (const [index, item] of items.entries()) {
+    const path = `offers[${String(index)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(diagnostics, "INVALID_TYPE", path, "Offer must be an object.");
+      continue;
+    }
+    const type = item["type"];
+    if (type !== "manageBuyOffer" && type !== "manageSellOffer" && type !== "createPassiveSellOffer") {
+      addDiag(
+        diagnostics,
+        type === undefined ? "MISSING_REQUIRED_FIELD" : "INVALID_ENUM",
+        `${path}.type`,
+        "Expected manageBuyOffer, manageSellOffer or createPassiveSellOffer.",
+      );
+      continue;
+    }
+    rejectUnknownKeys(item, OFFER_KEYS[type], path, diagnostics);
+    const alias = requiredAlias(item, "alias", "offer alias", path, diagnostics);
+    const seller = requiredAlias(item, "seller", "offer seller", path, diagnostics);
+    const selling = requiredAssetItem(item, "selling", "selling asset", path, diagnostics);
+    const buying = requiredAssetItem(item, "buying", "buying asset", path, diagnostics);
+    if (selling !== undefined && selling === buying) {
+      addDiag(diagnostics, "INVALID_OFFER", `${path}.buying`, "Buying and selling assets must differ.");
+    }
+    const key = type === "manageBuyOffer" ? "buyAmount" : "amount";
+    const offerId = type === "createPassiveSellOffer"
+      ? undefined
+      : validateOfferInteger(item["offerId"], `${path}.offerId`, "offerId", diagnostics);
+    const allowZero = offerId !== undefined && offerId !== "0";
+    const amount = requiredAmount(item, key, "offer amount", path, diagnostics, allowZero);
+
+    const rawPrice = item["price"];
+    if (!isPlainObject(rawPrice)) {
+      addDiag(
+        diagnostics,
+        rawPrice === undefined ? "MISSING_REQUIRED_FIELD" : "INVALID_TYPE",
+        `${path}.price`,
+        "Expected a price object with numerator and denominator.",
+      );
+      continue;
+    }
+    rejectUnknownKeys(rawPrice, OFFER_PRICE_KEYS, `${path}.price`, diagnostics);
+    const numerator = validateOfferInteger(rawPrice["numerator"], `${path}.price.numerator`, "price", diagnostics);
+    const denominator = validateOfferInteger(rawPrice["denominator"], `${path}.price.denominator`, "price", diagnostics);
+    if (
+      alias === undefined || seller === undefined || selling === undefined || buying === undefined ||
+      numerator === undefined || denominator === undefined || amount === undefined
+    ) {
+      continue;
+    }
+    const common = { alias, seller, selling, buying, price: { numerator, denominator } };
+    if (type === "createPassiveSellOffer") {
+      parsed.push({ ...common, type, amount });
+    } else if (offerId !== undefined) {
+      parsed.push(type === "manageBuyOffer"
+        ? { ...common, type, offerId, buyAmount: amount }
+        : { ...common, type, offerId, amount });
+    }
+  }
+  return parsed;
 }
 
 function validateTrustlineFlagsArray(
@@ -2264,7 +2379,7 @@ function validateDataEntriesArray(
 }
 
 /**
- * Validates an unknown manifest payload against Reseed Manifest v1 schema rules.
+ * Validates an unknown manifest payload against the declared manifest version's schema rules.
  * Pure, deterministic, never mutates or coerces invalid inputs, and never reads
  * environment variables or files.
  */
@@ -2281,23 +2396,22 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
     return { ok: false, diagnostics };
   }
 
-  rejectUnknownKeys(raw, TOP_LEVEL_KEYS, "", diagnostics);
-
   const rawVersion = raw["version"];
-  let validVersion: typeof RESEED_MANIFEST_VERSION | undefined;
+  rejectUnknownKeys(raw, rawVersion === 1 ? V1_KEYS : V2_KEYS, "", diagnostics);
+  let validVersion: ReseedManifest["version"] | undefined;
   if (rawVersion === undefined) {
     addDiag(diagnostics, "MISSING_REQUIRED_FIELD", "version", "Missing required field version.");
   } else if (typeof rawVersion !== "number" || !Number.isInteger(rawVersion)) {
     addDiag(diagnostics, "INVALID_TYPE", "version", "Manifest version must be an integer.");
-  } else if (rawVersion !== RESEED_MANIFEST_VERSION) {
+  } else if (rawVersion !== 1 && rawVersion !== RESEED_MANIFEST_VERSION) {
     addDiag(
       diagnostics,
       "UNSUPPORTED_VERSION",
       "version",
-      `Unsupported manifest version ${String(rawVersion)}; expected ${String(RESEED_MANIFEST_VERSION)}.`,
+      `Unsupported manifest version ${String(rawVersion)}; expected 1 or ${String(RESEED_MANIFEST_VERSION)}.`,
     );
   } else {
-    validVersion = RESEED_MANIFEST_VERSION;
+    validVersion = rawVersion;
   }
 
   const rawNetwork = raw["network"];
@@ -2337,6 +2451,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   const bumpSequences = validateBumpSequencesArray(raw["bumpSequences"], diagnostics);
   const trustlineFlags = validateTrustlineFlagsArray(raw["trustlineFlags"], diagnostics);
   const pathPayments = validatePathPaymentsArray(raw["pathPayments"], diagnostics);
+  const offers = validVersion === 2 ? validateOffersArray(raw["offers"], diagnostics) : [];
 
   if (diagnostics.length > 0 || validVersion === undefined || validNetwork === undefined) {
     return { ok: false, diagnostics };
@@ -2345,7 +2460,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   return {
     ok: true,
     manifest: {
-      version: validVersion,
+      ...(validVersion === 2 ? { version: validVersion, offers } : { version: validVersion }),
       network: validNetwork,
       ...(seed !== undefined ? { seed } : {}),
       accounts,
