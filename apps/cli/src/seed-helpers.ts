@@ -1,8 +1,10 @@
-import { computeDifferentialSetOptionsOperations } from "@reseed/core";
+import { assessSetOptionsSafety, computeDifferentialSetOptionsOperations } from "@reseed/core";
 import type {
   DifferentialSetOptionsOperation,
   ExecutionPlan,
   ExecutionPlanStep,
+  LedgerStateReader,
+  ManifestAccountOptions,
   ManifestDiagnostic,
   PlanDiagnostic,
   ReconciliationReport,
@@ -174,6 +176,30 @@ export function toSetOptionsSignerInput(
   }
 }
 
+/** Preview and live preparation must assess the same complete set of changes. */
+export function checkedSetOptionsDifferential(
+  entry: DecodedAccountEntry,
+  options: ManifestAccountOptions,
+  addresses: ReadonlyMap<string, string>,
+): { readonly operations: readonly DifferentialSetOptionsOperation[] } | { readonly reason: string } {
+  if (options.inflationDest !== undefined && addresses.get(options.inflationDest) === undefined) {
+    return { reason: `Inflation destination account "${options.inflationDest}" address unavailable.` };
+  }
+  // The low-level differential skips unresolved aliases, including removals.
+  for (const signer of options.signers ?? []) {
+    if (signer.type === "account" && addresses.get(signer.alias) === undefined) {
+      return { reason: `Signer account "${signer.alias}" address unavailable.` };
+    }
+  }
+  const operations = computeDifferentialSetOptionsOperations(entry, options, addresses);
+  const safety = assessSetOptionsSafety(entry, operations);
+  if (!safety.safe) return { reason: `SIGNER_LOCKOUT_RISK: ${safety.reason}` };
+  if (operations.length === 0) {
+    return { reason: "Account options already converged. Refresh the reconciliation report." };
+  }
+  return { operations };
+}
+
 /**
  * Maps core differential `setOptions` operations (ADR-0010 D3) to stellar
  * classic multi-operation inputs, preserving stage order. Shared by the
@@ -236,7 +262,7 @@ export function adaptMultiOperationResult(
 export async function buildPendingUnsignedTransactions(
   plan: ExecutionPlan,
   report: ReconciliationReport,
-  rpcProvider: RpcSourceAccountProvider,
+  rpcProvider: RpcSourceAccountProvider & Pick<LedgerStateReader, "getAccountEntry">,
   addresses: ReadonlyMap<string, string>,
 ): Promise<readonly BuiltUnsignedStepOutput[]> {
   const results: BuiltUnsignedStepOutput[] = [];
@@ -368,39 +394,17 @@ export async function buildPendingUnsignedTransactions(
           });
           continue;
         }
-        const opts = step.options;
-        if (
-          opts.inflationDest !== undefined &&
-          addresses.get(opts.inflationDest) === undefined
-        ) {
-          results.push({
-            stepId: step.id,
-            path: step.path,
-            actionKind: "update",
-            status: "failed",
-            errorCode: "BUILDER_ERROR",
-            reason: `Inflation destination account "${opts.inflationDest}" address unavailable.`,
-            transactions: [],
-          });
-          continue;
+        // The snapshot builder uses the sequence from this same read. Check
+        // provider and source identity before loading a preview (ADR-0010 D5).
+        if (rpcProvider.config !== undefined && rpcProvider.config.name !== plan.network) {
+          throw new InvalidInputError("RPC client network does not match the transaction network.");
         }
-        // Differential preview (ADR-0010 D3/D5): fetch the observed entry
-        // when the provider exposes it, compute the staged differential in
-        // core, and build ONE atomic multi-operation transaction.
-        const entryFetcher = (
-          rpcProvider as { getAccountEntry?: unknown }
-        ).getAccountEntry;
-        const observedEntry =
-          typeof entryFetcher === "function"
-            ? await (entryFetcher as (id: string) => Promise<DecodedAccountEntry | null>).call(
-                rpcProvider,
-                accountId,
-              )
-            : null;
+        if (reconciled.resolvedTargetAddress !== undefined && reconciled.resolvedTargetAddress !== accountId) {
+          throw new InvalidInputError("SetOptions source does not match the reconciled account.");
+        }
+        const observedEntry = await rpcProvider.getAccountEntry(accountId);
         if (observedEntry === null || observedEntry.accountId !== accountId) {
-          // Account not on ledger yet (pending precursor): defer like the
-          // builder SourceAccountNotFound path below instead of failing.
-          if (hasPendingPrecursorAccount(step.accountAlias)) {
+          if (observedEntry === null && hasPendingPrecursorAccount(step.accountAlias)) {
             results.push({
               stepId: step.id,
               path: step.path,
@@ -422,29 +426,30 @@ export async function buildPendingUnsignedTransactions(
           });
           continue;
         }
-        const differential = computeDifferentialSetOptionsOperations(
-          observedEntry,
-          opts,
-          addresses,
-        );
-        const builtTxs: UnsignedTransactionResult[] = [];
-        if (differential.length > 0) {
-          builtTxs.push(
-            adaptMultiOperationResult(
-              await buildClassicOperationsTransaction({
-                network: plan.network,
-                sourceAccount: { kind: "rpc", accountId, rpcClient: rpcProvider },
-                operations: differentialSetOptionsToClassicInputs(differential),
-              }),
-            ),
-          );
+        const checked = checkedSetOptionsDifferential(observedEntry, step.options, addresses);
+        if ("reason" in checked) {
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "update",
+            status: "failed",
+            errorCode: "BUILDER_ERROR",
+            reason: checked.reason,
+            transactions: [],
+          });
+          continue;
         }
+        const built = await buildClassicOperationsTransaction({
+          network: plan.network,
+          sourceAccount: { kind: "snapshot", accountId, sequence: observedEntry.sequence },
+          operations: differentialSetOptionsToClassicInputs(checked.operations),
+        });
         results.push({
           stepId: step.id,
           path: step.path,
           actionKind: "update",
           status: "built",
-          transactions: builtTxs,
+          transactions: [adaptMultiOperationResult(built)],
         });
         continue;
       }

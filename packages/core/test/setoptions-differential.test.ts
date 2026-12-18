@@ -5,6 +5,7 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   PlanBuildError,
+  assessSetOptionsSafety,
   computeDifferentialSetOptionsOperations,
   validateAndBuildExecutionPlan,
   validateAndResolveManifest,
@@ -53,6 +54,56 @@ function opsFor(
 ) {
   return computeDifferentialSetOptionsOperations(entry, options, addresses);
 }
+
+describe("SetOptions safety projection (ADR-0010 D4)", () => {
+  const holder = { type: "ed25519", key: PK_HOLDER, weight: 1 } as const;
+  const hash = { type: "sha256Hash", key: "a".repeat(64), weight: 4 } as const;
+
+  it("projects ordered changes without mutating inputs or double-counting hash signers", () => {
+    const entry = observed({ signers: [holder, { ...hash, key: SHA256_STRKEY }] });
+    const operations = [
+      { signer: { ...hash, weight: 0 } },
+      { signer: { ...hash, weight: 3 } },
+      { highThreshold: 5, masterWeight: 2 },
+      { signer: { ...holder, weight: 0 } },
+    ];
+    const before = structuredClone({ entry, operations });
+    expect(assessSetOptionsSafety(entry, operations)).toEqual({
+      safe: true,
+      activeSignerCount: 1,
+      requiredWeight: 5,
+      reachableProtocolWeight: 5,
+      reachableEd25519Weight: 2,
+    });
+    expect({ entry, operations }).toEqual(before);
+  });
+
+  it("applies the prepared changes to the new entry without inventing a replacement", () => {
+    const operations = opsFor(observed({ signers: [holder] }), {
+      signers: [{ type: "account", alias: "holder", weight: 1 }],
+      thresholds: { masterWeight: 0 },
+    });
+    expect(operations).toEqual([{ masterWeight: 0 }]);
+    const safety = assessSetOptionsSafety(observed(), operations);
+    expect(safety.safe).toBe(false);
+    if (!safety.safe) expect(safety.reason).toContain("lock the account");
+    expect(safety.reachableProtocolWeight).toBe(0);
+  });
+
+  it("uses the highest final threshold and preserves unlisted signers", () => {
+    const entry = observed({ signers: [holder] });
+    expect(assessSetOptionsSafety(entry, [
+      { lowThreshold: 1, medThreshold: 3, highThreshold: 0 },
+      { masterWeight: 0 },
+    ])).toMatchObject({
+      safe: false,
+      activeSignerCount: 1,
+      requiredWeight: 3,
+      reachableProtocolWeight: 1,
+      reachableEd25519Weight: 1,
+    });
+  });
+});
 
 describe("differential SetOptions planning (ADR-0010 D3)", () => {
   it("emits zero operations when options already converged", () => {

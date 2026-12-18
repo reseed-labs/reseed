@@ -271,19 +271,18 @@ function resolveSignerSpec(
   }
 }
 
+function observedSignerKey(signer: DecodedAccountEntry["signers"][number]): string {
+  return signer.type === "sha256Hash" || signer.type === "preAuthTx"
+    ? (decodeStrKeyHashHex(signer.key) ?? signer.key)
+    : signer.key;
+}
+
 function observedSignerMatches(
   observed: DecodedAccountEntry["signers"][number],
   expectedType: DecodedAccountEntry["signers"][number]["type"],
   expectedKey: string,
 ): boolean {
-  if (observed.type !== expectedType) {
-    return false;
-  }
-  if (expectedType === "sha256Hash" || expectedType === "preAuthTx") {
-    const decodedHex = decodeStrKeyHashHex(observed.key);
-    return decodedHex !== undefined && decodedHex === expectedKey;
-  }
-  return observed.key === expectedKey;
+  return observed.type === expectedType && observedSignerKey(observed) === expectedKey;
 }
 
 function compareAccountOptions(
@@ -342,6 +341,7 @@ function compareAccountOptions(
     drifts.push(`homeDomain is "${entry.homeDomain}", expected "${options.homeDomain}".`);
   }
 
+  const declaredEd25519Keys = new Set<string>();
   for (const signer of options.signers ?? []) {
     const resolved = resolveSignerSpec(signer, accountAddressByAlias);
     if (resolved === undefined) {
@@ -350,6 +350,7 @@ function compareAccountOptions(
       }
       continue;
     }
+    if (resolved.type === "ed25519") declaredEd25519Keys.add(resolved.key);
     const existing = entry.signers.find((obs) =>
       observedSignerMatches(obs, resolved.type, resolved.key),
     );
@@ -383,37 +384,6 @@ function compareAccountOptions(
     }
   }
 
-  // ADR-0010 D2/D4: resulting active signer set = observed signers adjusted
-  // by declared additions/updates and weight-0 removals (additive policy:
-  // unlisted on-ledger signers are preserved and reported, never deleted).
-  const declaredEd25519Keys = new Set<string>();
-  const resultingSigners = new Map<string, number>();
-  for (const observed of entry.signers) {
-    if (observed.weight > 0) {
-      // Normalize hash signer keys to hex so they identity-match resolved
-      // declarations (same normalization as observedSignerMatches).
-      const normalizedKey =
-        observed.type === "sha256Hash" || observed.type === "preAuthTx"
-          ? (decodeStrKeyHashHex(observed.key) ?? observed.key)
-          : observed.key;
-      resultingSigners.set(`${observed.type}:${normalizedKey}`, observed.weight);
-    }
-  }
-  for (const signer of options.signers ?? []) {
-    const resolved = resolveSignerSpec(signer, accountAddressByAlias);
-    if (resolved === undefined) {
-      continue;
-    }
-    if (resolved.type === "ed25519") {
-      declaredEd25519Keys.add(resolved.key);
-    }
-    const identityKey = `${resolved.type}:${resolved.key}`;
-    if (signer.weight === 0) {
-      resultingSigners.delete(identityKey);
-    } else {
-      resultingSigners.set(identityKey, signer.weight);
-    }
-  }
   let unlistedSignerCount = 0;
   for (const observed of entry.signers) {
     if (
@@ -425,53 +395,20 @@ function compareAccountOptions(
     }
   }
 
-  // Threshold satisfiability + protocol signer cap (ADR-0010 D4.1). Skipped
-  // when a declared account signer cannot be resolved, because the
-  // resulting set is then unknowable (the step already reconciles unknown).
-  //
-  // Two reachability tiers, per Stellar authorization semantics
-  // (https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-multisig):
-  // every signer type (ed25519, preAuthTx, hashX, signedPayload) contributes
-  // its weight when its signature/preimage/payload authorization is present,
-  // so protocol reachability counts all resulting signer weights. Reseed's
-  // in-process signing can only produce ed25519 signatures, so ed25519-only
-  // reachability is reported separately: a target reachable only via
-  // non-ed25519 signers is protocol-valid (e.g. pre-authorized escrow) but
-  // cannot be authorized by Reseed execution alone.
-  let lockoutReason: string | undefined;
-  let nonEd25519AuthorizationRequired = false;
-  if (unknownSignerAlias === undefined) {
-    const resultingMasterWeight =
-      options.thresholds?.masterWeight ?? entry.thresholds.masterWeight;
-    let reachableEd25519Weight = resultingMasterWeight;
-    let reachableProtocolWeight = resultingMasterWeight;
-    for (const [identityKey, weight] of resultingSigners) {
-      reachableProtocolWeight += weight;
-      if (identityKey.startsWith("ed25519:")) {
-        reachableEd25519Weight += weight;
-      }
-    }
-    const requiredThreshold = Math.max(
-      options.thresholds?.low ?? entry.thresholds.low,
-      options.thresholds?.medium ?? entry.thresholds.medium,
-      options.thresholds?.high ?? entry.thresholds.high,
-    );
-    if (resultingSigners.size > MAX_ACTIVE_SIGNERS) {
-      lockoutReason = `Resulting active signer count ${String(resultingSigners.size)} exceeds the Stellar protocol maximum of ${String(MAX_ACTIVE_SIGNERS)}; applying these options would lock the account.`;
-    } else if (requiredThreshold > reachableProtocolWeight) {
-      lockoutReason = `Desired thresholds require weight ${String(requiredThreshold)} but the resulting signer set reaches only ${String(reachableProtocolWeight)} (master ${String(resultingMasterWeight)} + all signers); applying these options would lock the account.`;
-    } else if (requiredThreshold > reachableEd25519Weight) {
-      nonEd25519AuthorizationRequired = true;
-    }
-  }
+  // An unresolved removal could change the final weight. Keep that step
+  // indeterminate instead of assessing a partial differential.
+  const safety = unknownSignerAlias === undefined
+    ? assessSetOptionsSafety(entry, computeDifferentialSetOptionsOperations(entry, options, accountAddressByAlias))
+    : undefined;
 
   return {
     drifts,
     unobservable,
     unknownSignerAlias,
     unlistedSignerCount,
-    lockoutReason,
-    nonEd25519AuthorizationRequired,
+    lockoutReason: safety?.safe === false ? safety.reason : undefined,
+    nonEd25519AuthorizationRequired:
+      safety?.safe === true && safety.reachableEd25519Weight < safety.requiredWeight,
   };
 }
 
@@ -498,8 +435,72 @@ export interface DifferentialSetOptionsOperation {
   readonly inflationDest?: string;
 }
 
+export type SetOptionsSafetyAssessment = {
+  /** Additional active signers, excluding the master. */
+  readonly activeSignerCount: number;
+  readonly reachableProtocolWeight: number;
+  readonly reachableEd25519Weight: number;
+  readonly requiredWeight: number;
+} & ({ readonly safe: true } | { readonly safe: false; readonly reason: string });
+
 /**
- * Computes the minimal, lockout-safe differential `setOptions` operation
+ * Project the exact ordered changes onto one observed entry (ADR-0010 D4).
+ * This assesses the resulting account, independent of which keys are
+ * available to sign the current transaction or authorize each operation.
+ * https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-multisig
+ */
+export function assessSetOptionsSafety(
+  observed: DecodedAccountEntry,
+  operations: readonly DifferentialSetOptionsOperation[],
+): SetOptionsSafetyAssessment {
+  const signers = new Map<string, number>();
+  for (const signer of observed.signers) {
+    if (signer.weight > 0) {
+      signers.set(`${signer.type}:${observedSignerKey(signer)}`, signer.weight);
+    }
+  }
+  let { masterWeight, low, medium, high } = observed.thresholds;
+  const alreadyLocked = masterWeight === 0 && signers.size === 0;
+  for (const op of operations) {
+    masterWeight = op.masterWeight ?? masterWeight;
+    low = op.lowThreshold ?? low;
+    medium = op.medThreshold ?? medium;
+    high = op.highThreshold ?? high;
+    if (op.signer !== undefined) {
+      const key = `${op.signer.type}:${op.signer.key}`;
+      if (op.signer.weight === 0) signers.delete(key);
+      else signers.set(key, op.signer.weight);
+    }
+  }
+
+  // All signer types count for protocol reachability. Reseed can only
+  // produce Ed25519 signatures, so report that weight separately.
+  let reachableProtocolWeight = masterWeight;
+  let reachableEd25519Weight = masterWeight;
+  for (const [key, weight] of signers) {
+    reachableProtocolWeight += weight;
+    if (key.startsWith("ed25519:")) reachableEd25519Weight += weight;
+  }
+  // A zero-weight master cannot sign even at threshold zero.
+  const requiredWeight = Math.max(1, low, medium, high);
+  const weights = {
+    activeSignerCount: signers.size, reachableProtocolWeight, reachableEd25519Weight, requiredWeight,
+  };
+  let reason: string | undefined;
+  if (alreadyLocked) {
+    reason = "The account already has no positive-weight signer and cannot authorize a repair.";
+  } else if (signers.size > MAX_ACTIVE_SIGNERS) {
+    reason = `Resulting active signer count ${String(signers.size)} exceeds the Stellar protocol maximum of ${String(MAX_ACTIVE_SIGNERS)}.`;
+  } else if (requiredWeight > reachableProtocolWeight) {
+    reason = reachableProtocolWeight === 0
+      ? "Applying these options would lock the account. Keep a positive master weight or establish a replacement signer before removing the last signer."
+      : `Desired thresholds require weight ${String(requiredWeight)} but the resulting signer set reaches only ${String(reachableProtocolWeight)} (master ${String(masterWeight)} + all signers). Applying these options would lock the account.`;
+  }
+  return reason === undefined ? { ...weights, safe: true } : { ...weights, safe: false, reason };
+}
+
+/**
+ * Computes the minimal differential `setOptions` operation
  * sequence converging `observed` to `options` (ADR-0010 D3). Pure and
  * deterministic; emits zero operations when already converged.
  *
@@ -1159,7 +1160,7 @@ export async function reconcileExecutionPlan(
                   "NON_ED25519_AUTHORIZATION_REQUIRED",
                   step.id,
                   step.path,
-                  `Account "${step.accountAlias}" thresholds are reachable only with non-ed25519 signer authorization (preAuthTx/hashX/signedPayload); Reseed execution cannot produce those signatures in-process.`,
+                  `Account "${step.accountAlias}" needs non-ed25519 authorization (preAuthTx/hashX/signedPayload) to reach the required signing weight. Reseed cannot produce those authorizations in-process.`,
                 ),
               );
             }
@@ -1175,6 +1176,13 @@ export async function reconcileExecutionPlan(
               );
               status = "drifted";
               reasons.push(cmp.lockoutReason, ...cmp.drifts, ...cmp.unobservable);
+            } else if (cmp.unknownSignerAlias !== undefined) {
+              status = "unknown";
+              reasons.push(
+                `Cannot resolve account signer "${cmp.unknownSignerAlias}" address without rootSeed.`,
+                ...cmp.drifts,
+                ...cmp.unobservable,
+              );
             } else if (cmp.drifts.length > 0) {
               status = "drifted";
               reasons.push(...cmp.drifts, ...cmp.unobservable);
@@ -1184,13 +1192,8 @@ export async function reconcileExecutionPlan(
                 `Update account options on "${step.accountAlias}" via setOptions.`,
                 accountId,
               );
-            } else if (cmp.unknownSignerAlias !== undefined || cmp.unobservable.length > 0) {
+            } else if (cmp.unobservable.length > 0) {
               status = "unknown";
-              if (cmp.unknownSignerAlias !== undefined) {
-                reasons.push(
-                  `Cannot resolve account signer "${cmp.unknownSignerAlias}" address without rootSeed.`,
-                );
-              }
               reasons.push(...cmp.unobservable);
             } else {
               status = "present";

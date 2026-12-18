@@ -77,6 +77,10 @@ Wait for `npm run build` first because the E2E suite invokes the compiled CLI en
    - Post-recovery idempotency: a repeat payment apply performs no Friendbot executions and no submission, with deployer sequence and recipient balance unchanged. (`verify` still cannot discharge payments — it does not use the executor evidence store — so the payment manifest itself remains unsuitable for standalone verification.)
    - Negative leg: the scenario evidence store is rewritten with a coherent, validator-approved `ambiguous` payment attempt (never-submitted hash, confirmed `NOT_FOUND` via RPC); the recovery invocation halts read-only with exit `4`, submits nothing, and leaves checkpoint bytes SHA-256-identical with no temp files. Original evidence bytes are restored in `finally`.
 
+### [Signer convergence](../test/e2e/quickstart-signer-convergence.e2e.ts)
+
+Checks atomic signer, threshold, domain and inflation destination changes. After disabling the master and using the co-signer, the suite tries to remove that last signer while lowering the high threshold to zero. It checks exit 5, `SIGNER_LOCKOUT_RISK`, no signature or submission and an unchanged RPC account entry. It then restores the master, removes the co-signer and authorizes a new domain change with the master alone. Re-applying the same manifest and evidence store leaves the account sequence unchanged.
+
 ---
 
 ## 6. CI Workflows
