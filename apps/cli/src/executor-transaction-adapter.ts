@@ -764,7 +764,9 @@ async function buildSetOptionsConvergence(
   if (source.accountId !== accountId || (source.kind === "snapshot" && source.sequence !== entry.sequence)) {
     adapterFail("BUILD_FAILED", "SetOptions source or sequence differs from the observed account.");
   }
-  const checked = checkedSetOptionsDifferential(entry, options, deps.addresses);
+  const checked = checkedSetOptionsDifferential(
+    entry, options, deps.addresses, deps.plan, deps.reconciledSteps, request.stepId,
+  );
   if ("reason" in checked) adapterFail("BUILD_FAILED", checked.reason, { accountId });
   const { operations } = checked;
   const state = setOptionsState(entry);

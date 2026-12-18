@@ -1,4 +1,8 @@
-import { assessSetOptionsSafety, computeDifferentialSetOptionsOperations } from "@reseed/core";
+import {
+  assessSetOptionsSafety,
+  computeDifferentialSetOptionsOperations,
+  downstreamAuthorizationRequirements,
+} from "@reseed/core";
 import type {
   DifferentialSetOptionsOperation,
   ExecutionPlan,
@@ -181,6 +185,9 @@ export function checkedSetOptionsDifferential(
   entry: DecodedAccountEntry,
   options: ManifestAccountOptions,
   addresses: ReadonlyMap<string, string>,
+  plan: ExecutionPlan,
+  reconciled: ReconciliationReport["steps"],
+  optionsStepId: string,
 ): { readonly operations: readonly DifferentialSetOptionsOperation[] } | { readonly reason: string } {
   if (options.inflationDest !== undefined && addresses.get(options.inflationDest) === undefined) {
     return { reason: `Inflation destination account "${options.inflationDest}" address unavailable.` };
@@ -196,6 +203,25 @@ export function checkedSetOptionsDifferential(
   if (!safety.safe) return { reason: `${safety.code}: ${safety.reason}` };
   if (operations.length === 0) {
     return { reason: "Account options already converged. Refresh the reconciliation report." };
+  }
+  // Only SetOptions currently selects co-signers. A protocol-valid change
+  // can still prevent this adapter from signing a subsequent transaction.
+  const satisfied = new Set(reconciled.filter((s) => s.status === "present").map((s) => s.step.id));
+  for (const requirement of downstreamAuthorizationRequirements(plan)) {
+    const { options: source, step, category } = requirement;
+    if (source.id !== optionsStepId || satisfied.has(step.id)) continue;
+    const thresholds = options.thresholds;
+    const required = Math.max(
+      1,
+      thresholds?.low ?? entry.thresholds.low,
+      thresholds?.[category] ?? entry.thresholds[category],
+    );
+    const master = thresholds?.masterWeight ?? entry.thresholds.masterWeight;
+    if (source.account.source !== "derived" || master < required) {
+      return {
+        reason: `Step "${step.id}" requires a derived source master with weight ${String(required)} after SetOptions. Co-signers are only selected for SetOptions.`,
+      };
+    }
   }
   return { operations };
 }
@@ -426,7 +452,9 @@ export async function buildPendingUnsignedTransactions(
           });
           continue;
         }
-        const checked = checkedSetOptionsDifferential(observedEntry, step.options, addresses);
+        const checked = checkedSetOptionsDifferential(
+          observedEntry, step.options, addresses, plan, report.steps, step.id,
+        );
         if ("reason" in checked) {
           results.push({
             stepId: step.id,

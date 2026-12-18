@@ -276,6 +276,59 @@ describe("planner downstream lockout guard (ADR-0010 D4.2)", () => {
     return buildExecutionPlan(resolved);
   }
 
+  const send = { from: "holder", to: "admin", sendAsset: "native", destAsset: "native" };
+  const cases = [
+    { label: "sequence bump", lowOnly: true, steps: { bumpSequences: [{ account: "holder", bumpTo: "200" }] } },
+    { label: "trustline flag change", lowOnly: true, steps: {
+      trustlineFlags: [{ issuer: "holder", trustor: "admin", asset: "usdc", flags: { authorized: true } }],
+    } },
+    { label: "strict send", lowOnly: false, steps: {
+      pathPayments: [{ ...send, type: "strictSend", sendAmount: "2", destMin: "1" }],
+    } },
+    { label: "strict receive", lowOnly: false, steps: {
+      pathPayments: [{ ...send, type: "strictReceive", sendMax: "2", destAmount: "1" }],
+    } },
+  ];
+
+  for (const { label, lowOnly, steps } of cases) {
+    function planWithThresholds(alias: string, low: number, medium: number) {
+      const accounts = ["admin", "holder"].map((name) => ({
+        alias: name, source: "external", publicKey: name === "holder" ? PK_HOLDER : PK_ADMIN,
+        ...(name === alias ? { options: { thresholds: { masterWeight: 1, low, medium } } } : {}),
+      }));
+      return planOrError(guardManifest({ accounts, ...steps }));
+    }
+
+    it(`checks the transaction source low threshold for ${label}`, () => {
+      const result = planWithThresholds("holder", 3, 1);
+      expect(result).toMatchObject({ ok: false, diagnostics: [{
+        code: "PLAN_INVALID_INPUT", path: "accounts[1].options.thresholds",
+      }] });
+      if (!result.ok) expect(result.diagnostics[0]?.message).toContain("downstream operations require weight 3");
+    });
+
+    it(`uses the correct operation threshold and source for ${label}`, () => {
+      expect(planWithThresholds("holder", 1, 3).ok).toBe(lowOnly);
+      expect(planWithThresholds("admin", 3, 3).ok).toBe(true);
+    });
+  }
+
+  it("leaves a bump alone when its wave precedes the source options", () => {
+    const result = planOrError(guardManifest({
+      accounts: [
+        {
+          alias: "admin", source: "external", publicKey: PK_ADMIN,
+          options: { thresholds: { masterWeight: 1, low: 3 }, inflationDest: "child" },
+        },
+        { alias: "holder", source: "external", publicKey: PK_HOLDER },
+        { alias: "child", source: "derived", funding: { method: "createAccount", from: "admin", startingBalance: "5" } },
+      ],
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      bumpSequences: [{ account: "admin", bumpTo: "200" }],
+    }));
+    expect(result.ok).toBe(true);
+  });
+
   it("rejects configs whose declared resulting set cannot authorize downstream steps", () => {
     const result = planOrError(
       guardManifest({

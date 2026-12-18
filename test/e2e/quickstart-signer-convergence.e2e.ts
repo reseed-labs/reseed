@@ -200,6 +200,21 @@ describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
     }
   });
 
+  it("preserves master weight when a later sequence bump would lose its signer", async () => {
+    const before = await rpc.getAccountEntry(adminPk);
+    if (before === null) throw new Error("Expected the converged test-only source.");
+    const result = await applyManifest("protect-bump", {
+      version: 1,
+      network: "quickstart",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: baseAccounts({ thresholds: { masterWeight: 0 } }),
+      bumpSequences: [{ account: "admin", bumpTo: String(BigInt(before.sequence) + 100n) }],
+    }, 1);
+    expect(result.exitCode).not.toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(JSON.parse(result.stdout)).toMatchObject({ signed: false, submitted: false });
+    expect(await rpc.getAccountEntry(adminPk)).toEqual(before);
+  });
+
   it("removes master weight authorized by the co-signer alone", async () => {
     const result = await applyManifest("remove-master", {
       version: 1,
