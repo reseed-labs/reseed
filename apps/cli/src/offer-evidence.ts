@@ -7,9 +7,30 @@ import {
 } from "@reseed/core";
 import {
   bindOfferEvidence,
+  type ClassicAssetRef,
   type DecodedOfferResult,
   type TransactionObservationResult,
 } from "@reseed/stellar";
+
+export function fingerprintOfferTerms(input: {
+  readonly network: ExecutionPlan["network"];
+  readonly alias: string;
+  readonly type: string;
+  readonly seller: string;
+  readonly selling: ClassicAssetRef;
+  readonly buying: ClassicAssetRef;
+  readonly price: { readonly numerator: string; readonly denominator: string };
+  readonly offerId: string;
+  readonly amount: string;
+}): string {
+  const asset = (ref: ClassicAssetRef) => ref.type === "native"
+    ? ["native"] : ["issued", ref.code, ref.issuer];
+  return createHash("sha256").update(JSON.stringify([
+    "reseed-offer-v1", input.network, input.alias, input.type, input.seller,
+    asset(input.selling), asset(input.buying), input.price.numerator, input.price.denominator,
+    input.offerId, input.amount,
+  ])).digest("hex");
+}
 
 /** Stable fingerprint of the complete declared intent and resolved identities.
  * Future offer submissions must record this value as their payload fingerprint.
@@ -24,18 +45,16 @@ export function offerPayloadFingerprint(
     if (key === undefined) throw new Error("Offer account address unavailable.");
     return key;
   };
-  const asset = (ref: typeof step.offer.resolvedSelling) => ref.kind === "native"
-    ? ["native"] : ["issued", ref.asset.code, address(ref.asset.issuer)];
+  const asset = (ref: typeof step.offer.resolvedSelling): ClassicAssetRef => ref.kind === "native"
+    ? { type: "native" } : { type: "issued", code: ref.asset.code, issuer: address(ref.asset.issuer) };
   try {
     const offer = step.offer;
-    const payload = [
-      "reseed-offer-v1", plan.network, offer.alias, offer.type, address(offer.seller),
-      asset(offer.resolvedSelling), asset(offer.resolvedBuying),
-      offer.price.numerator, offer.price.denominator,
-      offer.type === "createPassiveSellOffer" ? "0" : offer.offerId,
-      offer.type === "manageBuyOffer" ? offer.buyAmount : offer.amount,
-    ];
-    return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+    return fingerprintOfferTerms({
+      network: plan.network, alias: offer.alias, type: offer.type, seller: address(offer.seller),
+      selling: asset(offer.resolvedSelling), buying: asset(offer.resolvedBuying), price: offer.price,
+      offerId: offer.type === "createPassiveSellOffer" ? "0" : offer.offerId,
+      amount: offer.type === "manageBuyOffer" ? offer.buyAmount : offer.amount,
+    });
   } catch {
     return undefined;
   }

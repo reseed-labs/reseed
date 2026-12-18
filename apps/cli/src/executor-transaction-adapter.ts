@@ -55,6 +55,7 @@ import {
   type UnmatchedPaymentHistoryAuthorization,
 } from "@reseed/core";
 import {
+  buildOfferTransaction,
   assertNotMainnetPassphrase,
   assertSupportedNetworkName,
   buildBumpSequenceTransaction,
@@ -84,6 +85,7 @@ import {
 } from "@reseed/stellar";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
+import { fingerprintOfferTerms } from "./offer-evidence.js";
 import {
   applySetOptionsPayload,
   evaluateLedgerAuthorization,
@@ -346,6 +348,23 @@ export function deriveNonPaymentAttemptIdentity(input: {
     input.built.operationSourceAccount ??
     request.request.operationSource ??
     input.built.sourceAccount;
+  if (request.kind === "offer") {
+    if (input.step.kind !== "offer" || effectiveOperationSource !== input.built.sourceAccount) {
+      return adapterFail("UNSUPPORTED_OPERATION", "Offer source must match the recorded seller.");
+    }
+    const offer = request.request;
+    return {
+      logicalIntentId,
+      occurrenceId,
+      payloadFingerprint: fingerprintOfferTerms({
+        network: input.network, alias: input.step.offer.alias, type: offer.kind,
+        seller: input.built.sourceAccount, selling: offer.selling, buying: offer.buying,
+        price: { numerator: String(offer.price.n), denominator: String(offer.price.d) },
+        offerId: offer.kind === "createPassiveSellOffer" ? "0" : offer.offerId,
+        amount: offer.kind === "manageBuyOffer" ? offer.buyAmount : offer.amount,
+      }),
+    };
+  }
   const payloadFields: string[] = [
     input.network,
     request.kind,
@@ -818,6 +837,8 @@ async function buildMappedRequest(
       return buildPathPaymentStrictSendTransaction(request.request);
     case "pathPaymentStrictReceive":
       return buildPathPaymentStrictReceiveTransaction(request.request);
+    case "offer":
+      return buildOfferTransaction(request.request);
     case "setTrustLineFlags":
       return buildSetTrustlineFlagsTransaction(request.request);
     case "deploySac":
@@ -1028,6 +1049,7 @@ export function createExecutorTransactionPortAdapter(
     readonly predictedBalanceIdHex?: string;
     /** True for path payments: value-moving, opt-in gated at submission. */
     readonly pathPayment?: true;
+    readonly offer?: true;
   }
   const signedTransactionByPrepared = new WeakMap<
     ExecutorPreparedTransaction,
@@ -1397,6 +1419,7 @@ export function createExecutorTransactionPortAdapter(
         request.kind === "pathPaymentStrictReceive"
           ? { pathPayment: true as const }
           : {}),
+        ...(request.kind === "offer" ? { offer: true as const } : {}),
       };
       signedTransactionByPrepared.set(prepared, signedRecord);
       signedTransactionByTxHash.set(signed.txHash.toLowerCase(), signedRecord);
@@ -1439,7 +1462,7 @@ export function createExecutorTransactionPortAdapter(
       try {
         await assertLiveNetwork(rpcClient);
         if (
-          (record.paymentDetails !== undefined || record.pathPayment === true) &&
+          (record.paymentDetails !== undefined || record.pathPayment === true || record.offer === true) &&
           !input.allowPayments
         ) {
           adapterFail(

@@ -145,6 +145,7 @@ function claimPredicateEquals(
 export type ResourceReconciliationStatus = "present" | "missing" | "drifted" | "unknown";
 
 export type PlannedActionKind =
+  | "offer"
   | "none"
   | "create"
   | "fund"
