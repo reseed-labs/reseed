@@ -1,8 +1,14 @@
-import { computeDifferentialSetOptionsOperations } from "@reseed/core";
+import {
+  assessSetOptionsSafety,
+  computeDifferentialSetOptionsOperations,
+  downstreamAuthorizationRequirements,
+} from "@reseed/core";
 import type {
   DifferentialSetOptionsOperation,
   ExecutionPlan,
   ExecutionPlanStep,
+  LedgerStateReader,
+  ManifestAccountOptions,
   ManifestDiagnostic,
   PlanDiagnostic,
   ReconciliationReport,
@@ -24,6 +30,7 @@ import {
   buildDeploySacTransaction,
   buildClassicOperationsTransaction,
   buildManageDataTransaction,
+  buildOfferTransaction,
   buildPathPaymentStrictReceiveTransaction,
   buildPathPaymentStrictSendTransaction,
   buildSetTrustlineFlagsTransaction,
@@ -53,6 +60,7 @@ export interface BuiltUnsignedStepOutput {
     | "claimClaimableBalance"
     | "bumpSequence"
     | "setTrustlineFlags"
+    | "offer"
     | "pathPayment";
   readonly status: "built" | "deferred" | "failed";
   readonly errorCode?: UnsignedBuildErrorCode;
@@ -174,6 +182,52 @@ export function toSetOptionsSignerInput(
   }
 }
 
+/** Preview and live preparation must assess the same complete set of changes. */
+export function checkedSetOptionsDifferential(
+  entry: DecodedAccountEntry,
+  options: ManifestAccountOptions,
+  addresses: ReadonlyMap<string, string>,
+  plan: ExecutionPlan,
+  reconciled: ReconciliationReport["steps"],
+  optionsStepId: string,
+): { readonly operations: readonly DifferentialSetOptionsOperation[] } | { readonly reason: string } {
+  if (options.inflationDest !== undefined && addresses.get(options.inflationDest) === undefined) {
+    return { reason: `Inflation destination account "${options.inflationDest}" address unavailable.` };
+  }
+  // The low-level differential skips unresolved aliases, including removals.
+  for (const signer of options.signers ?? []) {
+    if (signer.type === "account" && addresses.get(signer.alias) === undefined) {
+      return { reason: `Signer account "${signer.alias}" address unavailable.` };
+    }
+  }
+  const operations = computeDifferentialSetOptionsOperations(entry, options, addresses);
+  const safety = assessSetOptionsSafety(entry, operations);
+  if (!safety.safe) return { reason: `${safety.code}: ${safety.reason}` };
+  if (operations.length === 0) {
+    return { reason: "Account options already converged. Refresh the reconciliation report." };
+  }
+  // Only SetOptions currently selects co-signers. A protocol-valid change
+  // can still prevent this adapter from signing a subsequent transaction.
+  const satisfied = new Set(reconciled.filter((s) => s.status === "present").map((s) => s.step.id));
+  for (const requirement of downstreamAuthorizationRequirements(plan)) {
+    const { options: source, step, category } = requirement;
+    if (source.id !== optionsStepId || satisfied.has(step.id)) continue;
+    const thresholds = options.thresholds;
+    const required = Math.max(
+      1,
+      thresholds?.low ?? entry.thresholds.low,
+      thresholds?.[category] ?? entry.thresholds[category],
+    );
+    const master = thresholds?.masterWeight ?? entry.thresholds.masterWeight;
+    if (source.account.source !== "derived" || master < required) {
+      return {
+        reason: `Step "${step.id}" requires a derived source master with weight ${String(required)} after SetOptions. Co-signers are only selected for SetOptions.`,
+      };
+    }
+  }
+  return { operations };
+}
+
 /**
  * Maps core differential `setOptions` operations (ADR-0010 D3) to stellar
  * classic multi-operation inputs, preserving stage order. Shared by the
@@ -236,7 +290,7 @@ export function adaptMultiOperationResult(
 export async function buildPendingUnsignedTransactions(
   plan: ExecutionPlan,
   report: ReconciliationReport,
-  rpcProvider: RpcSourceAccountProvider,
+  rpcProvider: RpcSourceAccountProvider & Pick<LedgerStateReader, "getAccountEntry">,
   addresses: ReadonlyMap<string, string>,
 ): Promise<readonly BuiltUnsignedStepOutput[]> {
   const results: BuiltUnsignedStepOutput[] = [];
@@ -303,6 +357,7 @@ export async function buildPendingUnsignedTransactions(
       action.kind !== "claimClaimableBalance" &&
       action.kind !== "bumpSequence" &&
       action.kind !== "setTrustlineFlags" &&
+      action.kind !== "offer" &&
       // Path payments are payment-family: reconciliation is unknown+none by
       // design, but the intended operation is still previewable.
       step.kind !== "pathPayment"
@@ -321,6 +376,27 @@ export async function buildPendingUnsignedTransactions(
     let precursorAlias: string | undefined;
 
     try {
+      if (step.kind === "offer") {
+        const offer = step.offer;
+        const seller = addresses.get(offer.seller);
+        const selling = resolvePathPreviewAsset(offer.resolvedSelling, addresses);
+        const buying = resolvePathPreviewAsset(offer.resolvedBuying, addresses);
+        if (seller === undefined || selling === undefined || buying === undefined) {
+          throw new InvalidInputError("Offer seller or asset address unavailable.");
+        }
+        const common = {
+          network: plan.network,
+          sourceAccount: { kind: "rpc" as const, accountId: seller, rpcClient: rpcProvider },
+          selling, buying, price: { n: Number(offer.price.numerator), d: Number(offer.price.denominator) },
+        };
+        const tx = offer.type === "manageBuyOffer"
+          ? await buildOfferTransaction({ ...common, kind: offer.type, offerId: offer.offerId, buyAmount: offer.buyAmount })
+          : offer.type === "manageSellOffer"
+            ? await buildOfferTransaction({ ...common, kind: offer.type, offerId: offer.offerId, amount: offer.amount })
+            : await buildOfferTransaction({ ...common, kind: offer.type, amount: offer.amount });
+        results.push({ stepId: step.id, path: step.path, actionKind: "offer", status: "built", transactions: [tx] });
+        continue;
+      }
       if (step.kind === "account" && step.account.funding?.method === "createAccount") {
         precursorAlias = step.account.funding.from;
         const sourceId = addresses.get(step.account.funding.from);
@@ -368,39 +444,17 @@ export async function buildPendingUnsignedTransactions(
           });
           continue;
         }
-        const opts = step.options;
-        if (
-          opts.inflationDest !== undefined &&
-          addresses.get(opts.inflationDest) === undefined
-        ) {
-          results.push({
-            stepId: step.id,
-            path: step.path,
-            actionKind: "update",
-            status: "failed",
-            errorCode: "BUILDER_ERROR",
-            reason: `Inflation destination account "${opts.inflationDest}" address unavailable.`,
-            transactions: [],
-          });
-          continue;
+        // The snapshot builder uses the sequence from this same read. Check
+        // provider and source identity before loading a preview (ADR-0010 D5).
+        if (rpcProvider.config !== undefined && rpcProvider.config.name !== plan.network) {
+          throw new InvalidInputError("RPC client network does not match the transaction network.");
         }
-        // Differential preview (ADR-0010 D3/D5): fetch the observed entry
-        // when the provider exposes it, compute the staged differential in
-        // core, and build ONE atomic multi-operation transaction.
-        const entryFetcher = (
-          rpcProvider as { getAccountEntry?: unknown }
-        ).getAccountEntry;
-        const observedEntry =
-          typeof entryFetcher === "function"
-            ? await (entryFetcher as (id: string) => Promise<DecodedAccountEntry | null>).call(
-                rpcProvider,
-                accountId,
-              )
-            : null;
+        if (reconciled.resolvedTargetAddress !== undefined && reconciled.resolvedTargetAddress !== accountId) {
+          throw new InvalidInputError("SetOptions source does not match the reconciled account.");
+        }
+        const observedEntry = await rpcProvider.getAccountEntry(accountId);
         if (observedEntry === null || observedEntry.accountId !== accountId) {
-          // Account not on ledger yet (pending precursor): defer like the
-          // builder SourceAccountNotFound path below instead of failing.
-          if (hasPendingPrecursorAccount(step.accountAlias)) {
+          if (observedEntry === null && hasPendingPrecursorAccount(step.accountAlias)) {
             results.push({
               stepId: step.id,
               path: step.path,
@@ -422,29 +476,32 @@ export async function buildPendingUnsignedTransactions(
           });
           continue;
         }
-        const differential = computeDifferentialSetOptionsOperations(
-          observedEntry,
-          opts,
-          addresses,
+        const checked = checkedSetOptionsDifferential(
+          observedEntry, step.options, addresses, plan, report.steps, step.id,
         );
-        const builtTxs: UnsignedTransactionResult[] = [];
-        if (differential.length > 0) {
-          builtTxs.push(
-            adaptMultiOperationResult(
-              await buildClassicOperationsTransaction({
-                network: plan.network,
-                sourceAccount: { kind: "rpc", accountId, rpcClient: rpcProvider },
-                operations: differentialSetOptionsToClassicInputs(differential),
-              }),
-            ),
-          );
+        if ("reason" in checked) {
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "update",
+            status: "failed",
+            errorCode: "BUILDER_ERROR",
+            reason: checked.reason,
+            transactions: [],
+          });
+          continue;
         }
+        const built = await buildClassicOperationsTransaction({
+          network: plan.network,
+          sourceAccount: { kind: "snapshot", accountId, sequence: observedEntry.sequence },
+          operations: differentialSetOptionsToClassicInputs(checked.operations),
+        });
         results.push({
           stepId: step.id,
           path: step.path,
           actionKind: "update",
           status: "built",
-          transactions: builtTxs,
+          transactions: [adaptMultiOperationResult(built)],
         });
         continue;
       }

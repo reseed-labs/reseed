@@ -413,8 +413,8 @@ export function pathPaymentNodeId(index: number): string {
   return `path-payment:${String(index)}`;
 }
 
-export function offerNodeId(index: number): string {
-  return `offer:${String(index)}`;
+export function offerNodeId(alias: string): string {
+  return `offer:${alias}`;
 }
 
 export function dataEntryNodeId(index: number): string {
@@ -496,6 +496,59 @@ function findDeterministicCycle(
     }
   }
   return [];
+}
+
+type DownstreamThreshold = "low" | "medium";
+
+// Stellar checks the envelope source at low, then the operation source
+// at the category below. Reseed uses the same source for both.
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-multisig
+function operationSource(
+  step: ExecutionPlanStep,
+  firstAccount: string | undefined,
+): readonly [string | undefined, DownstreamThreshold] | undefined {
+  switch (step.kind) {
+    case "account":
+      return step.account.funding?.method === "createAccount"
+        ? [step.account.funding.from, "medium"] : undefined;
+    case "accountOptions":
+    case "asset":
+      return undefined;
+    case "bumpSequence": return [step.bump.account, "low"];
+    case "trustlineFlags": return [step.change.issuer, "low"];
+    case "claimableClaim": return [step.claim.claimant, "low"];
+    case "trustline": return [step.trustline.account, "medium"];
+    case "dataEntry": return [step.entry.account, "medium"];
+    case "payment": return [step.payment.from, "medium"];
+    case "pathPayment": return [step.pathPayment.from, "medium"];
+    case "offer": return [step.offer.seller, "medium"];
+    case "sac": return [step.sac.source ?? firstAccount, "medium"];
+    case "claimableBalance": return [firstAccount, "medium"];
+  }
+}
+
+/** Match executor order (ascending wave, then stable plan order within a wave). */
+export function downstreamAuthorizationRequirements(
+  plan: Pick<ExecutionPlan, "steps" | "manifest">,
+): readonly {
+  readonly options: AccountOptionsPlanStep;
+  readonly step: ExecutionPlanStep;
+  readonly category: DownstreamThreshold;
+}[] {
+  const prior = new Map<string, AccountOptionsPlanStep>();
+  const requirements = [];
+  for (const step of [...plan.steps].sort((a, b) => a.wave - b.wave)) {
+    if (step.kind === "accountOptions") {
+      prior.set(step.accountAlias, step);
+      continue;
+    }
+    const source = operationSource(step, plan.manifest.accounts[0]?.alias);
+    if (source === undefined || source[0] === undefined) continue;
+    const options = prior.get(source[0]);
+    if (options !== undefined) requirements.push({ options, step, category: source[1] });
+  }
+  return requirements;
 }
 
 function isRecordLike(value: unknown): value is Record<string, unknown> {
@@ -820,7 +873,7 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
       }
     }
     draftSteps.push({
-      id: offerNodeId(offer.index), kind: "offer", path,
+      id: offerNodeId(offer.alias), kind: "offer", path,
       declarationIndex: offer.index, rawDeps: deps, offer,
     });
   }
@@ -872,83 +925,6 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
       rawDeps: claimDeps,
       claim,
     });
-  }
-
-  // 9. Downstream lockout guard (ADR-0010 D4.2): accountOptions execute in an
-  // earlier wave than the steps sourced by the same account, so a manifest
-  // whose declared resulting signer set cannot reach a declared threshold
-  // category needed downstream would strand those steps. The guard is
-  // provable-only: it fires only when masterWeight and the relevant
-  // threshold category are both declared, using an upper bound on protocol
-  // reachable weight (desired master + every declared positive signer
-  // weight, all signer types — matching the reconciler's protocol tier).
-  // Targets reachable only via non-ed25519 signers are protocol-valid; the
-  // Reseed-signable limitation is surfaced at reconciliation
-  // (NON_ED25519_AUTHORIZATION_REQUIRED) and enforced fail-closed by the
-  // sequential authorization simulation in the execution layer.
-  const firstAccountAlias = canonical.accounts[0]?.alias;
-  const downstreamSources = new Map<string, Set<"low" | "medium">>();
-  const noteDownstreamSource = (alias: string | undefined, category: "low" | "medium") => {
-    if (alias === undefined) {
-      return;
-    }
-    const categories = downstreamSources.get(alias) ?? new Set<"low" | "medium">();
-    categories.add(category);
-    downstreamSources.set(alias, categories);
-  };
-  for (const trustline of canonical.trustlines) {
-    noteDownstreamSource(trustline.account, "medium");
-  }
-  for (const payment of canonical.payments) {
-    noteDownstreamSource(payment.from, "medium");
-  }
-  for (const sac of canonical.sacs) {
-    noteDownstreamSource(sac.source ?? firstAccountAlias, "medium");
-  }
-  for (const entry of canonical.dataEntries) {
-    noteDownstreamSource(entry.account, "medium");
-  }
-  if (canonical.claimableBalances.length > 0) {
-    noteDownstreamSource(firstAccountAlias, "medium");
-  }
-  for (const claim of canonical.claimableClaims) {
-    noteDownstreamSource(claim.claimant, "low");
-  }
-
-  for (const account of canonical.accounts) {
-    const thresholds = account.options?.thresholds;
-    if (thresholds?.masterWeight === undefined) {
-      continue;
-    }
-    const categories = downstreamSources.get(account.alias);
-    if (categories === undefined) {
-      continue;
-    }
-    let required: number | undefined;
-    for (const category of categories) {
-      const declared = category === "low" ? thresholds.low : thresholds.medium;
-      if (declared !== undefined) {
-        required = required === undefined ? declared : Math.max(required, declared);
-      }
-    }
-    if (required === undefined) {
-      continue;
-    }
-    let reachableUpperBound = thresholds.masterWeight;
-    for (const signer of account.options?.signers ?? []) {
-      if (signer.weight > 0) {
-        reachableUpperBound += signer.weight;
-      }
-    }
-    if (reachableUpperBound < required) {
-      prerequisiteDiagnostics.push(
-        createPlanDiagnostic(
-          "PLAN_INVALID_INPUT",
-          `accounts[${String(account.index)}].options.thresholds`,
-          `SIGNER_LOCKOUT_RISK: account "${account.alias}" downstream operations require weight ${String(required)} but the declared resulting signer set reaches at most ${String(reachableUpperBound)} (master ${String(thresholds.masterWeight)} + declared signers of all types); applying these options would strand downstream steps.`,
-        ),
-      );
-    }
   }
 
   if (prerequisiteDiagnostics.length > 0) {
@@ -1057,6 +1033,29 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
       ],
     };
   }
+
+  // ADR-0010 D4.2. Check the declared set only. Unlisted signer weights
+  // and the keys available locally are unknown until ledger observation.
+  const requiredBySource = new Map<AccountOptionsPlanStep, number>();
+  const requirements = downstreamAuthorizationRequirements({ steps: orderedSteps, manifest: resolved.manifest });
+  for (const { options, category } of requirements) {
+    const thresholds = options.options.thresholds;
+    if (thresholds?.masterWeight === undefined) continue;
+    const required = Math.max(thresholds.low ?? 0, thresholds[category] ?? 0);
+    requiredBySource.set(options, Math.max(requiredBySource.get(options) ?? 0, required));
+  }
+  for (const [step, required] of requiredBySource) {
+    const master = step.options.thresholds?.masterWeight ?? 0;
+    const declared = (step.options.signers ?? []).reduce((total, signer) => total + signer.weight, master);
+    if (declared < required) {
+      diagnostics.push(createPlanDiagnostic(
+        "PLAN_INVALID_INPUT",
+        `${step.path}.thresholds`,
+        `SIGNER_LOCKOUT_RISK: account "${step.accountAlias}" downstream operations require weight ${String(required)} but the declared master and signers reach only ${String(declared)}. Check the declared thresholds and signer weights.`,
+      ));
+    }
+  }
+  if (diagnostics.length > 0) return { ok: false, diagnostics };
 
   const stepById: Record<string, ExecutionPlanStep> = {};
   let maxWave = -1;

@@ -110,7 +110,7 @@ describe("manifest v2 offer declarations", () => {
     expect(resolved.manifest.offers).toEqual(offers);
     const result = buildExecutionPlan({ ...resolved, offers: [] });
     if (!result.ok) throw new Error("Expected a plan.");
-    expect(result.plan.stepById["offer:0"]).toMatchObject({ kind: "offer", offer: { offerId: "42" } });
+    expect(result.plan.stepById["offer:sell"]).toMatchObject({ kind: "offer", offer: { offerId: "42" } });
   });
 
   it.each([
@@ -145,9 +145,9 @@ describe("manifest v2 offer declarations", () => {
 
   it.each([buy, sell, passive])("plans a single $type without dropping its intent", (offer) => {
     const plan = validateAndBuildExecutionPlan({ ...base, offers: [offer] });
-    const step = plan.stepById["offer:0"];
+    const step = plan.stepById[`offer:${offer.alias}`];
     expect(step).toMatchObject({
-      id: "offer:0", kind: "offer", dependsOn: ["account:issuer", "asset:sale"],
+      id: `offer:${offer.alias}`, kind: "offer", dependsOn: ["account:issuer", "asset:sale"],
     });
     if (step?.kind !== "offer") throw new Error("Expected an offer step.");
     expect(step.offer).toMatchObject(offer);
@@ -162,7 +162,7 @@ describe("manifest v2 offer declarations", () => {
     const plan = validateAndBuildExecutionPlan({
       ...input, trustlines: [{ account: "trader", asset: "sale" }],
     });
-    expect(plan.stepById["offer:0"]).toMatchObject({
+    expect(plan.stepById["offer:sell"]).toMatchObject({
       dependsOn: ["account:trader", "asset:sale", "trustline:0"],
     });
   });

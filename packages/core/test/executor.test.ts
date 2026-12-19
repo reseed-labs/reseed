@@ -1565,6 +1565,18 @@ describe("deterministic wave scheduling", () => {
     expect(result.decisions.find((decision) => decision.stepKind === "offer")).toMatchObject({
       disposition: "blocked", blockReason: "EXECUTOR_UNACTIONABLE_RESOURCE",
     });
+    const authorized = scheduleExecutionWaves({
+      plan, reconciliation: { network: plan.network, steps },
+      authorizedOfferSteps: new Set(["offer:sale"]),
+      policy: { allowPayments: true, deliberatePaymentReauthorization: false, authorizedUnmatchedPaymentHistories: [] },
+    });
+    expect(authorized.decisions.find((decision) => decision.stepKind === "offer")?.disposition).toBe("execute");
+    const noOptIn = scheduleExecutionWaves({
+      plan, reconciliation: { network: plan.network, steps },
+      authorizedOfferSteps: new Set(["offer:sale"]),
+      policy: { allowPayments: false, deliberatePaymentReauthorization: false, authorizedUnmatchedPaymentHistories: [] },
+    });
+    expect(noOptIn.decisions.find((decision) => decision.stepKind === "offer")?.disposition).toBe("blocked");
   });
 
   it("is deterministic, skips present and derived resources, and keeps plan order within a wave", () => {

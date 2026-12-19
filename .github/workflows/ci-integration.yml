@@ -1,0 +1,25 @@
+name: Reseed CI integration
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test CI integration guards
+        run: node --test .github/actions/reseed/integration.test.mjs
+      - id: validate
+        uses: ./.github/actions/reseed
+        with:
+          manifest: examples/projects/basic/reseed.json
+          profile: local
+      - name: Verify action output
+        env:
+          EXIT_CODE: ${{ steps.validate.outputs.exit-code }}
+        run: test "$EXIT_CODE" = 0
