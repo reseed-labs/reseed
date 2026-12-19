@@ -275,6 +275,8 @@ Deliverable: A reliable signer and threshold convergence engine.
 
 ## PHASE 9 — CLASSIC STELLAR OPERATION COVERAGE
 
+Implementation status and verification are recorded in the [Phase 9 completion audit](audits/phase-9-completion-audit.md) and [progress ledger](PROGRESS.md).
+
 Goal: Expand the supported classic Stellar operation ecosystem.
 
 Investigate and implement appropriate operations, including:
