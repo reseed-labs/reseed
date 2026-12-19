@@ -578,6 +578,7 @@ export const EXECUTOR_STEP_KINDS = [
   "trustlineFlags",
   "pathPayment",
   "offer",
+  "clawback",
 ] as const satisfies readonly ExecutionPlanStepKind[];
 
 export const EXECUTOR_ACTION_KINDS = [
@@ -593,6 +594,7 @@ export const EXECUTOR_ACTION_KINDS = [
   "setTrustlineFlags",
   "pathPayment",
   "offer",
+  "clawback",
 ] as const;
 
 export type ExecutorActionKind = (typeof EXECUTOR_ACTION_KINDS)[number];
@@ -1219,6 +1221,9 @@ function parseAttemptRecord(
   }
   if (stepKind !== undefined && stepKind !== "payment" && payment !== undefined) {
     pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.payment`, "Only payment attempts may carry payment evidence details.");
+  }
+  if (stepKind !== undefined && actionKind !== undefined && (stepKind === "clawback") !== (actionKind === "clawback")) {
+    pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.actionKind`, "Clawback attempts require a clawback step and action.");
   }
   if (stepKind !== undefined && actionKind !== undefined && (stepKind === "offer") !== (actionKind === "offer")) {
     pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.actionKind`, "Offer attempts require an offer step and action.");
@@ -1944,6 +1949,7 @@ export interface ExecutorReconciliationView {
 export interface ScheduleExecutionWavesInput {
   /** Offer steps authorized by the caller after validating attempt history. */
   readonly authorizedOfferSteps?: ReadonlySet<string>;
+  readonly authorizedClawbackSteps?: ReadonlySet<string>;
   readonly plan: ExecutionPlan;
   readonly reconciliation: ExecutorReconciliationView;
   /**
@@ -2072,14 +2078,20 @@ export function scheduleExecutionWaves(
       continue;
     }
 
-    if (step.kind === "clawback") {
-      diagnostics.push(createExecutorDiagnostic(
-        "EXECUTOR_UNACTIONABLE_RESOURCE", "error",
-        `Clawback step "${step.id}" requires verified attempt-history authorization.`,
-        { stepId: step.id, path: step.path, blocksRun: true },
-      ));
-      decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
-        actionKind: reconciled.action.kind, disposition: "blocked", blockReason: "EXECUTOR_UNACTIONABLE_RESOURCE" });
+    if (step.kind === "clawback" && reconciled.status !== "present") {
+      if (input.authorizedClawbackSteps?.has(step.id) && input.policy.allowPayments &&
+          reconciled.action.kind === "clawback" && reconciled.status === "missing") {
+        decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
+          actionKind: reconciled.action.kind, disposition: "execute" });
+      } else {
+        diagnostics.push(createExecutorDiagnostic(
+          "EXECUTOR_UNACTIONABLE_RESOURCE", "error",
+          `Clawback step "${step.id}" requires payment opt-in and verified attempt-history authorization.`,
+          { stepId: step.id, path: step.path, blocksRun: true },
+        ));
+        decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
+          actionKind: reconciled.action.kind, disposition: "blocked", blockReason: "EXECUTOR_UNACTIONABLE_RESOURCE" });
+      }
       continue;
     }
 

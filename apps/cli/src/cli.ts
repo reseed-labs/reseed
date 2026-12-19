@@ -60,6 +60,7 @@ import {
   type ExecutorEvidenceStore,
 } from "./executor-evidence-store.js";
 import { ExecutionRequestMappingError } from "./execution-requests.js";
+import { loadClawbackEvidence, type ClawbackExecutionEvidence } from "./clawback-evidence.js";
 import { loadOfferExecutionEvidence, loadVerifiedOfferResults } from "./offer-evidence.js";
 import { createProjectDocumentReader } from "./project-files.js";
 import { checkRuntime, initializeProject } from "./project-tooling.js";
@@ -832,9 +833,31 @@ async function runCliInternal(
       plan.steps.some((step) => step.kind === "claimableBalance")
       ? createEvidenceStore(parsed.evidenceStorePath, plan.network) : undefined;
     const predictedForReport = await resolveClaimableIds(plan, addresses, rpcClient, claimableStore);
+    let clawbackEvidence: ClawbackExecutionEvidence | undefined;
+    if (resolved.clawbacks.length > 0 && parsed.evidenceStorePath !== undefined) {
+      const store = createEvidenceStore(parsed.evidenceStorePath, plan.network);
+      let history = await store.load();
+      if ((parsed.command === "apply" || parsed.command === "seed") && !parsed.dryRun) {
+        const unresolved = history.attempts.filter((attempt) => attempt.stepKind === "clawback" &&
+          isUnresolvedAttemptStage(attempt.stage));
+        if (unresolved.length > 0) {
+          if (!hasExecutorRpcCapability(rpcClient)) throw new Error("Clawback recovery requires executor RPC capability.");
+          const observer = createExecutorTransactionPortAdapter({
+            network: plan.network, plan, addresses, reconciledSteps: [], evidenceStore: store, rpcClient,
+          });
+          for (const attempt of unresolved) {
+            const outcome = await observer.observe(attempt.txHash);
+            if (outcome.outcome !== "success") break;
+          }
+          history = await store.load();
+        }
+      }
+      clawbackEvidence = await loadClawbackEvidence(plan, addresses, predictedForReport.ids, history, rpcClient, predictedForReport.confirmed);
+    }
     const report = await reconcileExecutionPlan(plan, rpcClient, {
       ...(rootSeed !== undefined ? { rootSeed } : {}),
       ...(offerEvidence !== undefined ? offerEvidence : {}),
+      ...(clawbackEvidence !== undefined ? clawbackEvidence : {}),
       predictedClaimableBalanceIds: predictedForReport.ids,
       confirmedClaimableBalanceSteps: predictedForReport.confirmed,
       claimableCreationTimes: predictedForReport.creationTimes,
@@ -1176,6 +1199,22 @@ async function runCliInternal(
     let friendbotFailure = false;
     let remainingReport = report;
 
+    if (!parsed.dryRun && resolved.clawbacks.length > 0) {
+      const blocked = report.steps.find((step) => step.step.kind === "clawback" &&
+        (step.status === "unknown" || step.action.kind === "clawback" && !parsed.allowPayments));
+      if (blocked !== undefined) {
+        const message = blocked.status === "unknown"
+          ? "Clawback identity or attempt history could not be verified. No provisioning was performed."
+          : "Clawback execution requires --allow-payments. No provisioning was performed.";
+        emitOutput(io, parsed.json, {
+          ok: false, command: parsed.command, exitCode: CLI_EXIT_CODES.RECONCILIATION_MISMATCH,
+          diagnostics: [{ severity: "error", phase: "cli", code: "CLAWBACK_EXECUTION_BLOCKED",
+            path: blocked.step.path, message }],
+        }, [message], true, capturedRootSeed);
+        return CLI_EXIT_CODES.RECONCILIATION_MISMATCH;
+      }
+    }
+
     if (!parsed.dryRun && resolved.offers.length > 0) {
       const blockedOffer = report.steps.find((step) => step.step.kind === "offer" &&
         (step.status === "unknown" || step.action.kind === "offer" && !parsed.allowPayments));
@@ -1328,6 +1367,7 @@ async function runCliInternal(
         remainingReport = await reconcileExecutionPlan(plan, rpcClient, {
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           ...(offerEvidence !== undefined ? offerEvidence : {}),
+          ...(clawbackEvidence !== undefined ? clawbackEvidence : {}),
           ...(predictedForRemaining.ids.size > 0
             ? { predictedClaimableBalanceIds: predictedForRemaining.ids }
             : {}),
@@ -1486,6 +1526,7 @@ async function runCliInternal(
           rpcClient,
           evidenceStore: preflightedEvidenceStore,
           ...(offerEvidence !== undefined ? { offerEvidence } : {}),
+          ...(clawbackEvidence !== undefined ? { clawbackEvidence } : {}),
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           policy: {
             allowPayments: parsed.allowPayments,
@@ -1548,9 +1589,16 @@ async function runCliInternal(
               attempts: attemptsAfter,
             }, rpcClient)
           : undefined;
+        const postClawbackEvidence = attemptsAfter !== undefined && resolved.clawbacks.length > 0
+          ? await loadClawbackEvidence(plan, addresses, predictedForPost.ids, {
+              version: 1, network: plan.network, networkPassphrase: getExpectedPassphrase(plan.network),
+              attempts: attemptsAfter,
+            }, rpcClient, predictedForPost.confirmed)
+          : undefined;
         postReport = await reconcileExecutionPlan(plan, rpcClient, {
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           ...(verifiedOfferResults !== undefined ? { verifiedOfferResults } : {}),
+          ...(postClawbackEvidence !== undefined ? postClawbackEvidence : {}),
           ...(predictedForPost.ids.size > 0
             ? { predictedClaimableBalanceIds: predictedForPost.ids }
             : {}),

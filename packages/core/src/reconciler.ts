@@ -107,6 +107,7 @@ export interface LedgerClaimableBalanceObservation {
     | { readonly type: "native" }
     | { readonly type: "issued"; readonly code: string; readonly issuer: string };
   readonly amountStroops: string;
+  readonly flags?: number;
   readonly claimants: readonly {
     readonly destination: string;
     readonly predicate: ManifestClaimPredicate;
@@ -181,7 +182,8 @@ export type PlannedActionKind =
   | "createClaimableBalance"
   | "claimClaimableBalance"
   | "bumpSequence"
-  | "setTrustlineFlags";
+  | "setTrustlineFlags"
+  | "clawback";
 
 export interface ReconciliationAction {
   readonly kind: PlannedActionKind;
@@ -224,6 +226,8 @@ export interface ReconcileExecutionPlanOptions {
    */
   readonly predictedClaimableBalanceIds?: ReadonlyMap<string, string>;
   /** Successful creation attempts bound to the current declaration and source sequence. */
+  readonly authorizedClawbackSteps?: ReadonlySet<string>;
+  readonly completedClawbackSteps?: ReadonlySet<string>;
   readonly confirmedClaimableBalanceSteps?: ReadonlySet<string>;
   readonly claimableCreationTimes?: ReadonlyMap<string, number>;
   /** Results bound to recorded attempts by the caller using bindOfferEvidence.
@@ -1131,8 +1135,16 @@ export async function reconcileExecutionPlan(
 
     switch (step.kind) {
       case "clawback":
-        status = "unknown";
-        reasons.push("Clawback execution requires verified attempt evidence.");
+        if (options.completedClawbackSteps?.has(step.id)) {
+          status = "present";
+          reasons.push("Recorded clawback was verified as successful.");
+        } else if (options.authorizedClawbackSteps?.has(step.id)) {
+          status = "missing";
+          action = stepAction(step, "clawback", "Execute the authorized clawback.");
+        } else {
+          status = "unknown";
+          reasons.push("Clawback execution requires verified attempt evidence.");
+        }
         break;
       case "offer":
       {

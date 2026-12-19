@@ -127,6 +127,7 @@ export interface DecodedClaimableBalanceEntry {
   readonly balanceIdHex: string;
   readonly asset: ClassicAssetRef;
   readonly amountStroops: string;
+  readonly flags?: number;
   readonly claimants: readonly DecodedClaimant[];
 }
 
@@ -816,6 +817,7 @@ export function decodeClaimableBalanceEntryXdr(
       balanceIdHex: entry.balanceId.toXdr("hex"),
       asset: decodeClassicAssetXdr(entry.asset),
       amountStroops: entry.amount.toString(),
+      flags: entry.ext.type === "v1" ? entry.ext.v1.flags : 0,
       claimants: entry.claimants.map(decodeClaimantXdr),
     };
   } catch (error) {

@@ -94,6 +94,7 @@ describe("claimable balance entry decoder (ADR-0009 D2)", () => {
     const decoded = decodeLedgerEntryDataBase64(claimableEntryBase64());
     expect(decoded).toEqual({
       type: "claimableBalance",
+      flags: 0,
       balanceIdHex: BALANCE_ID_HEX,
       asset: { type: "issued", code: "USDC", issuer: ISSUER_ID },
       amountStroops: "9223372036854775807",

@@ -79,6 +79,7 @@ describe("StellarRpcClient.getClaimableBalanceEntry (ADR-0009 D5)", () => {
     expect(requestedKey).toBe(buildClaimableBalanceLedgerKeyBase64(BALANCE_ID_HEX));
     expect(decoded).toEqual({
       type: "claimableBalance",
+      flags: 0,
       balanceIdHex: BALANCE_ID_HEX,
       asset: { type: "issued", code: "USDC", issuer: ISSUER_ID },
       amountStroops: "105000000",
