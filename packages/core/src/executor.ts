@@ -595,6 +595,7 @@ export const EXECUTOR_ACTION_KINDS = [
   "pathPayment",
   "offer",
   "clawback",
+  "sponsor",
 ] as const;
 
 export type ExecutorActionKind = (typeof EXECUTOR_ACTION_KINDS)[number];
@@ -1134,7 +1135,7 @@ function parseAttemptRecord(
   const claimableBalanceIdHex = readOptionalString(raw, "claimableBalanceIdHex", path, issues);
   if (claimableBalanceIdHex !== undefined &&
       (!/^00000000[0-9a-f]{64}$/.test(claimableBalanceIdHex) || stepKind !== "claimableBalance" ||
-        actionKind !== "createClaimableBalance")) {
+        (actionKind !== "createClaimableBalance" && actionKind !== "sponsor"))) {
     pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.claimableBalanceIdHex`, "Invalid claimable balance identity.");
   }
   const claimableCreatedAt = readOptionalNonNegativeInteger(raw, "claimableCreatedAt", path, issues);
@@ -1225,8 +1226,13 @@ function parseAttemptRecord(
   if (stepKind !== undefined && actionKind !== undefined && (stepKind === "clawback") !== (actionKind === "clawback")) {
     pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.actionKind`, "Clawback attempts require a clawback step and action.");
   }
-  if (stepKind !== undefined && actionKind !== undefined && (stepKind === "offer") !== (actionKind === "offer")) {
+  if (stepKind !== undefined && actionKind !== undefined && (actionKind !== "sponsor" && (stepKind === "offer") !== (actionKind === "offer"))) {
     pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.actionKind`, "Offer attempts require an offer step and action.");
+  }
+
+  if (actionKind === "sponsor" && stepKind !== undefined &&
+      !["account", "accountOptions", "trustline", "dataEntry", "offer", "claimableBalance"].includes(stepKind)) {
+    pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.actionKind`, "Invalid sponsored step kind.");
   }
 
   if (
@@ -1950,6 +1956,7 @@ export interface ScheduleExecutionWavesInput {
   /** Offer steps authorized by the caller after validating attempt history. */
   readonly authorizedOfferSteps?: ReadonlySet<string>;
   readonly authorizedClawbackSteps?: ReadonlySet<string>;
+  readonly authorizedSponsorshipSteps?: ReadonlySet<string>;
   readonly plan: ExecutionPlan;
   readonly reconciliation: ExecutorReconciliationView;
   /**
@@ -2079,6 +2086,17 @@ export function scheduleExecutionWaves(
     }
 
     if (step.sponsorship !== undefined) {
+      if (reconciled.status === "present") {
+        decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
+          actionKind: "none", disposition: "skip_present" });
+        continue;
+      }
+      if (input.authorizedSponsorshipSteps?.has(step.id) && input.policy.allowPayments &&
+          reconciled.status === "missing" && reconciled.action.kind === "sponsor") {
+        decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
+          actionKind: "sponsor", disposition: "execute" });
+        continue;
+      }
       diagnostics.push(createExecutorDiagnostic("EXECUTOR_UNACTIONABLE_RESOURCE", "error",
         `Sponsored step "${step.id}" requires atomic sponsorship evidence.`,
         { stepId: step.id, path: step.path, blocksRun: true }));

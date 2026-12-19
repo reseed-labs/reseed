@@ -57,6 +57,8 @@ import {
 } from "@reseed/core";
 import {
   buildOfferTransaction,
+  buildSponsoredTransaction,
+  hasExistingSponsoredSigner,
   buildClawbackTransaction,
   type ClawbackOperationInput,
   assertNotMainnetPassphrase,
@@ -88,6 +90,7 @@ import {
 } from "@reseed/stellar";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
+import { sponsorshipFingerprint } from "./sponsorship-evidence.js";
 import { clawbackFingerprint, type ClawbackExecutionEvidence } from "./clawback-evidence.js";
 import { fingerprintOfferTerms, type OfferExecutionEvidence } from "./offer-evidence.js";
 import {
@@ -204,6 +207,7 @@ type LocatedDecision =
 export interface ExecutorTransactionAdapterDeps {
   readonly offerEvidence?: OfferExecutionEvidence;
   readonly clawbackEvidence?: ClawbackExecutionEvidence;
+  readonly authorizedSponsorshipSteps?: ReadonlySet<string>;
   /** MUST match `plan.network`; cross-checked at construction. */
   readonly network: SupportedNetwork;
   /** Full execution plan (required by the mapper for payment identity binding). */
@@ -357,6 +361,11 @@ export function deriveNonPaymentAttemptIdentity(input: {
     input.built.operationSourceAccount ??
     request.request.operationSource ??
     input.built.sourceAccount;
+  if (request.kind === "sponsored") {
+    if (input.step.sponsorship === undefined) return adapterFail("UNSUPPORTED_OPERATION", "Missing sponsorship declaration.");
+    return { logicalIntentId, occurrenceId, payloadFingerprint: sponsorshipFingerprint(input.network, input.step.sponsorship.alias,
+      input.built.sourceAccount, request.request.sponsoredAccount, request.request.operation) };
+  }
   if (request.kind === "clawback") {
     if (input.step.kind !== "clawback" || effectiveOperationSource !== input.built.sourceAccount) {
       return adapterFail("UNSUPPORTED_OPERATION", "Clawback source must match the issuer.");
@@ -857,6 +866,10 @@ async function buildMappedRequest(
       return buildPathPaymentStrictSendTransaction(request.request);
     case "pathPaymentStrictReceive":
       return buildPathPaymentStrictReceiveTransaction(request.request);
+    case "sponsored": {
+      const multi = await buildSponsoredTransaction(request.request);
+      return { ...adaptMultiOperationResult(multi), operationSourceAccount: request.request.sponsoredAccount };
+    }
     case "clawback":
       return buildClawbackTransaction(request.request);
     case "offer":
@@ -1000,6 +1013,7 @@ export function createExecutorTransactionPortAdapter(
         ? { rpcSourceAccountProvider: deps.rpcSourceAccountProvider }
         : {}),
       allowPayments: input.allowPayments,
+      ...(deps.authorizedSponsorshipSteps !== undefined ? { authorizedSponsorshipSteps: deps.authorizedSponsorshipSteps } : {}),
       ...(deps.clawbackEvidence !== undefined ? { authorizedClawbackSteps: deps.clawbackEvidence.authorizedClawbackSteps } : {}),
       ...(deps.offerEvidence !== undefined ? {
         authorizedOfferCreates: deps.offerEvidence.authorizedOfferCreates,
@@ -1076,6 +1090,7 @@ export function createExecutorTransactionPortAdapter(
     readonly pathPayment?: true;
     readonly offer?: { readonly targetId?: string };
     readonly clawback?: ClawbackOperationInput;
+    readonly sponsorship?: Extract<ExecutionRequest, { kind: "sponsored" }>["request"];
   }
   const signedTransactionByPrepared = new WeakMap<
     ExecutorPreparedTransaction,
@@ -1243,8 +1258,17 @@ export function createExecutorTransactionPortAdapter(
           { causeCode: stellarCauseCode(error) },
         );
       }
+      if (entry === null && record.sponsorship?.operation.kind === "createAccount" &&
+          accountId === record.sponsorship.sponsoredAccount) {
+        // A newly created account has the protocol default master signer.
+        entry = { type: "account", accountId, balanceStroops: "0", sequence: "0", numSubEntries: 0,
+          inflationDest: null, flags: 0, homeDomain: "", thresholds: { masterWeight: 1, low: 0, medium: 0, high: 0 },
+          signers: [] };
+      }
       entriesByAccountId.set(accountId, entry);
     }
+    const sponsorship = record.sponsorship;
+    const sponsoredOperation = sponsorship?.operation;
     const prepared = record.setOptions;
     const decision = evaluateLedgerAuthorization({
       transactionSourceAccountId: record.sourceAccount,
@@ -1255,12 +1279,18 @@ export function createExecutorTransactionPortAdapter(
           requiresHighThreshold: differentialOpRequiresHigh(op),
           setOptions: op,
         })) ??
-        [
+        (sponsorship !== undefined && sponsoredOperation !== undefined ? [
+          { operationType: "beginSponsoringFutureReserves", sourceAccountId: record.sourceAccount },
+          { operationType: sponsoredOperation.kind,
+            sourceAccountId: sponsoredOperation.kind === "createAccount" ? record.sourceAccount : sponsorship.sponsoredAccount,
+            ...(sponsoredOperation.kind === "setOptions" ? { requiresHighThreshold: true } : {}) },
+          { operationType: "endSponsoringFutureReserves", sourceAccountId: sponsorship.sponsoredAccount },
+        ] : [
           {
             operationType: record.operationTypes[0] ?? "",
             sourceAccountId: record.operationSourceAccount ?? record.sourceAccount,
           },
-        ],
+        ]),
       entriesByAccountId,
       signerPublicKeys: record.signerPublicKeys,
     });
@@ -1455,7 +1485,10 @@ export function createExecutorTransactionPortAdapter(
             }
           : undefined;
       const predictedBalanceIdHex =
-        request.kind === "createClaimableBalance" &&
+        request.kind === "sponsored" && request.request.operation.kind === "createClaimableBalance" &&
+        "predictedClaimableBalanceIds" in built && Array.isArray(built.predictedClaimableBalanceIds)
+          ? (built.predictedClaimableBalanceIds[1] as string | null | undefined) ?? undefined
+          : request.kind === "createClaimableBalance" &&
         built.operationType === "createClaimableBalance" &&
         "predictedBalanceIdHex" in built &&
         typeof built.predictedBalanceIdHex === "string"
@@ -1481,6 +1514,7 @@ export function createExecutorTransactionPortAdapter(
           ? { pathPayment: true as const }
           : {}),
         ...(request.kind === "clawback" ? { clawback: request.request } : {}),
+        ...(request.kind === "sponsored" ? { sponsorship: request.request } : {}),
         ...(request.kind === "offer" ? { offer: {
           ...(request.request.kind !== "createPassiveSellOffer" && request.request.offerId !== "0"
             ? { targetId: request.request.offerId } : {}),
@@ -1527,7 +1561,7 @@ export function createExecutorTransactionPortAdapter(
       try {
         await assertLiveNetwork(rpcClient);
         if (
-          (record.paymentDetails !== undefined || record.pathPayment === true || record.offer !== undefined || record.clawback !== undefined) &&
+          (record.paymentDetails !== undefined || record.pathPayment === true || record.offer !== undefined || record.clawback !== undefined || record.sponsorship !== undefined) &&
           !input.allowPayments
         ) {
           adapterFail(
@@ -1535,6 +1569,28 @@ export function createExecutorTransactionPortAdapter(
             "Payment submission requires explicit allowPayments.",
             { blockedBasis: "payment_opt_in_required" },
           );
+        }
+        if (record.sponsorship !== undefined) {
+          const { sponsoredAccount, operation } = record.sponsorship;
+          if (operation.kind === "createAccount" && await rpcClient.getAccountEntry(sponsoredAccount) !== null) {
+            adapterFail("SUBMISSION_BLOCKED", "Sponsored account already exists.");
+          }
+          if (operation.kind === "changeTrust" &&
+              (rpcClient.getTrustlineEntry === undefined ||
+               await rpcClient.getTrustlineEntry(sponsoredAccount, operation.asset) !== null)) {
+            adapterFail("SUBMISSION_BLOCKED", "Sponsored trustline is unavailable or already exists.");
+          }
+          if (operation.kind === "manageData" &&
+              (rpcClient.getDataEntry === undefined ||
+               await rpcClient.getDataEntry(sponsoredAccount, operation.name) !== null)) {
+            adapterFail("SUBMISSION_BLOCKED", "Sponsored data entry is unavailable or already exists.");
+          }
+          if (operation.kind === "setOptions") {
+            const account = await rpcClient.getAccountEntry(sponsoredAccount);
+            if (account === null || operation.signer === undefined || hasExistingSponsoredSigner(account.signers, operation.signer)) {
+              adapterFail("SUBMISSION_BLOCKED", "Sponsored signer is unavailable or already exists.");
+            }
+          }
         }
         if (record.clawback !== undefined) {
           const intent = record.clawback;
@@ -1573,6 +1629,15 @@ export function createExecutorTransactionPortAdapter(
                 attempt.logicalIntentId === identity.logicalIntentId &&
                 attempt.occurrenceId === identity.occurrenceId,
             );
+            if (record.sponsorship !== undefined && (
+                !deps.authorizedSponsorshipSteps?.has(input.prepared.stepId) ||
+                history.attempts.some((attempt) => attempt.actionKind === "sponsor" &&
+                  (attempt.stepId === input.prepared.stepId || attempt.sourceAccount === record.sourceAccount &&
+                    deps.plan.stepById[attempt.stepId] === undefined))
+              )) {
+              return { result: { ok: false as const, blockedBasis: "prior_attempt_blocking",
+                message: "Sponsorship requires current attempt-history authorization." } };
+            }
             if (record.clawback !== undefined && (
                 !deps.clawbackEvidence?.authorizedClawbackSteps.has(input.prepared.stepId) ||
                 history.attempts.some((attempt) => attempt.stepKind === "clawback" &&

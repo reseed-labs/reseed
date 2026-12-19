@@ -494,6 +494,7 @@ function validateFunding(
   rawFunding: unknown,
   path: string,
   diagnostics: ManifestDiagnostic[],
+  allowSponsoredZero: boolean,
 ): ManifestAccountFunding | undefined {
   if (!isPlainObject(rawFunding)) {
     addDiag(diagnostics, "INVALID_TYPE", path, "Account funding must be an object.");
@@ -534,7 +535,7 @@ function validateFunding(
           undefined)
         : validateDecimalAmountField(
             balanceRaw,
-            false,
+            allowSponsoredZero,
             "INVALID_AMOUNT",
             `${path}.startingBalance`,
             "funding.startingBalance",
@@ -944,6 +945,7 @@ function validateAccountOptions(
 function validateAccountsArray(
   rawAccounts: unknown,
   diagnostics: ManifestDiagnostic[],
+  allowSponsoredZero: boolean,
 ): readonly ManifestAccount[] {
   if (rawAccounts === undefined) {
     addDiag(
@@ -1013,7 +1015,7 @@ function validateAccountsArray(
 
     const funding =
       rawAcc["funding"] !== undefined
-        ? validateFunding(rawAcc["funding"], `${path}.funding`, diagnostics)
+        ? validateFunding(rawAcc["funding"], `${path}.funding`, diagnostics, allowSponsoredZero)
         : undefined;
     const options =
       rawAcc["options"] !== undefined
@@ -2520,7 +2522,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
 
   const seed =
     raw["seed"] !== undefined ? validateSeedSection(raw["seed"], diagnostics) : undefined;
-  const accounts = validateAccountsArray(raw["accounts"], diagnostics);
+  const accounts = validateAccountsArray(raw["accounts"], diagnostics, validVersion === 2);
   const assets = validateAssetsArray(raw["assets"], diagnostics);
   const trustlines = validateTrustlinesArray(raw["trustlines"], diagnostics);
   const payments = validatePaymentsArray(raw["payments"], diagnostics);
@@ -2534,6 +2536,14 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   const offers = validVersion === 2 ? validateOffersArray(raw["offers"], diagnostics) : [];
   const clawbacks = validVersion === 2 ? validateClawbacksArray(raw["clawbacks"], diagnostics) : [];
   const sponsorships = validVersion === 2 ? validateSponsorships(raw["sponsorships"], diagnostics) : [];
+  for (const [index, account] of accounts.entries()) {
+    const funding = account.funding;
+    if (funding?.method !== "createAccount" || !/^0+(?:\.0+)?$/.test(funding.startingBalance)) continue;
+    if (!sponsorships.some((entry) => entry.targetStep === `account:${account.alias}` && entry.sponsor === funding.from)) {
+      addDiag(diagnostics, "INVALID_AMOUNT", `accounts[${String(index)}].funding.startingBalance`,
+        "Zero starting balance requires sponsorship by the funding account.");
+    }
+  }
 
   if (diagnostics.length > 0 || validVersion === undefined || validNetwork === undefined) {
     return { ok: false, diagnostics };

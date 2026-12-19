@@ -175,6 +175,7 @@
     "deriveContractSalt",
     "deriveSacId",
     "getExpectedPassphrase",
+    "hasExistingSponsoredSigner",
     "isSupportedNetworkName",
     "parseStellarAmountString",
     "redactUrl",
@@ -183,7 +184,8 @@
     "sanitizeErrorMessage",
     "signTransactionInMemory",
     "validateFriendbotUrl",
-    "verifyClawbackEvidence"
+    "verifyClawbackEvidence",
+    "verifySponsorshipEvidence"
   ],
   "@reseed/core": [
     "AccountOptionsPlanStep",

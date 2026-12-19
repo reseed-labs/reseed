@@ -204,3 +204,5 @@ export { verifyClawbackEvidence } from "./clawback-evidence.js";
 
 export { buildSponsoredTransaction, buildRevokeSponsorshipTransaction, type SponsoredEntryOperation,
   type SponsorshipTarget, type SponsorshipSigner } from "./transactions.js";
+
+export { verifySponsorshipEvidence, hasExistingSponsoredSigner } from "./sponsorship-evidence.js";

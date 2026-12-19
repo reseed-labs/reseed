@@ -1,3 +1,4 @@
+import { loadSponsorshipEvidence, type SponsorshipExecutionEvidence } from "./sponsorship-evidence.js";
 import { constants as fsConstants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -854,10 +855,32 @@ async function runCliInternal(
       }
       clawbackEvidence = await loadClawbackEvidence(plan, addresses, predictedForReport.ids, history, rpcClient, predictedForReport.confirmed);
     }
+    let sponsorshipEvidence: SponsorshipExecutionEvidence | undefined;
+    if (plan.steps.some((step) => step.sponsorship !== undefined) && parsed.evidenceStorePath !== undefined) {
+      const store = createEvidenceStore(parsed.evidenceStorePath, plan.network);
+      let history = await store.load();
+      if ((parsed.command === "apply" || parsed.command === "seed") && !parsed.dryRun) {
+        const unresolved = history.attempts.filter((attempt) => attempt.actionKind === "sponsor" &&
+          isUnresolvedAttemptStage(attempt.stage));
+        if (unresolved.length > 0) {
+          if (!hasExecutorRpcCapability(rpcClient)) throw new Error("Sponsorship recovery requires executor RPC capability.");
+          const observer = createExecutorTransactionPortAdapter({
+            network: plan.network, plan, addresses, reconciledSteps: [], evidenceStore: store, rpcClient,
+          });
+          for (const attempt of unresolved) {
+            const outcome = await observer.observe(attempt.txHash);
+            if (outcome.outcome !== "success") break;
+          }
+          history = await store.load();
+        }
+      }
+      sponsorshipEvidence = await loadSponsorshipEvidence(plan, addresses, history, rpcClient);
+    }
     const report = await reconcileExecutionPlan(plan, rpcClient, {
       ...(rootSeed !== undefined ? { rootSeed } : {}),
       ...(offerEvidence !== undefined ? offerEvidence : {}),
       ...(clawbackEvidence !== undefined ? clawbackEvidence : {}),
+      ...(sponsorshipEvidence !== undefined ? sponsorshipEvidence : {}),
       predictedClaimableBalanceIds: predictedForReport.ids,
       confirmedClaimableBalanceSteps: predictedForReport.confirmed,
       claimableCreationTimes: predictedForReport.creationTimes,
@@ -1368,6 +1391,7 @@ async function runCliInternal(
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           ...(offerEvidence !== undefined ? offerEvidence : {}),
           ...(clawbackEvidence !== undefined ? clawbackEvidence : {}),
+      ...(sponsorshipEvidence !== undefined ? sponsorshipEvidence : {}),
           ...(predictedForRemaining.ids.size > 0
             ? { predictedClaimableBalanceIds: predictedForRemaining.ids }
             : {}),
@@ -1527,6 +1551,7 @@ async function runCliInternal(
           evidenceStore: preflightedEvidenceStore,
           ...(offerEvidence !== undefined ? { offerEvidence } : {}),
           ...(clawbackEvidence !== undefined ? { clawbackEvidence } : {}),
+          ...(sponsorshipEvidence !== undefined ? { sponsorshipEvidence } : {}),
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           policy: {
             allowPayments: parsed.allowPayments,
@@ -1595,7 +1620,12 @@ async function runCliInternal(
               attempts: attemptsAfter,
             }, rpcClient, predictedForPost.confirmed)
           : undefined;
+        const postSponsorshipEvidence = attemptsAfter !== undefined && plan.steps.some((step) => step.sponsorship !== undefined)
+          ? await loadSponsorshipEvidence(plan, addresses, { version: 1, network: plan.network,
+              networkPassphrase: getExpectedPassphrase(plan.network), attempts: attemptsAfter }, rpcClient)
+          : undefined;
         postReport = await reconcileExecutionPlan(plan, rpcClient, {
+          ...(postSponsorshipEvidence !== undefined ? postSponsorshipEvidence : {}),
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           ...(verifiedOfferResults !== undefined ? { verifiedOfferResults } : {}),
           ...(postClawbackEvidence !== undefined ? postClawbackEvidence : {}),

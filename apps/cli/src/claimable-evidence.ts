@@ -1,5 +1,5 @@
 import type { ExecutionPlan, ExecutorAttemptHistory, ReconciledPlanStep } from "@reseed/core";
-import { buildCreateClaimableBalanceTransaction } from "@reseed/stellar";
+import { buildCreateClaimableBalanceTransaction, buildSponsoredTransaction } from "@reseed/stellar";
 import { deriveNonPaymentAttemptIdentity } from "./executor-transaction-adapter.js";
 import { mapExecutionStepToRequests } from "./execution-requests.js";
 
@@ -22,6 +22,39 @@ export async function recoverClaimableBalanceIds(input: {
       attempt.getStatus === "SUCCESS" && attempt.resultCode === "txSuccess" &&
       attempt.actionKind === "createClaimableBalance" && attempt.operationTypes.length === 1 &&
       attempt.operationTypes[0] === "createClaimableBalance");
+    const sponsored = prior.filter((attempt) => attempt.actionKind === "sponsor" &&
+      attempt.stage === "success" && attempt.outcome === "success" && attempt.getStatus === "SUCCESS" &&
+      attempt.resultCode === "txSuccess" && attempt.operationTypes.length === 3 &&
+      attempt.operationTypes[0] === "beginSponsoringFutureReserves" &&
+      attempt.operationTypes[1] === "createClaimableBalance" &&
+      attempt.operationTypes[2] === "endSponsoringFutureReserves");
+    if (step.sponsorship !== undefined && sponsored.length === 1 && prior.length === 1) {
+      const attempt = sponsored[0];
+      const sponsor = input.addresses.get(step.sponsorship.sponsor);
+      const beneficiary = input.addresses.get(step.sponsorship.beneficiary);
+      if (attempt === undefined || sponsor !== attempt.sourceAccount || beneficiary === undefined ||
+          BigInt(attempt.transactionSequence) <= 0n) continue;
+      const mapped = mapExecutionStepToRequests({ step, status: "missing", reasons: [], action: {
+        kind: "sponsor", stepId: step.id, stepKind: step.kind, path: step.path, description: "Recover recorded sponsorship.",
+      } }, { network: input.plan.network, plan: input.plan, addresses: input.addresses, allowPayments: true,
+        authorizedSponsorshipSteps: new Set([step.id]), sourceAccountSequences: new Map([[sponsor, (BigInt(attempt.transactionSequence) - 1n).toString()]]) });
+      const request = mapped.ok ? mapped.requests[0] : undefined;
+      if (request?.kind !== "sponsored" || request.request.operation.kind !== "createClaimableBalance") continue;
+      const identity = deriveNonPaymentAttemptIdentity({ network: input.plan.network, step, request, built: { sourceAccount: sponsor } });
+      if (identity.logicalIntentId !== attempt.logicalIntentId || identity.occurrenceId !== attempt.occurrenceId ||
+          identity.payloadFingerprint !== attempt.payloadFingerprint) continue;
+      try {
+        const built = await buildSponsoredTransaction(request.request);
+        const id = built.predictedClaimableBalanceIds[1];
+        if (id === undefined || id === null || id !== attempt.claimableBalanceIdHex) continue;
+        ids.set(step.id, id);
+        confirmed.add(step.id);
+        if (attempt.claimableCreatedAt !== undefined) creationTimes.set(step.id, attempt.claimableCreatedAt);
+      } catch {
+        // Invalid historical sponsorship cannot establish a balance identity.
+      }
+      continue;
+    }
     const attempt = successes.length === 1 ? successes[0] : undefined;
     if (attempt === undefined || BigInt(attempt.transactionSequence) <= 0n) continue;
     const sequence = (BigInt(attempt.transactionSequence) - 1n).toString();

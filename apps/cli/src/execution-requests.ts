@@ -81,6 +81,7 @@ import {
   type BuildPaymentTxInput,
   type BuildOfferTxInput,
   type BuildClawbackTxInput,
+  type SponsoredEntryOperation,
   type DecodedOfferResult,
   type BuildSetTrustlineFlagsTxInput,
   type ClassicAssetRef,
@@ -194,6 +195,7 @@ export interface ExecutionRequestMappingContext {
   readonly verifiedOfferResults?: ReadonlyMap<string, DecodedOfferResult>;
   /** Create steps approved by the attempt-history scheduler. */
   readonly authorizedClawbackSteps?: ReadonlySet<string>;
+  readonly authorizedSponsorshipSteps?: ReadonlySet<string>;
   readonly authorizedOfferCreates?: ReadonlySet<string>;
   readonly feeStroops?: string | number;
   readonly timeoutSeconds?: number;
@@ -250,6 +252,21 @@ export interface SetOptionsConvergenceRequestInput {
 }
 
 export type ExecutionRequest =
+  | (BaseExecutionRequest & {
+      readonly kind: "sponsored";
+      readonly actionKind: "sponsor";
+      readonly allowPayments: true;
+      readonly request: {
+        readonly network: SupportedNetwork;
+        readonly sourceAccount: TransactionSourceInput;
+        readonly operationSource?: string;
+        readonly sponsoredAccount: string;
+        readonly operation: SponsoredEntryOperation;
+        readonly allowPayments: true;
+        readonly feeStroops?: string | number;
+        readonly timeoutSeconds?: number;
+      };
+    })
   | (BaseExecutionRequest & {
       readonly kind: "clawback";
       readonly actionKind: "clawback";
@@ -1064,7 +1081,7 @@ function mapStep(
   allocation: SequenceAllocationState,
 ): readonly ExecutionRequest[] {
   const step = reconciled.step;
-  if (step.sponsorship !== undefined) return fail("NOT_EXECUTABLE", "Sponsored steps require atomic sponsorship execution.", step);
+
   if (safeStepId(step.id) === undefined || safeStepPath(step.path) === undefined) {
     fail("INVALID_INPUT", "Plan step identifier or path is not a recognized planner identifier.", step);
   }
@@ -1102,6 +1119,57 @@ function mapStep(
     context.rpcSourceAccountProvider.config.name !== context.network
   ) {
     fail("INVALID_INPUT", "RPC source provider network does not match mapping network.", step);
+  }
+  if (step.sponsorship !== undefined) {
+    if (context.allowPayments !== true) return fail("PAYMENT_OPT_IN_REQUIRED", "Sponsorship requires payment authorization.", step);
+    if (!context.authorizedSponsorshipSteps?.has(step.id) || reconciled.action.kind !== "sponsor" ||
+        reconciled.status !== "missing") return fail("NOT_EXECUTABLE", "Sponsorship requires history authorization.", step);
+    const sponsor = step.sponsorship.sponsor;
+    const sponsoredAccount = resolveAddress(context, step, step.sponsorship.beneficiary, "sponsored account");
+    let operation: SponsoredEntryOperation;
+    switch (step.kind) {
+      case "account":
+        if (step.account.funding?.method !== "createAccount" || step.account.funding.from !== sponsor)
+          return fail("NOT_EXECUTABLE", "Sponsored account funding must use its sponsor.", step);
+        operation = { kind: "createAccount", destination: sponsoredAccount, startingBalance: step.account.funding.startingBalance };
+        break;
+      case "trustline":
+        operation = { kind: "changeTrust", asset: { type: "issued", code: step.trustline.resolvedAsset.code,
+          issuer: resolveAddress(context, step, step.trustline.resolvedAsset.issuer, "issuer") },
+          ...(step.trustline.limit !== undefined ? { limit: step.trustline.limit } : {}) };
+        break;
+      case "dataEntry":
+        if (step.entry.value === null) return fail("NOT_EXECUTABLE", "Cannot sponsor deletion.", step);
+        operation = { kind: "manageData", name: step.entry.name, valueBase64: Buffer.from(step.entry.value, "utf8").toString("base64") };
+        break;
+      case "accountOptions": {
+        const signer = step.options.signers?.[0];
+        const mapped = signer === undefined ? undefined : toSetOptionsSignerInput(signer, context.addresses);
+        if (mapped === undefined || step.options.signers?.length !== 1)
+          return fail("SIGNER_ADDRESS_UNAVAILABLE", "Sponsored signer is unresolved.", step);
+        operation = { kind: "setOptions", signer: mapped };
+        break;
+      }
+      case "claimableBalance":
+        operation = { kind: "createClaimableBalance", asset: resolveClassicAsset(context, step, step.balance.resolvedAsset),
+          amount: step.balance.amount, claimants: step.balance.claimants.map((claimant) => ({
+            destination: resolveAddress(context, step, claimant.destination, "claimant"), predicate: claimant.predicate })) };
+        break;
+      case "offer": {
+        const offer = step.offer;
+        const common = { selling: resolveClassicAsset(context, step, offer.resolvedSelling),
+          buying: resolveClassicAsset(context, step, offer.resolvedBuying),
+          price: { n: Number(offer.price.numerator), d: Number(offer.price.denominator) } };
+        operation = offer.type === "manageBuyOffer" ? { ...common, kind: offer.type, offerId: offer.offerId, buyAmount: offer.buyAmount } :
+          offer.type === "manageSellOffer" ? { ...common, kind: offer.type, offerId: offer.offerId, amount: offer.amount } :
+          { ...common, kind: offer.type, amount: offer.amount };
+        break;
+      }
+      default: return fail("NOT_EXECUTABLE", "Unsupported sponsored target.", step);
+    }
+    return withStepMetadata([{ stepId: step.id, path: step.path, kind: "sponsored", actionKind: "sponsor",
+      allowPayments: true, request: { network: context.network, sourceAccount: resolveSourceAccount(context, step, sponsor,
+        "sponsor", allocation), sponsoredAccount, operation, allowPayments: true, ...options } }]);
   }
   assertRecognizedStatusAction(step, reconciled);
 

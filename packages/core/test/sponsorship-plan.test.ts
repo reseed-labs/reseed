@@ -33,3 +33,16 @@ describe("sponsorship planning", () => {
     expect(parseManifestSchema({ ...manifest, sponsorships: [line] }).sponsorships).toEqual([line]);
   });
 });
+
+describe("sponsored account funding", () => {
+  const funded = { ...manifest, accounts: [...manifest.accounts,
+    { alias: "new-account", source: "derived", funding: { method: "createAccount", from: "sponsor", startingBalance: "0" } }] };
+  it("accepts zero only when the funding account sponsors the creation", () => {
+    const sponsorships = [{ alias: "new-account", sponsor: "sponsor", targetStep: "account:new-account" }];
+    expect(validateManifestSchema({ ...funded, sponsorships }).ok).toBe(true);
+    expect(buildExecutionPlan(validateAndResolveManifest({ ...funded, sponsorships })).ok).toBe(true);
+    expect(validateManifestSchema(funded).ok).toBe(false);
+    expect(validateManifestSchema({ ...funded, sponsorships: [{ ...sponsorships[0], sponsor: "issuer" }] }).ok).toBe(false);
+    expect(validateManifestSchema({ ...funded, version: 1 }).ok).toBe(false);
+  });
+});
