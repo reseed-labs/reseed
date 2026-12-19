@@ -134,23 +134,55 @@ export async function resolveProjectProfile(
   if (profile === undefined || !SAFE_NAME.test(profile) || !object(project["profiles"])) {
     return fail("PROJECT_PROFILE_REQUIRED", "Select an explicit project profile.");
   }
-  for (const [name, candidate] of Object.entries(project["profiles"])) {
+  const profiles = project["profiles"];
+  for (const [name, candidate] of Object.entries(profiles)) {
     if (!SAFE_NAME.test(name) || !object(candidate)) return fail("PROJECT_INVALID", "Invalid project profile.");
-    keys(candidate, ["network", "overlay", "variables"]);
-    if (typeof candidate["network"] !== "string" || !isSupportedNetworkName(candidate["network"])) {
+    keys(candidate, ["network", "overlay", "variables", "extends"]);
+    if (candidate["network"] !== undefined &&
+      (typeof candidate["network"] !== "string" || !isSupportedNetworkName(candidate["network"]))) {
       return fail("PROJECT_NETWORK_INVALID", "Every profile must select a supported non-mainnet network.");
+    }
+    if (candidate["extends"] !== undefined &&
+      (typeof candidate["extends"] !== "string" || !SAFE_NAME.test(candidate["extends"]))) {
+      return fail("PROJECT_PROFILE_INVALID", "Profile parents must be valid profile names.");
     }
     if (candidate["overlay"] !== undefined) resolveProjectReference("reseed.json", candidate["overlay"]);
     variables(candidate["variables"]);
   }
-  const selected = project["profiles"][profile];
-  if (!object(selected)) return fail("PROJECT_PROFILE_UNKNOWN", "The selected profile does not exist.");
-  keys(selected, ["network", "overlay", "variables"]);
-  const network = selected["network"];
+  const chains = new Map<string, readonly JsonObject[]>();
+  const chainFor = (name: string, visiting: Set<string>): readonly JsonObject[] => {
+    const cached = chains.get(name);
+    if (cached !== undefined) return cached;
+    if (visiting.has(name)) return fail("PROJECT_PROFILE_CYCLE", "Profile inheritance contains a cycle.");
+    if (visiting.size >= 32) return fail("PROJECT_PROFILE_LIMIT", "Profile inheritance exceeds the depth limit.");
+    const candidate = profiles[name];
+    if (!object(candidate)) return fail("PROJECT_PROFILE_UNKNOWN", "A selected or inherited profile does not exist.");
+    visiting.add(name);
+    try {
+      const parent = candidate["extends"];
+      const ancestors = typeof parent === "string" ? chainFor(parent, visiting) : [];
+      const inheritedNetwork = ancestors[0]?.["network"];
+      const ownNetwork = candidate["network"];
+      if (ancestors.length === 0 && (typeof ownNetwork !== "string" || !isSupportedNetworkName(ownNetwork))) {
+        return fail("PROJECT_NETWORK_INVALID", "A root profile must select a supported non-mainnet network.");
+      }
+      if (ownNetwork !== undefined && inheritedNetwork !== undefined && ownNetwork !== inheritedNetwork) {
+        return fail("PROJECT_NETWORK_CONFLICT", "An inherited profile cannot change its network.");
+      }
+      const chain = [...ancestors, candidate];
+      chains.set(name, chain);
+      return chain;
+    } finally {
+      visiting.delete(name);
+    }
+  };
+  for (const name of Object.keys(profiles)) chainFor(name, new Set());
+  const chain = chainFor(profile, new Set());
+  const network = chain[0]?.["network"];
   if (typeof network !== "string" || !isSupportedNetworkName(network)) {
     return fail("PROJECT_NETWORK_INVALID", "The profile must select a supported non-mainnet network.");
   }
-  const vars = { ...variables(project["variables"]), ...variables(selected["variables"]) };
+  const vars = Object.assign({}, variables(project["variables"]), ...chain.map((item) => variables(item["variables"]))) as Record<string, string>;
   const active = new Set<string>();
   const cache = new Map<string, JsonObject>();
   const load = async (path: string): Promise<JsonObject> => {
@@ -176,16 +208,22 @@ export async function resolveProjectProfile(
     }
   };
   const base = await load(resolveProjectReference("reseed.json", project["base"]));
-  const overlay = selected["overlay"] === undefined ? {} :
-    await load(resolveProjectReference("reseed.json", selected["overlay"]));
-  if ((base["network"] !== undefined && base["network"] !== network) ||
-      (overlay["network"] !== undefined && overlay["network"] !== network)) {
+  if (base["network"] !== undefined && base["network"] !== network) {
     return fail("PROJECT_NETWORK_CONFLICT", "Document network conflicts with the selected profile.");
   }
-  if (base["version"] !== undefined && overlay["version"] !== undefined && base["version"] !== overlay["version"]) {
-    return fail("PROJECT_VERSION_CONFLICT", "The overlay cannot change the base manifest version.");
+  let manifest = { ...base };
+  for (const item of chain) {
+    if (item["overlay"] === undefined) continue;
+    const overlay = await load(resolveProjectReference("reseed.json", item["overlay"]));
+    if (overlay["network"] !== undefined && overlay["network"] !== network) {
+      return fail("PROJECT_NETWORK_CONFLICT", "Document network conflicts with the selected profile.");
+    }
+    if (manifest["version"] !== undefined && overlay["version"] !== undefined && manifest["version"] !== overlay["version"]) {
+      return fail("PROJECT_VERSION_CONFLICT", "The overlay cannot change the base manifest version.");
+    }
+    manifest = { ...manifest, ...overlay };
   }
-  const manifest = substitute({ ...base, ...overlay, network }, vars);
-  checkPublic(manifest);
-  return { profile, network, manifest };
+  const resolved = substitute({ ...manifest, network }, vars);
+  checkPublic(resolved);
+  return { profile, network, manifest: resolved };
 }

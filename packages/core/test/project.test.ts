@@ -15,6 +15,30 @@ const documents: Record<string, unknown> = {
 const read = (path: string) => Promise.resolve(documents[path]);
 
 describe("project profiles", () => {
+  it("inherits overlays and variables in order without changing network", async () => {
+    const inherited = { ...project, profiles: {
+      ...project.profiles,
+      testing: { extends: "local", variables: { CODE: "TESTING" }, overlay: "env/testing.json" },
+    } };
+    const files: Record<string, unknown> = {
+      ...documents, "env/testing.json": { trustlines: [] },
+    };
+    const result = await resolveProjectProfile(inherited, "testing", (path) => Promise.resolve(files[path]));
+    expect(result).toMatchObject({ network: "quickstart", manifest: {
+      assets: [{ alias: "usd", code: "TESTING", issuer: "issuer" }], trustlines: [],
+    } });
+  });
+
+  it("rejects unknown, cyclic and cross-network parents even in unselected profiles", async () => {
+    for (const [profiles, code] of [
+      [{ local: { extends: "missing" } }, "PROJECT_PROFILE_UNKNOWN"],
+      [{ local: { extends: "other" }, other: { extends: "local" } }, "PROJECT_PROFILE_CYCLE"],
+      [{ local: { network: "quickstart" }, other: { extends: "local", network: "testnet" } }, "PROJECT_NETWORK_CONFLICT"],
+      [{ local: {} }, "PROJECT_NETWORK_INVALID"],
+    ] as const) {
+      await expect(resolveProjectProfile({ ...project, profiles }, "local", read)).rejects.toMatchObject({ code });
+    }
+  });
   it("resolves ordered imports, explicit network, overlay and public variables", async () => {
     const result = await resolveProjectProfile(project, "local", read);
     expect(result).toMatchObject({ profile: "local", network: "quickstart", manifest: {

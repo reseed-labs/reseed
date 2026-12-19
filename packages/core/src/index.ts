@@ -73,6 +73,7 @@ export {
   claimableBalanceNodeId,
   claimableClaimNodeId,
   dataEntryNodeId,
+  downstreamAuthorizationRequirements,
   trustlineFlagsNodeId,
   paymentNodeId,
   offerNodeId,
@@ -110,9 +111,11 @@ export {
   type ResetReasonCode,
 } from "./reset-detector.js";
 export {
+  assessSetOptionsSafety,
   computeDifferentialSetOptionsOperations,
   reconcileExecutionPlan,
   type DifferentialSetOptionsOperation,
+  type SetOptionsSafetyAssessment,
   type LedgerClaimableBalanceObservation,
   type LedgerDataEntryObservation,
   type LedgerStateReader,
@@ -197,3 +200,15 @@ export {
   type ProjectDocumentReader,
   type ResolvedProject,
 } from "./project.js";
+
+export {
+  buildExecutionPlanPreview,
+  type ExecutionPlanPreview,
+  type PreviewDisposition,
+  type PreviewRisk,
+  type PreviewStep,
+} from "./plan-preview.js";
+
+export * from "./plan-comparison.js";
+export * from "./evidence-recovery.js";
+export { buildExecutionReport, type ExecutionReport, type ExecutionReportStep } from "./execution-report.js";
