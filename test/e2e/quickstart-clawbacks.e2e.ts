@@ -50,7 +50,17 @@ it("executes and recovers both clawback forms without repeating burns", async ()
             await instance.waitForNextLedgers((await rpc.getLatestLedger()).sequence + 2);
             continue;
           }
-          throw new Error(`CLI failed: ${failure.stdout ?? ""}`, { cause: error });
+          let status = "";
+          try {
+            const result = await execFileAsync(process.execPath, [resolve("apps/cli/dist/bin.js"), "status",
+              manifestPath, "--json", "--rpc-url", instance.rpcUrl, "--evidence-store", evidencePath], {
+              env: { ...process.env, RESEED_TEST_SEED: seed }, timeout: 120_000,
+            });
+            status = result.stdout;
+          } catch (statusError) {
+            status = (statusError as { stdout?: string }).stdout ?? "";
+          }
+          throw new Error(`CLI failed: ${failure.stdout ?? ""} Status: ${status}`, { cause: error });
         }
       }
       throw new Error("Clawback observation did not settle.");
