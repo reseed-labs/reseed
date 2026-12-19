@@ -95,7 +95,7 @@ export default defineConfig(
     },
   },
   {
-    files: [".github/actions/**/*.mjs"],
+    files: [".github/actions/**/*.mjs", "examples/integrations/**/*.mjs"],
     ...tseslint.configs.disableTypeChecked,
     languageOptions: {
       parserOptions: { projectService: false, project: false },

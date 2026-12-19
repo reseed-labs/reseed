@@ -304,7 +304,7 @@ function ledgerEntry(
     type: "account",
     accountId,
     balanceStroops: "1000000",
-    sequence: "10",
+    sequence: TEST_SEQUENCES.get(accountId) ?? "10",
     numSubEntries: 0,
     inflationDest: null,
     flags: 0,
