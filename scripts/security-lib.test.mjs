@@ -39,6 +39,7 @@ test("production inventory retains shared transitive dependencies and rejects in
       { ref: "repo@1", dependsOn: ["@reseed/stellar@1", "devtool@1"] },
       { ref: "@reseed/stellar@1", dependsOn: [sdk] },
       { ref: sdk, dependsOn: ["debug@4"] },
+      { ref: "debug@4", dependsOn: [] },
       { ref: "devtool@1", dependsOn: ["debug@4"] },
     ],
   };
@@ -47,6 +48,11 @@ test("production inventory retains shared transitive dependencies and rejects in
   assert.deepEqual(result.dependencies[0].dependsOn, ["@reseed/stellar@1"]);
   assert.throws(() => productionSbom({ ...full, components: full.components.slice(0, 2) }, lock), /missing/);
   assert.throws(() => productionSbom({ ...full, dependencies: full.dependencies.slice(0, 2) }, lock), /Disconnected/);
+  const renamed = structuredClone(full);
+  renamed.components[2].name = "other";
+  assert.throws(() => productionSbom(renamed, lock), /missing/);
+  assert.throws(() => productionSbom({ ...full, dependencies: full.dependencies.slice(0, 3) }, lock), /Missing/);
+  assert.throws(() => productionSbom({ ...full, dependencies: [...full.dependencies, full.dependencies[0]] }, lock), /Duplicate/);
   const mismatched = structuredClone(lock);
   mismatched.packages["packages/stellar"].dependencies["@stellar/stellar-sdk"] = "17.4.0";
   assert.throws(() => productionSbom(full, mismatched), /SDK pin/);
@@ -66,4 +72,48 @@ test("release metadata must match the rebuilt version, name, filename and digest
     Object.assign(manifest.artifacts[0], change);
     assert.throws(() => matchReleaseArtifacts(manifest, reference, version), /identity/);
   }
+});
+
+test("detached evidence binds the clean source, graph, file bytes and toolchain", async () => {
+  const { compareProof } = await import("./review-candidate.mjs");
+  const { createHash } = await import("node:crypto");
+  const commit = "1".repeat(40);
+  const sbom = { serialNumber: "one", metadata: { timestamp: "t1", component: { name: "repo" } },
+    components: [{ name: "sdk" }], dependencies: [{ ref: "sdk" }] };
+  const bytes = Buffer.from(JSON.stringify(sbom));
+  const supplied = { sourceRevision: commit, workingTreeClean: true, signed: false, npm: "11.17.0",
+    sbomSha256: createHash("sha256").update(bytes).digest("hex"), releaseManifestSha256: "a".repeat(64) };
+  const inventory = { ...sbom, serialNumber: "two", metadata: { ...sbom.metadata, timestamp: "t2" } };
+  const valid = { supplied, rebuilt: { ...supplied, sbomSha256: "b".repeat(64) }, commit, bytes, sbom, inventory };
+  assert.doesNotThrow(() => compareProof(valid));
+  for (const change of [{ workingTreeClean: false }, { signed: true }, { npm: "10" }, { sourceRevision: "2".repeat(40) },
+    { sbomSha256: "0".repeat(64) }, { releaseManifestSha256: "1".repeat(64) }]) {
+    assert.throws(() => compareProof({ ...valid, supplied: { ...supplied, ...change } }), /Build inputs/);
+  }
+  assert.throws(() => compareProof({ ...valid, bytes: Buffer.from("changed") }), /Build inputs/);
+  for (const change of [{ components: [] }, { dependencies: [] }, { metadata: { component: {} } }]) {
+    assert.throws(() => compareProof({ ...valid, inventory: { ...inventory, ...change } }), /SBOM/);
+  }
+});
+
+test("attestation requires the exact trusted workflow and reviewed commit", async () => {
+  const { attestationArgs } = await import("./review-candidate.mjs");
+  const { readFileSync, existsSync } = await import("node:fs");
+  const file = new URL("../release/templates/attest-candidate.yml", import.meta.url);
+  const workflow = readFileSync(file, "utf8");
+  assert.equal(existsSync(new URL("../.github/workflows/attest-candidate.yml", import.meta.url)), false);
+  const [build, attest] = workflow.split("\n  attest:\n");
+  assert.doesNotMatch(build, /id-token: write|attestations: write/);
+  assert.match(build, /\.prevent_self_review == true/);
+  assert.match(attest, /environment: reseed-provenance/);
+  assert.match(attest, /actions\/attest@[0-9a-f]{40}/);
+  assert.doesNotMatch(attest, /checkout@|run:|npm publish|contents: write/);
+  assert.doesNotMatch(workflow, /npm (stage )?publish|secrets\./);
+  for (const path of ["*.tgz", "release-manifest.json", "sbom.cdx.json", "build-inputs.json"]) assert.ok(attest.includes(path));
+  const sha = "a".repeat(40);
+  assert.throws(() => attestationArgs("example", "main"), /SHA/);
+  assert.deepEqual(attestationArgs("example", sha), ["attestation", "verify", "example", "--repo",
+    "reseed-labs/reseed", "--deny-self-hosted-runners", "--signer-workflow",
+    "reseed-labs/reseed/.github/workflows/attest-candidate.yml", "--source-ref", "refs/heads/main",
+    "--source-digest", sha, "--predicate-type", "https://slsa.dev/provenance/v1"]);
 });

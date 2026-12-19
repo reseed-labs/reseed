@@ -34,15 +34,20 @@ export function productionSbom(full, lock) {
   const root = full.metadata?.component?.["bom-ref"];
   if (!root || root !== lock.name + "@" + lock.version) throw new Error("Unexpected SBOM root.");
   const required = new Set();
+  const names = new Map();
   for (const [path, entry] of Object.entries(lock.packages)) {
     if (!path || entry.dev || entry.link) continue;
     const name = entry.name ?? path.split("node_modules/").at(-1);
-    required.add(name + "@" + entry.version);
+    const ref = name + "@" + entry.version;
+    required.add(ref);
+    // npm uses the unscoped name for a workspace component.
+    names.set(ref, path.includes("node_modules/") ? name : name.split("/").at(-1));
   }
   const components = full.components.filter((item) => required.has(item["bom-ref"]));
   const present = new Set(components.map((component) => component["bom-ref"]));
   if (present.size !== required.size || components.length !== required.size ||
-      components.some((item) => !item["bom-ref"].endsWith("@" + item.version))) {
+      components.some((item) => !item["bom-ref"].endsWith("@" + item.version) ||
+        (item.name !== names.get(item["bom-ref"]) && item["bom-ref"] !== item.name + "@" + item.version))) {
     throw new Error("SBOM is missing or duplicating a production package.");
   }
   const sdk = lock.packages["packages/stellar"]?.dependencies?.["@stellar/stellar-sdk"];
@@ -53,9 +58,11 @@ export function productionSbom(full, lock) {
   const dependencies = full.dependencies.filter(({ ref }) => ref === root || required.has(ref))
     .map(({ ref, dependsOn }) => ({ ref, dependsOn: (dependsOn ?? []).filter((id) => required.has(id)) }));
   const graph = new Map(dependencies.map((node) => [node.ref, node.dependsOn]));
+  if (graph.size !== dependencies.length) throw new Error("Duplicate dependency graph reference.");
   const reachable = new Set([root]);
   for (const ref of reachable) for (const child of graph.get(ref) ?? []) reachable.add(child);
   if (reachable.size !== required.size + 1) throw new Error("Disconnected production SBOM.");
+  if (graph.size !== required.size + 1) throw new Error("Missing dependency graph entry.");
   return { ...full, components, dependencies };
 }
 
