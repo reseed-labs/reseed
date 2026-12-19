@@ -128,6 +128,14 @@ and re-verifies against live RPC after execution. Ambiguous or timed-out
 submissions are never automatically resubmitted; they remain unresolved until
 transaction-specific evidence proves a terminal outcome.
 
+Creating a claimable balance also requires payment authorization. The
+classic batch builder, in-memory signer, executor and RPC submission paths
+check it independently. When using the JavaScript API, pass
+`allowPayments: true` at each of those boundaries only after reviewing the
+operations. An unsigned single-operation preview needs no authorization.
+Claiming an existing balance is a receipt under
+[ADR-0009](adr/0009-claimable-balances.md).
+
 Payments require explicit `--allow-payments` opt-in. Payment completion is
 never inferred from account/trustline balances or memo equality. Payment
 steps remain canonically `unknown` in reconciliation; under ADR-0007 D6.4

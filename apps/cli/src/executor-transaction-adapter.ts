@@ -1597,7 +1597,8 @@ export function createExecutorTransactionPortAdapter(
       try {
         await assertLiveNetwork(rpcClient);
         if (
-          (record.paymentDetails !== undefined || record.pathPayment === true || record.offer !== undefined || record.clawback !== undefined || record.sponsorship !== undefined || record.revocation !== undefined || record.poolOperation !== undefined) &&
+          (record.paymentDetails !== undefined || record.operationTypes.includes("createClaimableBalance") ||
+            record.pathPayment === true || record.offer !== undefined || record.clawback !== undefined || record.sponsorship !== undefined || record.revocation !== undefined || record.poolOperation !== undefined) &&
           !input.allowPayments
         ) {
           adapterFail(

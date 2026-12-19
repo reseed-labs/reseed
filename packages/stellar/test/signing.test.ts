@@ -15,6 +15,7 @@ import {
   RpcRequestError,
   UnsupportedNetworkError,
   buildClassicOperationsTransaction,
+  buildCreateClaimableBalanceTransaction,
   buildCreateAccountTransaction,
   buildOfferTransaction,
   buildPaymentTransaction,
@@ -224,6 +225,32 @@ describe("packages/stellar in-memory signing and bounded RPC submission (P2-2)",
       expect(extErr.message).toContain(externalPk);
       expect(extErr.message).toContain("treasury");
     }
+  });
+
+  it("requires independent create authorization while allowing claim receipts", async () => {
+    const signer = { kind: "derived", alias: "issuer", rootSeed: TEST_ONLY_ROOT_SEED, network: "testnet" } as const;
+    const accountId = deriveAccountPublicKey(signer).publicKey;
+    const sourceAccount = { kind: "snapshot", accountId, sequence: "1" } as const;
+    const common = { network: signer.network, sourceAccount };
+    const create = { kind: "createClaimableBalance", asset: { type: "native" }, amount: "1",
+      claimants: [{ destination: accountId, predicate: { type: "unconditional" } }] } as const;
+    const built = await buildCreateClaimableBalanceTransaction({ ...common, ...create });
+    const claim = { kind: "claimClaimableBalance", balanceIdHex: built.predictedBalanceIdHex } as const;
+    const receipt = await buildClassicOperationsTransaction({ ...common, operations: [claim] });
+    expect(signTransactionInMemory({ network: signer.network, transactionXdr: receipt.transactionXdr,
+      signers: [signer] }).operationTypes).toEqual(["claimClaimableBalance"]);
+    const input = { network: signer.network, transactionXdr: built.transactionXdr, signers: [signer] };
+    expect(() => signTransactionInMemory(input)).toThrow(PaymentOptInRequiredError);
+    const signed = signTransactionInMemory({ ...input, allowPayments: true });
+    const send = vi.fn<NonNullable<RpcServerAdapter["sendTransaction"]>>();
+    const client = createRpcClientWithAdapter("testnet", makeBaseRpcAdapter("testnet", { sendTransaction: send }));
+    const submission = { signedTransactionXdr: signed.transactionXdr };
+    await expect(client.sendSignedTransaction(submission)).rejects.toThrow(PaymentOptInRequiredError);
+    await expect(client.submitAndPollTransaction({ ...submission, allowPayments: false }))
+      .rejects.toThrow(PaymentOptInRequiredError);
+    expect(send).not.toHaveBeenCalled();
+    await expect(buildClassicOperationsTransaction({ ...common, operations: [claim, create] }))
+      .rejects.toThrow(/allowPayments/);
   });
 
   it("requires offer opt-in separately at signing and both submission entry points", async () => {

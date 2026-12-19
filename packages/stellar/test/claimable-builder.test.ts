@@ -207,6 +207,7 @@ describe("classic multi-operation claimable integration (ADR-0009 D3)", () => {
     const result = await buildClassicOperationsTransaction({
       network: "quickstart",
       sourceAccount: snapshotSource,
+      allowPayments: true,
       operations: [
         {
           kind: "createClaimableBalance",
