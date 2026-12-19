@@ -406,3 +406,11 @@ Successful windows are verified against their recorded transaction envelopes and
 Manifest v2 accepts `sponsorshipRevocations` with a unique `alias` and a `sponsorship` referencing a declared window. The planner links the revocation to the original target and sponsor. Claimable balance sponsorships can only be transferred under Stellar's rules and cannot be removed by this declaration. Apply requires `--allow-payments` and the durable evidence store containing the verified creation. The original sponsor signs the revocation. Stellar checks the current sponsorship and reserve requirements. Successful revocations are verified against their recorded envelopes and results before subsequent runs skip them.
 
 See the [revoke sponsorship operation](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#revoke-sponsorship).
+
+## Liquidity pool declarations
+
+Manifest v2 accepts `liquidityPools`, `poolShareTrustlines` and `poolOperations` for validation. Each pool names two reserve assets using declared asset aliases or `native`. Share trustlines name an account and pool, with an optional limit. Deposits specify maximum amounts and exact minimum and maximum price ratios. Withdrawals specify shares and minimum amounts.
+
+Amounts A and B refer to Stellar's canonical asset ordering, regardless of the order of `first` and `second`. See the [Stellar liquidity pool guide](https://developers.stellar.org/docs/learn/fundamentals/liquidity-on-stellar-sdex-liquidity-pools).
+
+Pool references are resolved and planned with share trustline dependencies. Share trustline limits are reconciled against the exact account and pool ID and can be changed with apply. Operations for the same account and pool follow declaration order. Use `--allow-payments` and a durable `--evidence-store` to execute deposits and withdrawals. Reseed verifies the exact operation in its successful transaction before skipping it on later runs. Changed or unresolved attempts block another operation. A live share trustline is required.

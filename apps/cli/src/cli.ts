@@ -62,6 +62,7 @@ import {
   type ExecutorEvidenceStore,
 } from "./executor-evidence-store.js";
 import { ExecutionRequestMappingError } from "./execution-requests.js";
+import { loadPoolEvidence, type PoolExecutionEvidence } from "./pool-evidence.js";
 import { loadClawbackEvidence, type ClawbackExecutionEvidence } from "./clawback-evidence.js";
 import { loadOfferExecutionEvidence, loadVerifiedOfferResults } from "./offer-evidence.js";
 import { createProjectDocumentReader } from "./project-files.js";
@@ -835,6 +836,27 @@ async function runCliInternal(
       plan.steps.some((step) => step.kind === "claimableBalance")
       ? createEvidenceStore(parsed.evidenceStorePath, plan.network) : undefined;
     const predictedForReport = await resolveClaimableIds(plan, addresses, rpcClient, claimableStore);
+    let poolEvidence: PoolExecutionEvidence | undefined;
+    if (resolved.poolOperations.length > 0 && parsed.evidenceStorePath !== undefined) {
+      const store = createEvidenceStore(parsed.evidenceStorePath, plan.network);
+      let history = await store.load();
+      if ((parsed.command === "apply" || parsed.command === "seed") && !parsed.dryRun) {
+        const unresolved = history.attempts.filter((attempt) => attempt.stepKind === "poolOperation" &&
+          isUnresolvedAttemptStage(attempt.stage));
+        if (unresolved.length > 0) {
+          if (!hasExecutorRpcCapability(rpcClient)) throw new Error("Pool recovery requires executor RPC capability.");
+          const observer = createExecutorTransactionPortAdapter({
+            network: plan.network, plan, addresses, reconciledSteps: [], evidenceStore: store, rpcClient,
+          });
+          for (const attempt of unresolved) {
+            const outcome = await observer.observe(attempt.txHash);
+            if (outcome.outcome !== "success") break;
+          }
+          history = await store.load();
+        }
+      }
+      poolEvidence = await loadPoolEvidence(plan, addresses, history, rpcClient);
+    }
     let clawbackEvidence: ClawbackExecutionEvidence | undefined;
     if (resolved.clawbacks.length > 0 && parsed.evidenceStorePath !== undefined) {
       const store = createEvidenceStore(parsed.evidenceStorePath, plan.network);
@@ -902,6 +924,7 @@ async function runCliInternal(
     const report = await reconcileExecutionPlan(plan, rpcClient, {
       ...(rootSeed !== undefined ? { rootSeed } : {}),
       ...(offerEvidence !== undefined ? offerEvidence : {}),
+      ...(poolEvidence !== undefined ? poolEvidence : {}),
       ...(clawbackEvidence !== undefined ? clawbackEvidence : {}),
       ...(sponsorshipEvidence !== undefined ? sponsorshipEvidence : {}),
       ...(sponsorshipRevocationEvidence !== undefined ? {
@@ -1248,6 +1271,20 @@ async function runCliInternal(
     let friendbotFailure = false;
     let remainingReport = report;
 
+    if (!parsed.dryRun && resolved.poolOperations.length > 0) {
+      const blocked = report.steps.find((step) => step.step.kind === "poolOperation" &&
+        (step.status === "unknown" || step.action.kind === "poolOperation" && !parsed.allowPayments));
+      if (blocked !== undefined) {
+        const message = blocked.status === "unknown"
+          ? "Pool identity or attempt history could not be verified. No provisioning was performed."
+          : "Pool execution requires --allow-payments. No provisioning was performed.";
+        emitOutput(io, parsed.json, { ok: false, command: parsed.command, exitCode: CLI_EXIT_CODES.RECONCILIATION_MISMATCH,
+          diagnostics: [{ severity: "error", phase: "cli", code: "POOL_EXECUTION_BLOCKED", path: blocked.step.path, message }] },
+          [message], true, capturedRootSeed);
+        return CLI_EXIT_CODES.RECONCILIATION_MISMATCH;
+      }
+    }
+
     if (!parsed.dryRun && resolved.clawbacks.length > 0) {
       const blocked = report.steps.find((step) => step.step.kind === "clawback" &&
         (step.status === "unknown" || step.action.kind === "clawback" && !parsed.allowPayments));
@@ -1416,6 +1453,7 @@ async function runCliInternal(
         remainingReport = await reconcileExecutionPlan(plan, rpcClient, {
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           ...(offerEvidence !== undefined ? offerEvidence : {}),
+          ...(poolEvidence !== undefined ? poolEvidence : {}),
           ...(clawbackEvidence !== undefined ? clawbackEvidence : {}),
       ...(sponsorshipEvidence !== undefined ? sponsorshipEvidence : {}),
       ...(sponsorshipRevocationEvidence !== undefined ? {
@@ -1579,6 +1617,7 @@ async function runCliInternal(
           rpcClient,
           evidenceStore: preflightedEvidenceStore,
           ...(offerEvidence !== undefined ? { offerEvidence } : {}),
+          ...(poolEvidence !== undefined ? { poolEvidence } : {}),
           ...(clawbackEvidence !== undefined ? { clawbackEvidence } : {}),
           ...(sponsorshipEvidence !== undefined ? { sponsorshipEvidence } : {}),
           ...(sponsorshipRevocationEvidence !== undefined ? { sponsorshipRevocationEvidence } : {}),
@@ -1644,6 +1683,12 @@ async function runCliInternal(
               attempts: attemptsAfter,
             }, rpcClient)
           : undefined;
+        const postPoolEvidence = attemptsAfter !== undefined && resolved.poolOperations.length > 0
+          ? await loadPoolEvidence(plan, addresses, {
+              version: 1, network: plan.network, networkPassphrase: getExpectedPassphrase(plan.network),
+              attempts: attemptsAfter,
+            }, rpcClient)
+          : undefined;
         const postClawbackEvidence = attemptsAfter !== undefined && resolved.clawbacks.length > 0
           ? await loadClawbackEvidence(plan, addresses, predictedForPost.ids, {
               version: 1, network: plan.network, networkPassphrase: getExpectedPassphrase(plan.network),
@@ -1666,6 +1711,7 @@ async function runCliInternal(
           ...(postSponsorshipEvidence !== undefined ? postSponsorshipEvidence : {}),
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           ...(verifiedOfferResults !== undefined ? { verifiedOfferResults } : {}),
+          ...(postPoolEvidence !== undefined ? postPoolEvidence : {}),
           ...(postClawbackEvidence !== undefined ? postClawbackEvidence : {}),
           ...(predictedForPost.ids.size > 0
             ? { predictedClaimableBalanceIds: predictedForPost.ids }

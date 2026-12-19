@@ -33,6 +33,9 @@ import {
   type ManifestOffer,
   type ManifestClawback,
   type ManifestSponsorship,
+  type ManifestLiquidityPool,
+  type ManifestPoolShareTrustline,
+  type ManifestPoolOperation,
   type ManifestPathPayment,
   type ManifestPayment,
   type ManifestSacDeclaration,
@@ -73,7 +76,7 @@ const V1_KEYS = new Set([
   "pathPayments",
 ]);
 
-const V2_KEYS = new Set([...V1_KEYS, "offers", "clawbacks", "sponsorships", "sponsorshipRevocations"]);
+const V2_KEYS = new Set([...V1_KEYS, "offers", "clawbacks", "sponsorships", "sponsorshipRevocations", "liquidityPools", "poolShareTrustlines", "poolOperations"]);
 
 const ENV_SEED_KEYS = new Set(["mode", "envVar", "testOnly"]);
 const INLINE_SEED_KEYS = new Set(["mode", "value", "testOnly"]);
@@ -1725,6 +1728,85 @@ function validateClaimableClaimsArray(
 }
 
 // https://developers.stellar.org/docs/build/guides/transactions/clawbacks
+function poolArray(raw: unknown, name: string, diagnostics: ManifestDiagnostic[]): readonly unknown[] {
+  if (raw === undefined) return [];
+  const items = asUnknownArray(raw);
+  if (items === undefined) addDiag(diagnostics, "INVALID_TYPE", name, `${name} must be an array.`);
+  return items ?? [];
+}
+
+function poolPrice(raw: unknown, path: string, diagnostics: ManifestDiagnostic[]): { numerator: string; denominator: string } | undefined {
+  if (!isPlainObject(raw)) {
+    addDiag(diagnostics, "INVALID_TYPE", path, "Pool price must be an exact ratio.");
+    return undefined;
+  }
+  rejectUnknownKeys(raw, new Set(["numerator", "denominator"]), path, diagnostics);
+  const numerator = validateOfferInteger(raw["numerator"], `${path}.numerator`, "price", diagnostics);
+  const denominator = validateOfferInteger(raw["denominator"], `${path}.denominator`, "price", diagnostics);
+  return numerator === undefined || denominator === undefined ? undefined : { numerator, denominator };
+}
+
+function validatePools(raw: unknown, diagnostics: ManifestDiagnostic[]): ManifestLiquidityPool[] {
+  const parsed: ManifestLiquidityPool[] = [];
+  for (const [index, item] of poolArray(raw, "liquidityPools", diagnostics).entries()) {
+    const path = `liquidityPools[${String(index)}]`;
+    if (!isPlainObject(item)) { addDiag(diagnostics, "INVALID_TYPE", path, "Pool must be an object."); continue; }
+    rejectUnknownKeys(item, new Set(["alias", "first", "second"]), path, diagnostics);
+    const alias = requiredAlias(item, "alias", "pool alias", path, diagnostics);
+    const first = requiredAssetItem(item, "first", "first reserve asset", path, diagnostics);
+    const second = requiredAssetItem(item, "second", "second reserve asset", path, diagnostics);
+    if (first !== undefined && first === second) addDiag(diagnostics, "INVALID_ENUM", path, "Pool assets must differ.");
+    if (alias !== undefined && first !== undefined && second !== undefined) parsed.push({ alias, first, second });
+  }
+  return parsed;
+}
+
+function validatePoolShareTrustlines(raw: unknown, diagnostics: ManifestDiagnostic[]): ManifestPoolShareTrustline[] {
+  const parsed: ManifestPoolShareTrustline[] = [];
+  for (const [index, item] of poolArray(raw, "poolShareTrustlines", diagnostics).entries()) {
+    const path = `poolShareTrustlines[${String(index)}]`;
+    if (!isPlainObject(item)) { addDiag(diagnostics, "INVALID_TYPE", path, "Pool share trustline must be an object."); continue; }
+    rejectUnknownKeys(item, new Set(["account", "pool", "limit"]), path, diagnostics);
+    const account = requiredAlias(item, "account", "pool share account", path, diagnostics);
+    const pool = requiredAlias(item, "pool", "pool alias", path, diagnostics);
+    const limit = item["limit"] === undefined ? undefined : requiredAmount(item, "limit", "pool share limit", path, diagnostics, true);
+    if (account !== undefined && pool !== undefined) parsed.push({ account, pool, ...(limit !== undefined ? { limit } : {}) });
+  }
+  return parsed;
+}
+
+function validatePoolOperations(raw: unknown, diagnostics: ManifestDiagnostic[]): ManifestPoolOperation[] {
+  const parsed: ManifestPoolOperation[] = [];
+  for (const [index, item] of poolArray(raw, "poolOperations", diagnostics).entries()) {
+    const path = `poolOperations[${String(index)}]`;
+    if (!isPlainObject(item)) { addDiag(diagnostics, "INVALID_TYPE", path, "Pool operation must be an object."); continue; }
+    const type = item["type"];
+    if (type !== "deposit" && type !== "withdraw") { addDiag(diagnostics, "INVALID_ENUM", `${path}.type`, "Expected deposit or withdraw."); continue; }
+    rejectUnknownKeys(item, new Set(["alias", "account", "pool", "type", ...(type === "deposit"
+      ? ["maxAmountA", "maxAmountB", "minPrice", "maxPrice"] : ["amount", "minAmountA", "minAmountB"])]), path, diagnostics);
+    const alias = requiredAlias(item, "alias", "pool operation alias", path, diagnostics);
+    const account = requiredAlias(item, "account", "pool operation account", path, diagnostics);
+    const pool = requiredAlias(item, "pool", "pool alias", path, diagnostics);
+    if (type === "deposit") {
+      const maxAmountA = requiredAmount(item, "maxAmountA", "maximum amount A", path, diagnostics);
+      const maxAmountB = requiredAmount(item, "maxAmountB", "maximum amount B", path, diagnostics);
+      const minPrice = poolPrice(item["minPrice"], `${path}.minPrice`, diagnostics);
+      const maxPrice = poolPrice(item["maxPrice"], `${path}.maxPrice`, diagnostics);
+      if (minPrice !== undefined && maxPrice !== undefined && BigInt(minPrice.numerator) * BigInt(maxPrice.denominator) >
+          BigInt(maxPrice.numerator) * BigInt(minPrice.denominator)) addDiag(diagnostics, "INVALID_AMOUNT", path, "Minimum price exceeds maximum price.");
+      if (alias !== undefined && account !== undefined && pool !== undefined && maxAmountA !== undefined && maxAmountB !== undefined && minPrice !== undefined && maxPrice !== undefined)
+        parsed.push({ type, alias, account, pool, maxAmountA, maxAmountB, minPrice, maxPrice });
+    } else {
+      const amount = requiredAmount(item, "amount", "pool shares", path, diagnostics);
+      const minAmountA = requiredAmount(item, "minAmountA", "minimum amount A", path, diagnostics, true);
+      const minAmountB = requiredAmount(item, "minAmountB", "minimum amount B", path, diagnostics, true);
+      if (alias !== undefined && account !== undefined && pool !== undefined && amount !== undefined && minAmountA !== undefined && minAmountB !== undefined)
+        parsed.push({ type, alias, account, pool, amount, minAmountA, minAmountB });
+    }
+  }
+  return parsed;
+}
+
 function validateClawbacksArray(raw: unknown, diagnostics: ManifestDiagnostic[]): ManifestClawback[] {
   if (raw === undefined) return [];
   const items = asUnknownArray(raw);
@@ -2577,6 +2659,9 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
         "Zero starting balance requires sponsorship by the funding account.");
     }
   }
+  const liquidityPools = validVersion === 2 ? validatePools(raw["liquidityPools"], diagnostics) : [];
+  const poolShareTrustlines = validVersion === 2 ? validatePoolShareTrustlines(raw["poolShareTrustlines"], diagnostics) : [];
+  const poolOperations = validVersion === 2 ? validatePoolOperations(raw["poolOperations"], diagnostics) : [];
 
   if (diagnostics.length > 0 || validVersion === undefined || validNetwork === undefined) {
     return { ok: false, diagnostics };
@@ -2585,7 +2670,10 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   return {
     ok: true,
     manifest: {
-      ...(validVersion === 2 ? { version: validVersion, offers, ...(raw["clawbacks"] !== undefined ? { clawbacks } : {}), ...(raw["sponsorships"] !== undefined ? { sponsorships } : {}), ...(raw["sponsorshipRevocations"] !== undefined ? { sponsorshipRevocations } : {}) } : { version: validVersion }),
+      ...(validVersion === 2 ? { version: validVersion, offers, ...(raw["clawbacks"] !== undefined ? { clawbacks } : {}), ...(raw["sponsorships"] !== undefined ? { sponsorships } : {}), ...(raw["sponsorshipRevocations"] !== undefined ? { sponsorshipRevocations } : {}),
+        ...(raw["liquidityPools"] !== undefined ? { liquidityPools } : {}),
+        ...(raw["poolShareTrustlines"] !== undefined ? { poolShareTrustlines } : {}),
+        ...(raw["poolOperations"] !== undefined ? { poolOperations } : {}) } : { version: validVersion }),
       network: validNetwork,
       ...(seed !== undefined ? { seed } : {}),
       accounts,

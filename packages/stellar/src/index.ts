@@ -146,6 +146,8 @@ export {
   buildPathPaymentStrictReceiveTransaction,
   buildPathPaymentStrictSendTransaction,
   buildPaymentTransaction,
+  buildPoolOperationTransaction,
+  buildPoolShareTrustTransaction,
   buildSetOptionsTransaction,
   buildSetTrustlineFlagsTransaction,
   parseStellarAmountString,
@@ -167,6 +169,10 @@ export {
   type BuildPathPaymentStrictReceiveTxInput,
   type BuildPathPaymentStrictSendTxInput,
   type BuildPaymentTxInput,
+  type BuildPoolOperationTxInput,
+  type BuildPoolShareTrustTxInput,
+  type PoolOperationInput,
+  type PoolPriceInput,
   type BuildSetOptionsTxInput,
   type BuildSetTrustlineFlagsTxInput,
   type TrustLineFlagsInput,
@@ -211,3 +217,4 @@ export { buildSponsoredTransaction, buildRevokeSponsorshipTransaction, type Spon
   type SponsorshipTarget, type SponsorshipSigner } from "./transactions.js";
 
 export { verifySponsorshipEvidence, verifySponsorshipRevocationEvidence, hasExistingSponsoredSigner } from "./sponsorship-evidence.js";
+export { verifyPoolOperationEvidence } from "./pool-evidence.js";
