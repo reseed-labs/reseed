@@ -47,7 +47,8 @@ export function compareExecutionPlans(before: ExecutionPlan, after: ExecutionPla
   for (const step of after.steps) {
     const prior = oldSteps.get(step.id);
     if (prior === undefined) continue;
-    const payloadChanged = prior.kind !== step.kind || canonical(payload(prior)) !== canonical(payload(step));
+    const payloadChanged = prior.kind !== step.kind || canonical(payload(prior)) !== canonical(payload(step)) ||
+      canonical(prior.sponsorship) !== canonical(step.sponsorship);
     const dependenciesChanged = canonical([...prior.dependsOn].sort()) !== canonical([...step.dependsOn].sort());
     const waveChanged = prior.wave !== step.wave;
     if (payloadChanged || dependenciesChanged || waveChanged) {

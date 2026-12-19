@@ -117,6 +117,7 @@ function dependencyReason(kind: ExecutionPlanStepKind): string {
 }
 
 function disposition(step: ExecutionPlanStep, observed?: ReconciledPlanStep): PreviewDisposition {
+  if (step.sponsorship !== undefined) return "blocked";
   if (step.kind === "asset") return "observe";
   if (observed?.status === "present") return "present";
   if (step.kind === "payment" || step.kind === "pathPayment") return "evidence_required";
@@ -162,7 +163,8 @@ export function buildExecutionPlanPreview(
     }
     return {
       id: step.id, kind: step.kind, path: step.path, wave: step.wave,
-      description: describe(step), disposition: intent, risk: level, riskReason: reason,
+      description: step.sponsorship === undefined ? describe(step) : `${describe(step)} (sponsor ${step.sponsorship.sponsor})`,
+      disposition: intent, risk: level, riskReason: reason,
       before: state?.status ?? "unobserved",
       observationSummary: state === undefined ? [] : state.status === "unknown"
         ? ["Ledger state could not establish convergence."] : state.reasons,
