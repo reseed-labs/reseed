@@ -33,8 +33,8 @@ function payload(step: ExecutionPlanStep): unknown {
     case "offer": return step.offer;
     case "sponsorshipRevocation": return step.revocation;
     case "clawback": return step.clawback;
-    case "poolShareTrustline": return step.trustline;
-    case "poolOperation": return step.operation;
+    case "poolShareTrustline": return { ...step.trustline, poolIdentity: step.trustline.resolvedPool.canonicalIdentity };
+    case "poolOperation": return { ...step.operation, poolIdentity: step.operation.resolvedPool.canonicalIdentity };
     case "claimableBalance": return step.balance;
     case "claimableClaim": return step.claim;
     case "bumpSequence": return step.bump;

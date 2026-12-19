@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildExecutionPlan, buildExecutionPlanPreview, resolveManifestReferences, validateManifestSchema } from "../src/index.js";
+import { compareExecutionPlans, validateAndBuildExecutionPlan, buildExecutionPlan, buildExecutionPlanPreview, resolveManifestReferences, validateManifestSchema } from "../src/index.js";
 
 const manifest = {
   version: 2, network: "quickstart",
@@ -30,6 +30,17 @@ describe("pool manifest contract", () => {
     expect(planned.plan.stepById["pool-operation:deposit"]?.dependsOn).toContain("pool-share-trustline:0");
     expect(planned.plan.stepById["pool-operation:withdraw"]?.dependsOn).toContain("pool-operation:deposit");
     expect(buildExecutionPlanPreview(planned.plan).steps.filter((s) => s.kind === "poolOperation").every((s) => s.disposition === "evidence_required")).toBe(true);
+  });
+
+  it("shows reserve changes under stable pool and action aliases", () => {
+    const before = validateAndBuildExecutionPlan(manifest);
+    const after = validateAndBuildExecutionPlan({ ...manifest,
+      assets: [{ alias: "credit", code: "OTHER", issuer: "holder" }] });
+    const changes = compareExecutionPlans(before, after).changed.filter((item) => item.id.startsWith("pool-"));
+    expect(changes.map((item) => item.id)).toEqual([
+      "pool-share-trustline:0", "pool-operation:deposit", "pool-operation:withdraw",
+    ]);
+    expect(changes.every((item) => item.payloadChanged)).toBe(true);
   });
 
   it("rejects duplicate pool identities and invalid references", () => {
