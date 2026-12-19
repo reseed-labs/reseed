@@ -3,7 +3,7 @@ import { isSupportedNetworkName, type SupportedNetwork } from "@reseed/stellar";
 import { CLI_EXIT_CODES } from "./exit-codes.js";
 import { CliOperationError } from "./io.js";
 
-export const CLI_VERSION = "0.1.0" as const;
+export const CLI_VERSION = "1.0.0-rc.1" as const;
 
 export const SUPPORTED_CLI_COMMANDS = ["init", "validate", "resolve", "plan", "apply", "seed", "verify", "inspect", "recover", "diff", "status", "export", "doctor"] as const;
 export type CliCommandName = (typeof SUPPORTED_CLI_COMMANDS)[number];

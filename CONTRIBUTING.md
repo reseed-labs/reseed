@@ -1,6 +1,6 @@
 # Contributing to Reseed
 
-Contributions are welcome. Reseed is an independent, pre-1.0 community project
+Contributions are welcome. Reseed is an independent community project awaiting its first stable release
 for deterministic Stellar fixtures on `quickstart`, `testnet`, and `futurenet`.
 
 ## Scope and non-goals
@@ -66,8 +66,8 @@ npm ci
 
 4. **Make your change**
 
-   - Branch from `main` as `phase-<N>/<issue-number>-<slug>`
-     (for example `phase-5/<issue>-<slug>`).
+   - Branch from `main` with a descriptive name, such as
+     `codex/phase-19-governance`. For stacked work, target the preceding branch.
    - Keep one concern per pull request, and include tests and documentation
      updates with behavior changes. Behavior tests should fail when the
      behavior is deliberately broken — see [Test quality](#test-quality).
@@ -170,7 +170,8 @@ entitlement to points or payment.
 
 Release gates and routine maintenance procedures (issue triage, pull request
 review, dependency updates, and security-report handling) are collected in
-[docs/release-readiness.md](docs/release-readiness.md). Nothing is tagged,
+[docs/release-readiness.md](docs/release-readiness.md). See the
+[maintainer guide](docs/maintainer-guide.md) for triage and governance decisions. Nothing is tagged,
 released, or published without explicit maintainer approval.
 
 ## Security reports

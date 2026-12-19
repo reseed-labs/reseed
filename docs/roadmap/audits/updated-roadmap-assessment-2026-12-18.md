@@ -46,4 +46,8 @@ The roadmap uses exploratory wording for advanced operations. Any expansion of t
 
 ## Follow-up
 
-The Phase 10 inheritance gap was implemented after this assessment. See the [Phase 10 audit](phase-10-audit.md). The [Phase 12 audit](phase-12-audit.md) records subsequent recovery implementation. Phase 13 is documented in its [audit](phase-13-audit.md). Phase 14 is documented in its [audit](phase-14-audit.md). Phase 15 is documented in its [audit](phase-15-audit.md). Phase 16 is documented in its [audit](phase-16-audit.md). Phase 17 is documented in its [audit](phase-17-audit.md). Phase 18 is documented in its [audit](phase-18-audit.md). Phase 19 is next.
+The Phase 10 inheritance gap was implemented after this assessment. See the [Phase 10 audit](phase-10-audit.md). The [Phase 12 audit](phase-12-audit.md) records subsequent recovery implementation. Phase 13 is documented in its [audit](phase-13-audit.md). Phase 14 is documented in its [audit](phase-14-audit.md). Phase 15 is documented in its [audit](phase-15-audit.md). Phase 16 is documented in its [audit](phase-16-audit.md). Phase 17 is documented in its [audit](phase-17-audit.md). Phase 18 is documented in its [audit](phase-18-audit.md). Phase 19 is documented in its [audit](phase-19-audit.md). Phase 20 release preparation is documented in its [audit](phase-20-audit.md).
+
+## Current stack status
+
+Phases 12–19 have implementations on the stacked feature branches described in the individual audits. Phase 20 has a versioned release candidate and local verification. Stable release approval, exact-commit hosted verification and publication remain outstanding. The historical table above records the original assessment and its exceptions still apply. Phases 21–25 remain extended work subject to the Phase 20 gate and repository scope.

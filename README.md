@@ -2,9 +2,9 @@
 
 Reseed is an open-source developer tool for deterministic Stellar test-environment fixtures. It declares desired state in a manifest, reconciles that state against live Stellar RPC ledger entries, executes supported classic operations safely, and recovers explicitly from network resets — without trusting local files as ledger truth.
 
-Reseed is RPC-only (plus Friendbot funding on supported test networks), supports `quickstart`, `testnet`, and `futurenet` only, and refuses mainnet everywhere. It is an independent community project, not affiliated with the Stellar Development Foundation, and remains pre-1.0.
+Reseed is RPC-only (plus Friendbot funding on supported test networks), supports `quickstart`, `testnet`, and `futurenet` only, and refuses mainnet everywhere. It is an independent community project, not affiliated with the Stellar Development Foundation, and remains in the 1.0 release candidate stage.
 
-**Status:** Pre-1.0. The [roadmap assessment](docs/roadmap/audits/updated-roadmap-assessment-2026-12-18.md) tracks implemented work, open PRs and remaining gates.
+**Status:** 1.0 release candidate, pending release approval. The [roadmap assessment](docs/roadmap/audits/updated-roadmap-assessment-2026-12-18.md) tracks implemented work, open PRs and remaining gates.
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 

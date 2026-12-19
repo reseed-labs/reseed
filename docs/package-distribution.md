@@ -20,10 +20,12 @@ Once a maintainer approves publication and registry ownership is verified, consu
 
 All workspaces and internal dependency pins share one version. Use `npm run release:version -- <version>` to update the workspace manifests, lockfile and CLI version. Review the resulting diff and run the checks again. The command does not commit or tag.
 
-The project is pre-1.0. Breaking changes require a documented migration and a minor version change. The export-name baseline detects removed public names, including type exports. It does not establish behavioral or signature compatibility. Review declaration changes and run consumer tests for each release. Update the baseline with `node scripts/check-public-api.mjs --write` only after reviewing the API change.
+The current version is a 1.0 release candidate. Breaking changes require a documented migration and a minor version change. The export-name baseline detects removed public names, including type exports. It does not establish behavioral or signature compatibility. Review declaration changes and run consumer tests for each release. Update the baseline with `node scripts/check-public-api.mjs --write` only after reviewing the API change.
 
 ## Migration
 
 Install matching package versions together. When moving between evidence formats, retain the original store and use the documented explicit migration command. Review the [CLI recovery guide](cli-usage.md#recovery-and-evidence) before resuming. Review manifest and API changes in the release changelog before upgrading.
 
 Publication, registry credentials and release tags require separate maintainer approval under the [release checklist](release-readiness.md).
+
+The [release contract guide](stable-release-candidate.md) describes the declaration and CLI snapshots used for stable review.
