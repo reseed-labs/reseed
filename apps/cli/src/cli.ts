@@ -1,3 +1,4 @@
+import { verifyPathAttempts } from "./path-payment-evidence.js";
 import { loadSponsorshipRevocationEvidence, type SponsorshipRevocationEvidence } from "./sponsorship-revocation-evidence.js";
 import { loadSponsorshipEvidence, type SponsorshipExecutionEvidence } from "./sponsorship-evidence.js";
 import { constants as fsConstants } from "node:fs";
@@ -1217,7 +1218,22 @@ async function runCliInternal(
       } else {
         try {
           preflightedEvidenceStore = createEvidenceStore(requiredEvidencePath, plan.network);
-          await preflightedEvidenceStore.load();
+          let history = await preflightedEvidenceStore.load();
+          if (resolved.pathPayments.length > 0 && history.attempts.some((a) => a.stepKind === "pathPayment")) {
+            if (!hasExecutorRpcCapability(rpcClient)) throw new Error("Path payment verification requires transaction RPC.");
+            const unresolved = history.attempts.filter((a) => a.stepKind === "pathPayment" && isUnresolvedAttemptStage(a.stage));
+            if (unresolved.length > 0) {
+              const observer = createExecutorTransactionPortAdapter({
+                network: plan.network, plan, addresses, reconciledSteps: [], evidenceStore: preflightedEvidenceStore, rpcClient,
+              });
+              for (const attempt of unresolved) {
+                if ((await observer.observe(attempt.txHash)).outcome !== "success") break;
+              }
+              history = await preflightedEvidenceStore.load();
+            }
+            // Verify prior intent and settlement before funding or preparing any new resource.
+            await verifyPathAttempts(plan, report.steps, addresses, history.attempts, rpcClient);
+          }
         } catch (error) {
           const diagnostics: CliStructuredDiagnostic[] = [
             ...seedDeprecationDiagnostics,
@@ -1480,7 +1496,7 @@ async function runCliInternal(
           ? toStructuredDiagnostics(remainingReport.resetDetection.diagnostics)
           : []),
       ];
-      const hasPaymentSteps = plan.steps.some((s) => s.kind === "payment");
+      const hasPaymentSteps = plan.steps.some((s) => s.kind === "payment" || s.kind === "pathPayment");
       const emitLive = (
         exitCode: CliExitCode,
         signed: boolean,
@@ -1673,7 +1689,15 @@ async function runCliInternal(
         );
       }
       let postReport: ReconciliationReport | undefined;
+      let pathPayments: Awaited<ReturnType<typeof verifyPathAttempts>> = [];
       try {
+        if (attemptsAfter && resolved.pathPayments.length > 0) {
+          try {
+            pathPayments = await verifyPathAttempts(plan, remainingReport.steps, addresses, attemptsAfter, rpcClient);
+          } catch {
+            evidenceReloadError = "Path settlement could not be verified. Retain the original evidence and inspect the transaction before proceeding.";
+          }
+        }
         const predictedForPost = await resolveClaimableIds(plan, addresses, rpcClient, claimableStore);
         const verifiedOfferResults = attemptsAfter !== undefined && plan.steps.some((step) => step.kind === "offer")
           ? await loadVerifiedOfferResults(plan, addresses, {
@@ -1724,7 +1748,7 @@ async function runCliInternal(
         postReport = undefined;
       }
 
-      const discharge =
+      const ordinary =
         attemptsAfter !== undefined
           ? evaluatePaymentDischarge({
               plan,
@@ -1732,10 +1756,16 @@ async function runCliInternal(
               attempts: attemptsAfter,
             })
           : undefined;
+      const discharge = ordinary && resolved.pathPayments.length > 0 ? {
+        applicable: true,
+        discharged: (!ordinary.applicable || ordinary.discharged) && pathPayments.length === resolved.pathPayments.length &&
+          pathPayments.every((payment) => payment.discharged),
+        payments: [...ordinary.payments, ...pathPayments],
+      } : ordinary;
       const nonPaymentPresent =
         postReport !== undefined &&
         postReport.steps
-          .filter((s) => s.step.kind !== "payment")
+          .filter((s) => s.step.kind !== "payment" && s.step.kind !== "pathPayment")
           .every((s) => s.status === "present");
       const unresolvedAttempts =
         attemptsAfter?.some((a) => isUnresolvedAttemptStage(a.stage)) ?? false;
@@ -1832,12 +1862,12 @@ async function runCliInternal(
         // explicitly (defense in depth) before any file is touched.
         const allUnknownStepsArePayments =
           postReport !== undefined &&
-          postReport.steps.every((s) => s.status !== "unknown" || s.step.kind === "payment");
+          postReport.steps.every((s) => s.status !== "unknown" || s.step.kind === "payment" || s.step.kind === "pathPayment");
         const everyPaymentStepUnknown =
           postReport !== undefined &&
           hasPaymentSteps &&
           postReport.steps
-            .filter((s) => s.step.kind === "payment")
+            .filter((s) => s.step.kind === "payment" || s.step.kind === "pathPayment")
             .every((s) => s.status === "unknown");
         const paymentDischargeSatisfied =
           !hasPaymentSteps ||
@@ -2001,7 +2031,7 @@ async function runCliInternal(
 
     // Dry-run never writes checkpoints; a requested write is explicitly skipped.
     if (parsed.writeCheckpointPath !== undefined) {
-      const hasPaymentSteps = plan.steps.some((s) => s.kind === "payment");
+      const hasPaymentSteps = plan.steps.some((s) => s.kind === "payment" || s.kind === "pathPayment");
       allDiagnostics.push({
         severity: "warning",
         phase: "cli",

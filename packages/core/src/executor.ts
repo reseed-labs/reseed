@@ -2273,10 +2273,17 @@ export function scheduleExecutionWaves(
     }
 
     if (step.kind === "pathPayment") {
-      // Payment-family (ADR-0011 D3): value-moving, but no three-part payment
-      // identity is required. Without opt-in the step is blocked (not
-      // run-aborting); with it, it executes from its unknown+none state.
-      if (!input.policy.allowPayments) {
+      // A confirmed path never schedules a second send. This is replay
+      // exclusion only. The CLI verifies XDR before discharging the step.
+      const prior = attempts.filter((a) => a.stepKind === "pathPayment" && a.stepId === step.id);
+      if (prior.length > 0) {
+        const verifiedStage = prior.length === 1 && prior[0]?.stage === "success";
+        diagnostics.push(createExecutorDiagnostic("EXECUTOR_PAYMENT_ATTEMPT_BLOCKING",
+          verifiedStage ? "warning" : "error", `Path payment "${step.id}" already has a recorded attempt.`,
+          { stepId: step.id, path: step.path, blocksRun: !verifiedStage }));
+        decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
+          actionKind: "none", disposition: "blocked", blockReason: "EXECUTOR_PAYMENT_ATTEMPT_BLOCKING" });
+      } else if (!input.policy.allowPayments) {
         diagnostics.push(
           createExecutorDiagnostic(
             "EXECUTOR_PAYMENT_OPT_IN_REQUIRED",
