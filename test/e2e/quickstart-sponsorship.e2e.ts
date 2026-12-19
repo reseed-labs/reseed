@@ -64,7 +64,11 @@ it("creates sponsored entries and recovers their atomic windows without replay",
     expect(await rpc.getAccountEntry(address("holder"))).not.toBeNull();
     expect(await rpc.getTrustlineEntry(address("holder"), { type: "issued", code: "TEST", issuer: address("issuer") })).not.toBeNull();
     expect((await rpc.getDataEntry(address("holder"), "label"))?.valueUtf8).toBe("example");
-    const history = async () => JSON.parse(await readFile(evidencePath, "utf8")) as { attempts: { actionKind: string; stage: string }[] };
+    const history = async () => {
+      type History = { attempts: { actionKind: string; stage: string }[] };
+      const document = JSON.parse(await readFile(evidencePath, "utf8")) as History & { history?: History };
+      return document.history ?? document;
+    };
     const first = await history();
     expect(first.attempts.filter((attempt) => attempt.actionKind === "sponsor")).toHaveLength(3);
     expect(first.attempts.every((attempt) => attempt.stage === "success")).toBe(true);
