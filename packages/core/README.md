@@ -12,6 +12,12 @@ Pure manifest schema, validation, cross-resource reference resolution, determini
 - **Reconciler entrypoint:** `reconcileExecutionPlan(plan, reader, options?)`.
 - **Reset detection entrypoint:** `detectNetworkReset(input)` / `inspectNetworkForReset(reader, network, previousCheckpoint?, observedMissingCount?)`.
 
+## Account option safety
+
+Resolve every signer and inflation destination alias before calling `computeDifferentialSetOptionsOperations(observed, options, addresses)`. The low-level planner skips unresolved aliases. Pass the ordered operations and a decoded account entry to `assessSetOptionsSafety(observed, operations)`.
+
+The returned `SetOptionsSafetyAssessment` includes `activeSignerCount` (excluding the master), `requiredWeight`, `reachableProtocolWeight` and `reachableEd25519Weight`. When `safe` is false, `code` identifies `SIGNER_LOCKOUT_RISK` or `INVALID_RESULTING_ACCOUNT_FLAGS` and `reason` explains the refusal. The pure check covers the final signer set, thresholds and clawback’s revocability requirement after each flag operation. Execution must also verify local authorization and use the exact prepared operations for any [fresh-state check](../../docs/adr/0010-signer-convergence.md).
+
 ## Resource Types & Reference Syntax
 
 1. **`seed` (test-only root entropy):**
@@ -31,7 +37,7 @@ Pure manifest schema, validation, cross-resource reference resolution, determini
    - `{ alias?, from: "<account-alias>", to: "<account-alias>", asset: "native" | "<asset-alias>", amount: "<positive-decimal>" }`.
 6. **`sacs[]`:**
    - `{ alias?, asset: "native" | "<asset-alias>", source?: "<account-alias>" }` (protocol-native Stellar Asset Contracts only).
-7. **[`offers[]`](../../docs/manifest-specification.md#413-offers-v2-only) (v2 only)** — Validates, resolves and plans managed buy, managed sell and passive sell declarations. Core reconciliation reports offers as unknown until result evidence is integrated. The CLI blocks execution of manifests containing offers.
+7. **[`offers[]`](../../docs/manifest-specification.md#413-offers-v2-only) (v2 only)** — Validates, resolves and plans managed buy, managed sell and passive sell declarations. Read-only reconciliation accepts results bound to recorded attempts through `verifiedOfferResults` and reads the exact standing entry. Missing, changed or filled offers remain unknown and produce no action. The CLI blocks execution of manifests containing offers.
 
 ## Validation & Reference Resolution Rules
 

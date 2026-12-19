@@ -77,6 +77,26 @@ Wait for `npm run build` first because the E2E suite invokes the compiled CLI en
    - Post-recovery idempotency: a repeat payment apply performs no Friendbot executions and no submission, with deployer sequence and recipient balance unchanged. (`verify` still cannot discharge payments — it does not use the executor evidence store — so the payment manifest itself remains unsuitable for standalone verification.)
    - Negative leg: the scenario evidence store is rewritten with a coherent, validator-approved `ambiguous` payment attempt (never-submitted hash, confirmed `NOT_FOUND` via RPC); the recovery invocation halts read-only with exit `4`, submits nothing, and leaves checkpoint bytes SHA-256-identical with no temp files. Original evidence bytes are restored in `finally`.
 
+### [Signer convergence](../test/e2e/quickstart-signer-convergence.e2e.ts)
+
+Checks atomic signer, threshold, domain and inflation destination changes. After disabling the master and using the co-signer, the suite tries to remove that last signer while lowering the high threshold to zero. It checks exit 5, `SIGNER_LOCKOUT_RISK`, no signature or submission and an unchanged RPC account entry. It then restores the master, removes the co-signer and authorizes a new domain change with the master alone. Re-applying the same manifest and evidence store leaves the account sequence unchanged.
+
+### [Issuer and trustline flags](../test/e2e/quickstart-bump-trustline-flags.e2e.ts)
+
+The [#179](https://github.com/reseed-labs/reseed/issues/179) regression cases use seven separate Quickstart issuers. [Stellar's Set Options result table](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options) requires revocability in the resulting flags when enabling clawback. A fresh issuer can set both flags in one operation.
+
+| Initial issuer flags | Requested flags | Expected mask |
+|---|---|---|
+| None | `required` alone | 1 |
+| None | `required` and `revocable` in either order | 3 |
+| None | `clawbackEnabled` and `revocable` in either order | 10 |
+| `revocable` | `required` and `revocable` | 3 |
+| `revocable` | `clawbackEnabled` and `revocable` | 10 |
+
+Each case checks one recorded `setOptions` operation, a successful RPC result for its hash, the exact mask, and one source sequence increment. Repeating the same manifest with the same evidence file must leave both the account and the evidence unchanged. A separate scenario still tests trustline creation before issuer authorization.
+
+An eighth issuer exercises `INVALID_RESULTING_ACCOUNT_FLAGS`. The CLI refuses to enable clawback alone on a fresh account and to clear revocability alone when both flags are enabled. Each refusal leaves the account unchanged. Clearing both flags together succeeds.
+
 ---
 
 ## 6. CI Workflows

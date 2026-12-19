@@ -35,6 +35,8 @@ Use `buildOfferLedgerKeyBase64(sellerId, offerId)` with `getLedgerEntriesBase64`
 
 `bindOfferEvidence` checks a successful [RPC transaction response](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getTransaction) against the recorded transaction hash, seller, operation index, kind and target ID. Supply the hash from the prepared attempt and the envelope and result from the same trusted RPC response. The result XDR has no independent transaction hash. A deleted effect has no standing ID and can indicate a full fill. The helper does not authorize execution or establish that a standing offer still exists.
 
+`StellarRpcClient.getOffer(sellerId, offerId)` reads one exact ledger key and verifies the returned seller and ID. It returns `null` for an absent entry and propagates RPC or decoding errors.
+
 ### Deterministic Derivation (`reseed-kdf-v1`, Task 4)
 
 - **Constants:** `RESEED_KDF_VERSION`, `RESEED_KDF_MIN_SEED_BYTES`, `RESEED_KDF_ALIAS_PATTERN`

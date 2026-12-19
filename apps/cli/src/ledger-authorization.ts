@@ -115,6 +115,9 @@ function requiredWeightFor(
     case "createClaimableBalance":
     case "pathPaymentStrictSend":
     case "pathPaymentStrictReceive":
+    case "manageBuyOffer":
+    case "manageSellOffer":
+    case "createPassiveSellOffer":
       return entry.thresholds.medium;
     case "claimClaimableBalance":
     case "bumpSequence":

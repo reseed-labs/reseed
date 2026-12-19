@@ -82,16 +82,26 @@ At least one account is required (`accounts.length >= 1`):
   - `{ "method": "createAccount", "from": "<account-alias>", "startingBalance": "<decimal>" }` (`startingBalance` must be strictly `> 0`, canonical decimal string, max 7 decimals, `<= 922337203685.4775807`).
 - `options` (optional — at least one option key must be present when `options` is specified):
   - `inflationDest`: declared account alias (cannot self-reference the same account/canonical identity). Reconciled strictly against `DecodedAccountEntry.inflationDest` when the target alias resolves to a public key; an unresolvable target (e.g. env-seed derived account without a root seed) leaves the step `unknown` with `UNOBSERVABLE_INFLATION_DEST` (ADR-0010 D1).
-  - `setFlags`: array of unique strings from `"required" | "revocable" | "immutable" | "clawbackEnabled"`.
+  - `setFlags`: array of unique strings from `"required" | "revocable" | "immutable" | "clawbackEnabled"`. An issuer can enable `required` alone. For `clawbackEnabled`, the resulting flags must include `revocable`. Both can be enabled in one operation in either declaration order. See the [Stellar Set Options result table](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options).
   - `clearFlags`: array of unique strings from `"required" | "revocable" | "immutable" | "clawbackEnabled"`. Cannot overlap with `setFlags` (`OVERLAPPING_FLAGS`).
-  - `thresholds`: object specifying at least one of `masterWeight`, `low`, `medium`, `high` as integers in `0..255`.
+  - `thresholds`: object specifying at least one of `masterWeight`, `low`, `medium`, `high` as integers in `0..255`. Omitted fields retain their observed values. With `masterWeight: 0`, the master key cannot authorize a transaction, even at zero thresholds.
   - `homeDomain`: string with at most `32` UTF-8 bytes (`INVALID_HOME_DOMAIN`).
-  - `signers`: array of signer entries, each with `weight` (integer `0..255`; `0` removes the signer). At most 20 active (positive-weight) signers may be declared (`INVALID_SIGNER`; ADR-0010 D2). Convergence is additive: on-ledger signers the manifest does not declare are preserved and reported (`UNLISTED_SIGNER_PRESENT`, informational). If the resulting active signer set would exceed 20 signers or cannot reach the desired thresholds counting every signer type plus master weight, reconciliation fails closed with `SIGNER_LOCKOUT_RISK` and proposes no update. Targets reachable only via non-ed25519 signers (`preAuthTx`/`sha256Hash`/`signedPayload` — protocol-valid when their authorization is present, e.g. pre-authorized escrow) emit informational `NON_ED25519_AUTHORIZATION_REQUIRED`, since Reseed in-process signing produces ed25519 signatures only (ADR-0010 D4). Execution planning computes a minimal differential `setOptions` sequence from the observed entry — signer additions/increases first, then drifted flags/`homeDomain`/`inflationDest`, then threshold updates and signer reductions, with `masterWeight` decreases last (ADR-0010 D3) — and plan building rejects configurations whose declared resulting signer set cannot authorize downstream steps sourced by the same account (`SIGNER_LOCKOUT_RISK`, ADR-0010 D4.2; protocol reachability counts every signer type, while the Reseed-signable shortfall is surfaced separately as `NON_ED25519_AUTHORIZATION_REQUIRED` at reconciliation). One of:
+  - `signers` accepts up to 20 active signers beyond the master (`INVALID_SIGNER`, ADR-0010 D2). Weights are integers from 0 to 255. A zero weight removes that signer. Unlisted signers stay on the account. Reseed reports unlisted Ed25519 signers with `UNLISTED_SIGNER_PRESENT`. Each entry takes one of these forms.
     - `{ "type": "account", "alias": "<account-alias>", "weight": 0..255 }` (cannot self-reference)
     - `{ "type": "ed25519PublicKey", "publicKey": "G...", "weight": 0..255 }` (cannot match account's own known public key)
     - `{ "type": "sha256Hash", "hashHex": "<64 hex chars>", "weight": 0..255 }`
     - `{ "type": "preAuthTx", "hashHex": "<64 hex chars>", "weight": 0..255 }`
     - `{ "type": "signedPayload", "payloadStrKey": "P...", "weight": 0..255 }` (valid CRC16-verified Stellar signed payload StrKey, length `69..170`, 1–64 byte XDR payload).
+
+**Issuer flag safety.** Reseed checks the combined effect of `setFlags` and `clearFlags` on the observed issuer. Enabling clawback alone on a fresh issuer or clearing only revocability while keeping clawback enabled returns `INVALID_RESULTING_ACCOUNT_FLAGS` and blocks the entire options update. Either set both flags together or clear both together when appropriate. Existing trustline flags are separate.
+
+**Signer safety.** For an observed account, reconciliation applies the declared changes to the observed signer set and counts the master once. The resulting total weight must reach `max(1, low, medium, high)`. Reseed reports `SIGNER_LOCKOUT_RISK` and proposes no update if that check fails, the account already has no signing weight, or any operation would exceed 20 additional signers. Additions run before removals. At capacity, verify the remaining authorization and free a slot in a separate change before adding a signer. Weight changes on existing signers need no new slot. An unresolved account signer makes the step `unknown` and blocks the update.
+
+All signer types count toward possible authorization. If Ed25519 weight alone falls short, `NON_ED25519_AUTHORIZATION_REQUIRED` explains that Reseed cannot produce the other authorizations in-process. Verify control of a replacement before retiring the old key.
+
+**Later transactions.** If you declare a master weight, the planner checks declared signer weights against applicable low and medium thresholds for later steps. Preview and preparation also require the derived source master to retain enough weight for pending transactions. Only account options currently select co-signers. For example, complete any pending sequence bump before disabling its source master. For a trustline flag update, check the issuer. For a path payment, check the sender.
+
+[ADR-0010](adr/0010-signer-convergence.md) describes the ordered `setOptions` changes and the separate planner check for downstream operations. The CLI checks the signed operations against a fresh account entry before recording intent. Ledger state can still change after that read.
 
 ### 4.3 `assets[]`
 
@@ -205,7 +215,7 @@ Planner step IDs are index-based (`path-payment:<index>`) and are payment-family
 
 ### 4.13 `offers[]` (v2 only)
 
-Run `reseed validate examples/manifests/valid-offers.json --json` to check the [example](../examples/manifests/valid-offers.json) offline. The core planner produces offer steps with account, asset and trustline dependencies. The CLI currently blocks manifests containing offers with `PLAN_UNSUPPORTED_RESOURCE` (exit `3`) until evidence binding is available. This includes `plan`, `verify`, `apply` and the deprecated `seed` command, even with `--dry-run` or `--allow-payments`. No account funding or other provisioning takes place.
+Run `reseed validate examples/manifests/valid-offers.json --json` to check the [example](../examples/manifests/valid-offers.json) offline. The planner produces offer steps with account, asset and trustline dependencies. Live execution requires `--evidence-store <path>` and `--allow-payments`. Use the same evidence store when verifying an offer. A targeted update or cancellation requires a seller-bound historical result and an exact standing ledger entry. Missing evidence blocks execution before provisioning.
 
 Each offer requires a globally unique `alias`, a `type`, a `seller` account alias, distinct `selling` and `buying` assets, and a `price`. Each asset is either `"native"` or an issued asset alias. Write the price as an object such as `{ "numerator": "1", "denominator": "2" }`. Both components are decimal integer strings from `"1"` through `"2147483647"` with no leading zeros. Reseed preserves the exact ratio.
 
@@ -362,5 +372,16 @@ Adjust `fileMatch` to your manifest filenames and `url` relative to your setting
 
 | Manifest version | Status | Notes |
 |---|---|---|
-| `2` | Current | [Schema v2](../schemas/reseed.manifest.v2.schema.json) adds optional offer declarations for validation only. |
+| `2` | Current | [Schema v2](../schemas/reseed.manifest.v2.schema.json) adds optional offer declarations. |
 | `1` | Supported | [Schema v1](../schemas/reseed.manifest.v1.schema.json) keeps its existing resource set through path payments. |
+
+## Project profiles
+
+A [project](../examples/projects/basic/reseed.json) selects a manifest base and an explicit network per profile. The [project schema](../schemas/reseed.project.v1.schema.json) describes the configuration. See [ADR-0013](adr/0013-project-profiles.md) for merge and security rules.
+
+```bash
+reseed resolve examples/projects/basic/reseed.json --profile local --json
+reseed plan examples/projects/basic/reseed.json --profile test --json
+```
+
+The same `--profile` selection works with `validate`, `verify` and `apply`. Imports concatenate resource arrays in order. An overlay replaces each root field it supplies, including entire arrays. Conflicting imports, duplicate identities, cycles and paths escaping the project directory fail. Public string variables use `${NAME}` and profile values override project values. Seed configuration cannot use substitutions. Keep secrets in the existing execution-time environment variable, outside project files.

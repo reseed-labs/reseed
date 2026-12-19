@@ -335,7 +335,7 @@ function decodeTrustlineAssetXdr(asset: xdr.TrustLineAsset): ClassicAssetRef {
   }
 }
 
-function decodeClassicAssetXdr(asset: xdr.Asset): ClassicAssetRef {
+export function decodeClassicAssetXdr(asset: xdr.Asset): ClassicAssetRef {
   switch (asset.type) {
     case "assetTypeNative":
       return { type: "native" };
