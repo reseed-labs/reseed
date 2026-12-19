@@ -1,5 +1,5 @@
 import { Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
-import { isOfferOperationType } from "./transactions.js";
+import { requiresValueMovementOptIn } from "./transactions.js";
 import { withDerivedEd25519KeypairInternal } from "./derivation.js";
 import {
   ExternalSignerUnsupportedError,
@@ -351,7 +351,7 @@ export function decodeClassicTransactionEnvelopeInternal(params: {
   }
 
   const operationTypes = decoded.operations.map((op) => op.type);
-  const hasPayment = operationTypes.some((kind) => kind === "payment" || isOfferOperationType(kind));
+  const hasPayment = operationTypes.some(requiresValueMovementOptIn);
   if (hasPayment && params.allowPayments !== true) {
     throw new PaymentOptInRequiredError(params.operationContext);
   }
@@ -464,7 +464,7 @@ export function extractEnvelopeBase64Internal(envelope: unknown): string | undef
  *
  * Security & correctness invariants:
  * - Refuses mainnet and unsupported networks before key derivation or decoding.
- * - Requires `allowPayments: true` whenever the decoded transaction includes a payment or offer.
+ * - Requires `allowPayments: true` for payments, offers, path payments and clawbacks.
  * - Rejects `"external"` signers with {@link ExternalSignerUnsupportedError} (ADR-0006 D2).
  * - Zeroes mutable `ikm` and `derivedBytes` buffers via `.fill(0)` (best-effort only
  *   under JavaScript/V8 string & GC semantics; never claims full process memory erasure).
