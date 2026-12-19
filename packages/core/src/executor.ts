@@ -579,6 +579,7 @@ export const EXECUTOR_STEP_KINDS = [
   "pathPayment",
   "offer",
   "clawback",
+  "sponsorshipRevocation",
 ] as const satisfies readonly ExecutionPlanStepKind[];
 
 export const EXECUTOR_ACTION_KINDS = [
@@ -596,6 +597,7 @@ export const EXECUTOR_ACTION_KINDS = [
   "offer",
   "clawback",
   "sponsor",
+  "revokeSponsorship",
 ] as const;
 
 export type ExecutorActionKind = (typeof EXECUTOR_ACTION_KINDS)[number];
@@ -1230,6 +1232,10 @@ function parseAttemptRecord(
     pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.actionKind`, "Offer attempts require an offer step and action.");
   }
 
+  if (stepKind !== undefined && actionKind !== undefined &&
+      (stepKind === "sponsorshipRevocation") !== (actionKind === "revokeSponsorship")) {
+    pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.actionKind`, "Revocation attempts require a revocation step and action.");
+  }
   if (actionKind === "sponsor" && stepKind !== undefined &&
       !["account", "accountOptions", "trustline", "dataEntry", "offer", "claimableBalance"].includes(stepKind)) {
     pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.actionKind`, "Invalid sponsored step kind.");
@@ -1956,6 +1962,7 @@ export interface ScheduleExecutionWavesInput {
   /** Offer steps authorized by the caller after validating attempt history. */
   readonly authorizedOfferSteps?: ReadonlySet<string>;
   readonly authorizedClawbackSteps?: ReadonlySet<string>;
+  readonly authorizedSponsorshipRevocations?: ReadonlySet<string>;
   readonly authorizedSponsorshipSteps?: ReadonlySet<string>;
   readonly plan: ExecutionPlan;
   readonly reconciliation: ExecutorReconciliationView;
@@ -2102,6 +2109,21 @@ export function scheduleExecutionWaves(
         { stepId: step.id, path: step.path, blocksRun: true }));
       decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
         actionKind: reconciled.action.kind, disposition: "blocked", blockReason: "EXECUTOR_UNACTIONABLE_RESOURCE" });
+      continue;
+    }
+
+    if (step.kind === "sponsorshipRevocation" && reconciled.status !== "present") {
+      if (input.authorizedSponsorshipRevocations?.has(step.id) && input.policy.allowPayments &&
+          reconciled.status === "missing" && reconciled.action.kind === "revokeSponsorship") {
+        decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
+          actionKind: "revokeSponsorship", disposition: "execute" });
+      } else {
+        diagnostics.push(createExecutorDiagnostic("EXECUTOR_UNACTIONABLE_RESOURCE", "error",
+          `Sponsorship revocation "${step.id}" requires verified history and payment opt-in.`,
+          { stepId: step.id, path: step.path, blocksRun: true }));
+        decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
+          actionKind: reconciled.action.kind, disposition: "blocked", blockReason: "EXECUTOR_UNACTIONABLE_RESOURCE" });
+      }
       continue;
     }
 

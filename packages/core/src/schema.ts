@@ -1,3 +1,4 @@
+import type { ManifestSponsorshipRevocation } from "./manifest.js";
 import {
   MainnetRefusedError,
   RESEED_KDF_ALIAS_PATTERN,
@@ -72,7 +73,7 @@ const V1_KEYS = new Set([
   "pathPayments",
 ]);
 
-const V2_KEYS = new Set([...V1_KEYS, "offers", "clawbacks", "sponsorships"]);
+const V2_KEYS = new Set([...V1_KEYS, "offers", "clawbacks", "sponsorships", "sponsorshipRevocations"]);
 
 const ENV_SEED_KEYS = new Set(["mode", "envVar", "testOnly"]);
 const INLINE_SEED_KEYS = new Set(["mode", "value", "testOnly"]);
@@ -1801,6 +1802,37 @@ function validateSponsorships(raw: unknown, diagnostics: ManifestDiagnostic[]): 
   return result;
 }
 
+function validateSponsorshipRevocations(raw: unknown, diagnostics: ManifestDiagnostic[]): ManifestSponsorshipRevocation[] {
+  if (raw === undefined) return [];
+  const items = asUnknownArray(raw);
+  if (items === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "sponsorshipRevocations", "Sponsorship revocations must be an array.");
+    return [];
+  }
+  const result: ManifestSponsorshipRevocation[] = [];
+  const aliases = new Set<string>();
+  const targets = new Set<string>();
+  for (const [index, item] of items.entries()) {
+    const path = `sponsorshipRevocations[${String(index)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(diagnostics, "INVALID_TYPE", path, "Sponsorship revocation must be an object.");
+      continue;
+    }
+    rejectUnknownKeys(item, new Set(["alias", "sponsorship"]), path, diagnostics);
+    const alias = requiredAlias(item, "alias", "revocation alias", path, diagnostics);
+    const sponsorship = requiredAlias(item, "sponsorship", "sponsorship alias", path, diagnostics);
+    if (alias === undefined || sponsorship === undefined) continue;
+    if (aliases.has(alias) || targets.has(sponsorship)) {
+      addDiag(diagnostics, "INVALID_MANIFEST", path, "Revocation aliases and sponsorships must be unique.");
+      continue;
+    }
+    aliases.add(alias);
+    targets.add(sponsorship);
+    result.push({ alias, sponsorship });
+  }
+  return result;
+}
+
 function validateBumpSequencesArray(
   rawBumpSequences: unknown,
   diagnostics: ManifestDiagnostic[],
@@ -2536,6 +2568,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   const offers = validVersion === 2 ? validateOffersArray(raw["offers"], diagnostics) : [];
   const clawbacks = validVersion === 2 ? validateClawbacksArray(raw["clawbacks"], diagnostics) : [];
   const sponsorships = validVersion === 2 ? validateSponsorships(raw["sponsorships"], diagnostics) : [];
+  const sponsorshipRevocations = validVersion === 2 ? validateSponsorshipRevocations(raw["sponsorshipRevocations"], diagnostics) : [];
   for (const [index, account] of accounts.entries()) {
     const funding = account.funding;
     if (funding?.method !== "createAccount" || !/^0+(?:\.0+)?$/.test(funding.startingBalance)) continue;
@@ -2552,7 +2585,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   return {
     ok: true,
     manifest: {
-      ...(validVersion === 2 ? { version: validVersion, offers, ...(raw["clawbacks"] !== undefined ? { clawbacks } : {}), ...(raw["sponsorships"] !== undefined ? { sponsorships } : {}) } : { version: validVersion }),
+      ...(validVersion === 2 ? { version: validVersion, offers, ...(raw["clawbacks"] !== undefined ? { clawbacks } : {}), ...(raw["sponsorships"] !== undefined ? { sponsorships } : {}), ...(raw["sponsorshipRevocations"] !== undefined ? { sponsorshipRevocations } : {}) } : { version: validVersion }),
       network: validNetwork,
       ...(seed !== undefined ? { seed } : {}),
       accounts,

@@ -13,6 +13,7 @@ import type {
   ManifestAccountOptions,
   ManifestDataEntry,
   ManifestSponsorship,
+  ManifestSponsorshipRevocation,
   ReseedManifest,
 } from "./manifest.js";
 import {
@@ -46,6 +47,7 @@ export type ExecutionPlanStepKind =
   | "offer"
   | "claimableBalance"
   | "claimableClaim"
+  | "sponsorshipRevocation"
   | "clawback";
 
 const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
@@ -63,6 +65,7 @@ const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
   claimableBalance: 10,
   claimableClaim: 11,
   clawback: 13,
+  sponsorshipRevocation: 14,
 };
 
 export interface AccountPlanStep {
@@ -177,6 +180,20 @@ export interface ClaimableClaimPlanStep {
   readonly claim: ResolvedClaimableClaim;
 }
 
+export interface SponsorshipRevocationPlanStep {
+  readonly id: string;
+  readonly kind: "sponsorshipRevocation";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly revocation: ManifestSponsorshipRevocation;
+  readonly sponsorshipAlias: string;
+  readonly targetStep: string;
+  readonly sponsor: string;
+  readonly beneficiary: string;
+}
+
 export interface ClawbackPlanStep {
   readonly id: string;
   readonly kind: "clawback";
@@ -220,6 +237,7 @@ export type ExecutionPlanStep = (
   | ClaimableBalancePlanStep
   | ClaimableClaimPlanStep
   | ClawbackPlanStep
+  | SponsorshipRevocationPlanStep
   | BumpSequencePlanStep
   | TrustlineFlagsPlanStep
 ) & { readonly sponsorship?: ManifestSponsorship & { readonly beneficiary: string } };
@@ -254,6 +272,7 @@ type DraftStep = (
   | Omit<TrustlinePlanStep, "wave" | "dependsOn">
   | Omit<DataEntryPlanStep, "wave" | "dependsOn">
   | Omit<ClaimableBalancePlanStep, "wave" | "dependsOn">
+  | Omit<SponsorshipRevocationPlanStep, "wave" | "dependsOn">
   | Omit<ClawbackPlanStep, "wave" | "dependsOn">
   | Omit<ClaimableClaimPlanStep, "wave" | "dependsOn">
   | Omit<BumpSequencePlanStep, "wave" | "dependsOn">
@@ -272,6 +291,10 @@ function finalizePlanStep(
   wave: number,
 ): ExecutionPlanStep {
   switch (draft.kind) {
+    case "sponsorshipRevocation":
+      return { id: draft.id, kind: draft.kind, path: draft.path, declarationIndex: draft.declarationIndex,
+        dependsOn, wave, revocation: draft.revocation, sponsorshipAlias: draft.sponsorshipAlias,
+        targetStep: draft.targetStep, sponsor: draft.sponsor, beneficiary: draft.beneficiary };
     case "clawback":
       return { id: draft.id, kind: draft.kind, path: draft.path,
         declarationIndex: draft.declarationIndex, dependsOn, wave, clawback: draft.clawback };
@@ -538,6 +561,7 @@ function operationSource(
     case "bumpSequence": return [step.bump.account, "low"];
     case "trustlineFlags": return [step.change.issuer, "low"];
     case "claimableClaim": return [step.claim.claimant, "low"];
+    case "sponsorshipRevocation": return [step.sponsor, "medium"];
     case "clawback": return [step.clawback.issuer, "medium"];
     case "trustline": return [step.trustline.account, "medium"];
     case "dataEntry": return [step.entry.account, "medium"];
@@ -1016,6 +1040,23 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
     }
     sponsorshipByTarget.set(target.id, { ...sponsorship, beneficiary });
     draftSteps[targetIndex] = { ...target, rawDeps: [...target.rawDeps, accountNodeId(sponsorship.sponsor)] };
+  }
+
+  // Revocation removes an existing sponsorship. Claimable balances can only be
+  // transferred under the protocol, so removal is deliberately unavailable.
+  // https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#revoke-sponsorship
+  for (const [index, revocation] of (canonical.manifest.sponsorshipRevocations ?? []).entries()) {
+    const path = `sponsorshipRevocations[${String(index)}]`;
+    const target = [...sponsorshipByTarget.entries()].find(([, value]) => value.alias === revocation.sponsorship);
+    const targetStep = target === undefined ? undefined : draftSteps.find((step) => step.id === target[0]);
+    if (target === undefined || targetStep === undefined || targetStep.kind === "claimableBalance") {
+      prerequisiteDiagnostics.push(createPlanDiagnostic("PLAN_INVALID_INPUT", path,
+        "Revocation requires a declared sponsorship of a removable reserve entry. Claimable balance sponsorships can only be transferred."));
+      continue;
+    }
+    draftSteps.push({ id: `sponsorship-revocation:${revocation.alias}`, kind: "sponsorshipRevocation",
+      path, declarationIndex: index, rawDeps: [targetStep.id], revocation, sponsorshipAlias: target[1].alias,
+      targetStep: targetStep.id, sponsor: target[1].sponsor, beneficiary: target[1].beneficiary });
   }
 
   if (prerequisiteDiagnostics.length > 0) {

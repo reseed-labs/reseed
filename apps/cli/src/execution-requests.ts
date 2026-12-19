@@ -719,6 +719,9 @@ function assertRecognizedStatusAction(
     case "pathPayment":
       allowed = status === "unknown" && action === "none";
       break;
+    case "sponsorshipRevocation":
+      allowed = status === "missing" && action === "revokeSponsorship";
+      break;
     case "clawback":
       allowed = status === "missing" && action === "clawback";
       break;
@@ -1174,6 +1177,8 @@ function mapStep(
   assertRecognizedStatusAction(step, reconciled);
 
   switch (step.kind) {
+    case "sponsorshipRevocation":
+      return fail("NOT_EXECUTABLE", "Sponsorship revocation requires verified target evidence.", step);
     case "clawback": {
       if (context.allowPayments !== true) return fail("PAYMENT_OPT_IN_REQUIRED", "Clawbacks require payment authorization.", step);
       assertConsistentAction(step, reconciled, "clawback");

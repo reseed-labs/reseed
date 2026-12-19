@@ -46,3 +46,23 @@ describe("sponsored account funding", () => {
     expect(validateManifestSchema({ ...funded, version: 1 }).ok).toBe(false);
   });
 });
+
+describe("sponsorship revocation planning", () => {
+  const sponsored = { ...manifest, sponsorships: [{ alias: "line", sponsor: "sponsor", targetStep: "trustline:0" }] };
+  it("links a revocation to its exact sponsorship and preserves dependency order", () => {
+    const plan = buildExecutionPlan(validateAndResolveManifest({ ...sponsored,
+      sponsorshipRevocations: [{ alias: "remove-line", sponsorship: "line" }] }));
+    if (!plan.ok) throw new Error("Expected a plan.");
+    expect(plan.plan.stepById["sponsorship-revocation:remove-line"]).toMatchObject({
+      kind: "sponsorshipRevocation", targetStep: "trustline:0", sponsor: "sponsor", beneficiary: "holder",
+      dependsOn: ["trustline:0"],
+    });
+  });
+  it("rejects unknown and duplicate revocations", () => {
+    const entry = { alias: "remove-line", sponsorship: "line" };
+    expect(validateManifestSchema({ ...sponsored, sponsorshipRevocations: [entry, { ...entry, alias: "other" }] }).ok).toBe(false);
+    expect(buildExecutionPlan(validateAndResolveManifest({ ...sponsored,
+      sponsorshipRevocations: [{ ...entry, sponsorship: "missing" }] })).ok).toBe(false);
+    expect(validateManifestSchema({ ...sponsored, version: 1, sponsorshipRevocations: [entry] }).ok).toBe(false);
+  });
+});

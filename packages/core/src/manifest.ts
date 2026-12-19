@@ -256,6 +256,12 @@ export interface ManifestSponsorship {
   readonly targetStep: string;
 }
 
+/** Remove the reserve sponsorship created by a named window. */
+export interface ManifestSponsorshipRevocation {
+  readonly alias: string;
+  readonly sponsorship: string;
+}
+
 /** Shared v1 resources. The v1 parser never emits a v2-only field. */
 interface ManifestResources {
   readonly network: SupportedNetwork;
@@ -274,6 +280,6 @@ interface ManifestResources {
 }
 
 export type ReseedManifest = ManifestResources & (
-  | { readonly version: 1; readonly offers?: never; readonly clawbacks?: never; readonly sponsorships?: never }
-  | { readonly version: typeof RESEED_MANIFEST_VERSION; readonly offers: readonly ManifestOffer[]; readonly clawbacks?: readonly ManifestClawback[]; readonly sponsorships?: readonly ManifestSponsorship[] }
+  | { readonly version: 1; readonly offers?: never; readonly clawbacks?: never; readonly sponsorships?: never; readonly sponsorshipRevocations?: never }
+  | { readonly version: typeof RESEED_MANIFEST_VERSION; readonly offers: readonly ManifestOffer[]; readonly clawbacks?: readonly ManifestClawback[]; readonly sponsorships?: readonly ManifestSponsorship[]; readonly sponsorshipRevocations?: readonly ManifestSponsorshipRevocation[] }
 );

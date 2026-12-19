@@ -31,6 +31,7 @@ function payload(step: ExecutionPlanStep): unknown {
     case "payment": return step.payment;
     case "pathPayment": return step.pathPayment;
     case "offer": return step.offer;
+    case "sponsorshipRevocation": return step.revocation;
     case "clawback": return step.clawback;
     case "claimableBalance": return step.balance;
     case "claimableClaim": return step.claim;
