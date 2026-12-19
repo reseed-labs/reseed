@@ -83,14 +83,20 @@ At least one account is required (`accounts.length >= 1`):
   - `inflationDest`: declared account alias (cannot self-reference the same account/canonical identity). Reconciled strictly against `DecodedAccountEntry.inflationDest` when the target alias resolves to a public key; an unresolvable target (e.g. env-seed derived account without a root seed) leaves the step `unknown` with `UNOBSERVABLE_INFLATION_DEST` (ADR-0010 D1).
   - `setFlags`: array of unique strings from `"required" | "revocable" | "immutable" | "clawbackEnabled"`.
   - `clearFlags`: array of unique strings from `"required" | "revocable" | "immutable" | "clawbackEnabled"`. Cannot overlap with `setFlags` (`OVERLAPPING_FLAGS`).
-  - `thresholds`: object specifying at least one of `masterWeight`, `low`, `medium`, `high` as integers in `0..255`.
+  - `thresholds`: object specifying at least one of `masterWeight`, `low`, `medium`, `high` as integers in `0..255`. Omitted fields retain their observed values. With `masterWeight: 0`, the master key cannot authorize a transaction, even at zero thresholds.
   - `homeDomain`: string with at most `32` UTF-8 bytes (`INVALID_HOME_DOMAIN`).
-  - `signers`: array of signer entries, each with `weight` (integer `0..255`; `0` removes the signer). At most 20 active (positive-weight) signers may be declared (`INVALID_SIGNER`; ADR-0010 D2). Convergence is additive: on-ledger signers the manifest does not declare are preserved and reported (`UNLISTED_SIGNER_PRESENT`, informational). If the resulting active signer set would exceed 20 signers or cannot reach the desired thresholds counting every signer type plus master weight, reconciliation fails closed with `SIGNER_LOCKOUT_RISK` and proposes no update. Targets reachable only via non-ed25519 signers (`preAuthTx`/`sha256Hash`/`signedPayload` — protocol-valid when their authorization is present, e.g. pre-authorized escrow) emit informational `NON_ED25519_AUTHORIZATION_REQUIRED`, since Reseed in-process signing produces ed25519 signatures only (ADR-0010 D4). Execution planning computes a minimal differential `setOptions` sequence from the observed entry — signer additions/increases first, then drifted flags/`homeDomain`/`inflationDest`, then threshold updates and signer reductions, with `masterWeight` decreases last (ADR-0010 D3) — and plan building rejects configurations whose declared resulting signer set cannot authorize downstream steps sourced by the same account (`SIGNER_LOCKOUT_RISK`, ADR-0010 D4.2; protocol reachability counts every signer type, while the Reseed-signable shortfall is surfaced separately as `NON_ED25519_AUTHORIZATION_REQUIRED` at reconciliation). One of:
+  - `signers` accepts up to 20 active signers beyond the master (`INVALID_SIGNER`, ADR-0010 D2). Weights are integers from 0 to 255. A zero weight removes that signer. Unlisted signers stay on the account. Reseed reports unlisted Ed25519 signers with `UNLISTED_SIGNER_PRESENT`. Each entry takes one of these forms.
     - `{ "type": "account", "alias": "<account-alias>", "weight": 0..255 }` (cannot self-reference)
     - `{ "type": "ed25519PublicKey", "publicKey": "G...", "weight": 0..255 }` (cannot match account's own known public key)
     - `{ "type": "sha256Hash", "hashHex": "<64 hex chars>", "weight": 0..255 }`
     - `{ "type": "preAuthTx", "hashHex": "<64 hex chars>", "weight": 0..255 }`
     - `{ "type": "signedPayload", "payloadStrKey": "P...", "weight": 0..255 }` (valid CRC16-verified Stellar signed payload StrKey, length `69..170`, 1–64 byte XDR payload).
+
+**Signer safety.** For an observed account, reconciliation applies the declared changes to the observed signer set and counts the master once. The resulting total weight must reach `max(1, low, medium, high)`. Reseed reports `SIGNER_LOCKOUT_RISK` and proposes no update if that check fails, the account already has no signing weight, or the result exceeds 20 additional signers. An unresolved account signer makes the step `unknown` and blocks the update.
+
+All signer types count toward possible authorization. If Ed25519 weight alone falls short, `NON_ED25519_AUTHORIZATION_REQUIRED` explains that Reseed cannot produce the other authorizations in-process. Verify control of a replacement before retiring the old key.
+
+[ADR-0010](adr/0010-signer-convergence.md) describes the ordered `setOptions` changes and the separate planner check for downstream operations. The CLI checks the signed operations against a fresh account entry before recording intent. Ledger state can still change after that read.
 
 ### 4.3 `assets[]`
 

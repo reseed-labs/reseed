@@ -12,6 +12,12 @@ Pure manifest schema, validation, cross-resource reference resolution, determini
 - **Reconciler entrypoint:** `reconcileExecutionPlan(plan, reader, options?)`.
 - **Reset detection entrypoint:** `detectNetworkReset(input)` / `inspectNetworkForReset(reader, network, previousCheckpoint?, observedMissingCount?)`.
 
+## Account option safety
+
+Resolve every signer and inflation destination alias before calling `computeDifferentialSetOptionsOperations(observed, options, addresses)`. The low-level planner skips unresolved aliases. Pass the ordered operations and a decoded account entry to `assessSetOptionsSafety(observed, operations)`.
+
+The returned `SetOptionsSafetyAssessment` includes `activeSignerCount` (excluding the master), `requiredWeight`, `reachableProtocolWeight` and `reachableEd25519Weight`. When `safe` is false, `reason` explains the refusal. This is a pure check of the final signer set and thresholds. Execution must also verify local authorization and use the exact prepared operations for any [fresh-state check](../../docs/adr/0010-signer-convergence.md).
+
 ## Resource Types & Reference Syntax
 
 1. **`seed` (test-only root entropy):**

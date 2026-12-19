@@ -61,7 +61,6 @@ async function runCliSubprocess(
 describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
   let instance: DisposableQuickstartInstance;
   let workDir = "";
-  let evidenceStorePath = "";
   let rpc: StellarRpcClient;
   let adminPk = "";
   let holderPk = "";
@@ -83,7 +82,6 @@ describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
     }).publicKey;
     workDir = await mkdtemp(join(tmpdir(), "reseed-signer-e2e-"));
     tempDirs.push(workDir);
-    evidenceStorePath = join(workDir, "evidence.json");
   });
 
   afterAll(async () => {
@@ -102,6 +100,7 @@ describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
   async function applyManifest(
     name: string,
     manifest: Record<string, unknown>,
+    maxAttempts = 8,
   ): Promise<CliExecResult> {
     const manifestPath = join(workDir, `${name}.json`);
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
@@ -110,10 +109,9 @@ describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
     // blocks under a prior stage's store by design. Within a stage,
     // re-invocation recovers pending observations with the same store
     // (mirrors quickstart-reset-recovery.e2e.ts), so loop until success.
-    evidenceStorePath = join(workDir, `evidence-${name}.json`);
-    let result: CliExecResult | undefined;
-    for (let attempt = 0; attempt < 8; attempt++) {
-      result = await runCliSubprocess(
+    const evidenceStorePath = join(workDir, `evidence-${name}.json`);
+    for (let attempt = 1; ; attempt++) {
+      const result = await runCliSubprocess(
         [
           "apply",
           "--evidence-store",
@@ -127,15 +125,12 @@ describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
         ],
         { RESEED_TEST_SEED: TEST_ONLY_E2E_ROOT_SEED },
       );
-      if (result.exitCode === CLI_EXIT_CODES.SUCCESS) {
-        break;
-      }
       const latest = await rpc.getLatestLedger();
       await instance.waitForNextLedgers(latest.sequence + 2, 60_000);
+      if (result.exitCode === CLI_EXIT_CODES.SUCCESS || attempt >= maxAttempts) {
+        return result;
+      }
     }
-    const latest = await rpc.getLatestLedger();
-    await instance.waitForNextLedgers(latest.sequence + 2, 60_000);
-    return result as CliExecResult;
   }
 
   function baseAccounts(options: Record<string, unknown>): Record<string, unknown>[] {
@@ -208,43 +203,84 @@ describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
     expect(entry?.thresholds.masterWeight).toBe(0);
   });
 
-  it("removes the co-signer (weight 0) authorized by its pre-removal weight", async () => {
-    const result = await applyManifest("remove-signer", {
+  const removeSigner = {
+    version: 1,
+    network: "quickstart",
+    seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+    accounts: baseAccounts({
+      thresholds: { high: 0 },
+      signers: [{ type: "account", alias: "holder", weight: 0 }],
+    }),
+  };
+
+  it("refuses to remove the last signer even when high drops to zero", async () => {
+    const before = await rpc.getAccountEntry(adminPk);
+    expect(before?.thresholds.masterWeight).toBe(0);
+    expect(before?.signers).toEqual([{ type: "ed25519", key: holderPk, weight: 5 }]);
+    const result = await applyManifest("remove-signer", removeSigner, 1);
+    expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.RECONCILIATION_MISMATCH);
+    const payload = JSON.parse(result.stdout) as { diagnostics: { code: string }[] };
+    expect(payload).toMatchObject({ signed: false, submitted: false });
+    expect(payload.diagnostics).toContainEqual(
+      expect.objectContaining({ code: "SIGNER_LOCKOUT_RISK", severity: "error" }),
+    );
+    // Compare the entire decoded account, including sequence, thresholds and signers.
+    expect(await rpc.getAccountEntry(adminPk)).toEqual(before);
+  });
+
+  it("restores master weight using the co-signer before retiring it", async () => {
+    const result = await applyManifest("restore-master", {
       version: 1,
       network: "quickstart",
       seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
-      accounts: baseAccounts({
-        thresholds: { high: 0 },
-        signers: [{ type: "account", alias: "holder", weight: 0 }],
-      }),
+      accounts: baseAccounts({ thresholds: { masterWeight: 1 } }),
     });
+    expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+    const entry = await rpc.getAccountEntry(adminPk);
+    expect(entry?.thresholds.masterWeight).toBe(1);
+    expect(entry?.thresholds.high).toBe(5);
+  });
+
+  it("removes the co-signer (weight 0) authorized by its pre-removal weight", async () => {
+    const result = await applyManifest("remove-signer", removeSigner);
     expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
 
     const entry = await rpc.getAccountEntry(adminPk);
-    expect(entry).not.toBeNull();
-    if (entry !== null) {
-      expect(entry.thresholds.high).toBe(0);
-      expect(
-        entry.signers.some((signer) => signer.type === "ed25519" && signer.key === holderPk),
-      ).toBe(false);
-    }
+    expect(entry?.thresholds.masterWeight).toBe(1);
+    expect(entry?.thresholds.high).toBe(0);
+    expect(entry?.signers).toEqual([]);
   });
 
-  it("re-applying the final manifest is idempotent", async () => {
-    const result = await applyManifest("remove-signer-again", {
-      version: 1,
-      network: "quickstart",
-      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
-      accounts: baseAccounts({
-        thresholds: { high: 0 },
-        signers: [{ type: "account", alias: "holder", weight: 0 }],
-      }),
-    });
+  const finalManifest = {
+    ...removeSigner,
+    accounts: baseAccounts({
+      thresholds: { high: 0, masterWeight: 1 },
+      signers: [{ type: "account", alias: "holder", weight: 0 }],
+      homeDomain: "restored.example",
+    }),
+  };
+
+  it("authorizes a fresh domain change with the restored master alone", async () => {
+    const before = await rpc.getAccountEntry(adminPk);
+    expect(before?.homeDomain).toBe("rotated.example");
+    const result = await applyManifest("restored-domain", finalManifest);
     expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
-    const payload = JSON.parse(result.stdout) as {
-      summary?: { present?: number; missing?: number; drifted?: number; unknown?: number };
-    };
-    expect(payload.summary?.missing ?? 0).toBe(0);
-    expect(payload.summary?.drifted ?? 0).toBe(0);
+    const after = await rpc.getAccountEntry(adminPk);
+    expect(after?.homeDomain).toBe("restored.example");
+    expect(after?.sequence).not.toBe(before?.sequence);
+    expect(after?.signers).toEqual([]);
+  });
+
+  it("re-applies the final manifest without changing sequence", async () => {
+    const before = await rpc.getAccountEntry(adminPk);
+    expect(before?.homeDomain).toBe("restored.example");
+    const result = await applyManifest("restored-domain", finalManifest, 1);
+    expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      signed: false,
+      submitted: false,
+      summary: { missing: 0, drifted: 0, unknown: 0 },
+    });
+    expect(await rpc.getAccountEntry(adminPk)).toEqual(before);
   });
 });
