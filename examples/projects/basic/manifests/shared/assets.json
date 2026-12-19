@@ -1,0 +1,3 @@
+{
+  "assets": [{ "alias": "usd", "code": "${ASSET_CODE}", "issuer": "issuer" }]
+}

@@ -12,6 +12,7 @@ import type {
   ManifestClaimableClaim,
   ManifestDataEntry,
   ManifestIssuedAsset,
+  ManifestOffer,
   ManifestPathPayment,
   ManifestPayment,
   ManifestSacDeclaration,
@@ -30,7 +31,8 @@ export type ManifestResourceKind =
   | "claimableBalance"
   | "bumpSequence"
   | "trustlineFlags"
-  | "pathPayment";
+  | "pathPayment"
+  | "offer";
 
 export interface DeclaredSymbol {
   readonly kind: ManifestResourceKind;
@@ -95,6 +97,12 @@ export type ResolvedPathPayment = ManifestPathPayment & {
   readonly resolvedPath: readonly ResolvedPathAssetRef[];
 };
 
+export type ResolvedOffer = ManifestOffer & {
+  readonly index: number;
+  readonly resolvedSelling: ResolvedPathAssetRef;
+  readonly resolvedBuying: ResolvedPathAssetRef;
+};
+
 export interface ResolvedClaimableClaim extends ManifestClaimableClaim {
   readonly index: number;
   readonly resolvedBalance: ResolvedClaimBalanceRef;
@@ -117,6 +125,7 @@ export interface ResolvedManifest {
   readonly bumpSequences: readonly ResolvedBumpSequence[];
   readonly trustlineFlags: readonly ResolvedTrustlineFlagChange[];
   readonly pathPayments: readonly ResolvedPathPayment[];
+  readonly offers: readonly ResolvedOffer[];
 }
 
 export type ManifestResolutionResult =
@@ -281,6 +290,15 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
         path: `pathPayments[${String(index)}].alias`,
       });
     }
+  });
+
+  manifest.offers?.forEach((offer, index) => {
+    registerSymbol({
+      kind: "offer",
+      alias: offer.alias,
+      index,
+      path: `offers[${String(index)}].alias`,
+    });
   });
 
   // 2. Derived accounts require an explicit test-only root seed configuration.
@@ -717,7 +735,7 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
     if (accountSym !== undefined) {
       const identity =
         canonicalAccountIdentityByAlias.get(accountSym.alias) ?? `unresolved:${entry.account}`;
-      const key = `${identity} ${entry.name}`;
+      const key = `${identity}\0${entry.name}`;
       const priorPath = seenDataEntries.get(key);
       if (priorPath !== undefined) {
         addDiag(
@@ -925,14 +943,11 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
     }
   });
 
-  // 11. Resolve path payments & enforce distinct source/destination (ADR-0011 T2).
-  const resolvePathAssetRef = (
-    alias: string,
-  ): ResolvedPathAssetRef | undefined => {
+  const resolveAssetRef = (alias: string, path: string): ResolvedPathAssetRef | undefined => {
     if (alias === "native") {
       return { kind: "native" };
     }
-    const assetSym = symbolsByAlias.get(alias);
+    const assetSym = resolveTypedAlias(symbolsByAlias, alias, "asset", path, diagnostics);
     if (assetSym === undefined) {
       return undefined;
     }
@@ -942,6 +957,7 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
       : undefined;
   };
 
+  // 11. Resolve path payments & enforce distinct source/destination (ADR-0011 T2).
   const resolvedPathPayments: ResolvedPathPayment[] = [];
 
   manifest.pathPayments.forEach((pathPayment, index) => {
@@ -981,47 +997,13 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
       }
     }
 
-    let sendAssetRef: ResolvedPathAssetRef | undefined;
-    if (pathPayment.sendAsset === "native") {
-      sendAssetRef = { kind: "native" };
-    } else {
-      resolveTypedAlias(
-        symbolsByAlias,
-        pathPayment.sendAsset,
-        "asset",
-        `${pathPaymentPath}.sendAsset`,
-        diagnostics,
-      );
-      sendAssetRef = resolvePathAssetRef(pathPayment.sendAsset);
-    }
-
-    let destAssetRef: ResolvedPathAssetRef | undefined;
-    if (pathPayment.destAsset === "native") {
-      destAssetRef = { kind: "native" };
-    } else {
-      resolveTypedAlias(
-        symbolsByAlias,
-        pathPayment.destAsset,
-        "asset",
-        `${pathPaymentPath}.destAsset`,
-        diagnostics,
-      );
-      destAssetRef = resolvePathAssetRef(pathPayment.destAsset);
-    }
+    const sendAssetRef = resolveAssetRef(pathPayment.sendAsset, `${pathPaymentPath}.sendAsset`);
+    const destAssetRef = resolveAssetRef(pathPayment.destAsset, `${pathPaymentPath}.destAsset`);
 
     const pathAssets = pathPayment.path ?? [];
-    const pathRefs = pathAssets.map((pathAsset, pathIndex) => {
-      if (pathAsset !== "native") {
-        resolveTypedAlias(
-          symbolsByAlias,
-          pathAsset,
-          "asset",
-          `${pathPaymentPath}.path[${String(pathIndex)}]`,
-          diagnostics,
-        );
-      }
-      return resolvePathAssetRef(pathAsset);
-    });
+    const pathRefs = pathAssets.map((pathAsset, pathIndex) =>
+      resolveAssetRef(pathAsset, `${pathPaymentPath}.path[${String(pathIndex)}]`),
+    );
     const resolvedPath = pathRefs.filter(
       (ref): ref is ResolvedPathAssetRef => ref !== undefined,
     );
@@ -1039,6 +1021,36 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
         resolvedPath,
       });
     }
+  });
+
+  // 12. Only positive IDs address standing offers. Independent creates may share terms.
+  const seenOfferTargets = new Map<string, string>();
+  const resolvedOffers: ResolvedOffer[] = [];
+  manifest.offers?.forEach((offer, index) => {
+    const path = `offers[${String(index)}]`;
+    const seller = resolveTypedAlias(symbolsByAlias, offer.seller, "account", `${path}.seller`, diagnostics);
+    const resolvedSelling = resolveAssetRef(offer.selling, `${path}.selling`);
+    const resolvedBuying = resolveAssetRef(offer.buying, `${path}.buying`);
+    if (seller === undefined || resolvedSelling === undefined || resolvedBuying === undefined) {
+      return;
+    }
+
+    if (offer.type !== "createPassiveSellOffer" && offer.offerId !== "0") {
+      const identity = canonicalAccountIdentityByAlias.get(seller.alias) ?? seller.alias;
+      const target = `${identity}|${offer.offerId}`;
+      const priorPath = seenOfferTargets.get(target);
+      if (priorPath !== undefined) {
+        addDiag(
+          diagnostics,
+          "DUPLICATE_OFFER_TARGET",
+          `${path}.offerId`,
+          `The same seller and offer ID were already targeted at ${priorPath}.`,
+        );
+        return;
+      }
+      seenOfferTargets.set(target, `${path}.offerId`);
+    }
+    resolvedOffers.push({ ...offer, index, resolvedSelling, resolvedBuying });
   });
 
   if (diagnostics.length > 0) {
@@ -1060,6 +1072,7 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
       bumpSequences: resolvedBumpSequences,
       trustlineFlags: resolvedTrustlineFlags,
       pathPayments: resolvedPathPayments,
+      offers: resolvedOffers,
     },
     diagnostics: [],
   };

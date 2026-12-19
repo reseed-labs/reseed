@@ -60,7 +60,7 @@ All are `error` severity and extend `StellarBoundaryError`.
 | `FRIENDBOT_REQUEST_FAILED` | `@reseed/stellar` | error | `4` | Friendbot request failed, timed out, exhausted warmup retries, or returned an unexpected response. | [errors.test.ts](../packages/stellar/test/errors.test.ts) |
 | `SOURCE_ACCOUNT_NOT_FOUND` | `@reseed/stellar` | error | `4` | RPC source-account loading found no account on the target ledger. | [errors.test.ts](../packages/stellar/test/errors.test.ts) |
 | `EXTERNAL_SIGNER_UNSUPPORTED` | `@reseed/stellar` | error | `4` | External account has no in-memory derived signer; signing cannot proceed. | [signing.test.ts](../packages/stellar/test/signing.test.ts) |
-| `PAYMENT_OPT_IN_REQUIRED` | `@reseed/stellar` | error | `4` | Payment signing/submission attempted without `allowPayments: true`; normally preempted by the executor and reported as exit `5`. | [signing.test.ts](../packages/stellar/test/signing.test.ts) |
+| `PAYMENT_OPT_IN_REQUIRED` | `@reseed/stellar` | error | `4` | Payment or offer signing or submission attempted without `allowPayments: true`. The CLI normally blocks unauthorized payments earlier with exit `5`. | [signing.test.ts](../packages/stellar/test/signing.test.ts) |
 
 ## 4. `@reseed/core` diagnostic codes
 
@@ -98,6 +98,7 @@ All are `error` severity and map to exit `3`.
 | `INVALID_BUMP_SEQUENCE` | `@reseed/core` | error | `3` | Bump-sequence `bumpTo` is not an unsigned decimal string within int64 range. | [manifest-bump-trustline-flags.test.ts](../packages/core/test/manifest-bump-trustline-flags.test.ts) |
 | `INVALID_TRUSTLINE_FLAGS` | `@reseed/core` | error | `3` | Trustline flag map is empty, or `authorized` and `authorizedToMaintainLiabilities` are both true (mutually exclusive). | [manifest-bump-trustline-flags.test.ts](../packages/core/test/manifest-bump-trustline-flags.test.ts) |
 | `INVALID_PATH_PAYMENT` | `@reseed/core` | error | `3` | Path payment `path` exceeds the protocol's 5 intermediate assets. | [manifest-path-payments.test.ts](../packages/core/test/manifest-path-payments.test.ts) |
+| `INVALID_OFFER` | `@reseed/core` | error | `3` | An offer has an invalid ID or price component, or uses the same asset on both sides. | [manifest-offers.test.ts](../packages/core/test/manifest-offers.test.ts) |
 
 ### 4.2 Manifest resolver diagnostics
 
@@ -114,6 +115,7 @@ All are `error` severity and map to exit `3`.
 | `DUPLICATE_DATA_ENTRY` | `@reseed/core` | error | `3` | Data entry `(account, name)` is declared more than once (by alias or canonical identity). | [manifest-data-entries.test.ts](../packages/core/test/manifest-data-entries.test.ts) |
 | `DUPLICATE_CLAIMABLE_CLAIM` | `@reseed/core` | error | `3` | Claimable balance claim `(balance, claimant)` is declared more than once (by create alias/index or explicit BalanceID, and claimant alias or canonical identity). | [manifest-claimable-balances.test.ts](../packages/core/test/manifest-claimable-balances.test.ts) |
 | `DUPLICATE_TRUSTLINE_FLAGS` | `@reseed/core` | error | `3` | Trustline flag change `(issuer, trustor, asset)` is declared more than once (by canonical account/asset identities). | [manifest-bump-trustline-flags.test.ts](../packages/core/test/manifest-bump-trustline-flags.test.ts) |
+| `DUPLICATE_OFFER_TARGET` | `@reseed/core` | error | `3` | Two declarations target the same seller and positive offer ID. | [manifest-offers.test.ts](../packages/core/test/manifest-offers.test.ts) |
 | `DUPLICATE_SIGNER` | `@reseed/core` | error | `3` | Signer is declared more than once for an account. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `MISSING_REFERENCE` | `@reseed/core` | error | `3` | Alias/reference target does not exist. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `WRONG_RESOURCE_TYPE` | `@reseed/core` | error | `3` | Reference points at the wrong resource kind. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
@@ -129,6 +131,7 @@ All are `error` severity and map to exit `3`.
 | `PLAN_DEPENDENCY_CYCLE` | `@reseed/core` | error | `3` | Execution DAG contains a dependency cycle. | [planner.test.ts](../packages/core/test/planner.test.ts) |
 | `PLAN_MISSING_DEPENDENCY` | `@reseed/core` | error | `3` | A planned step depends on a node that is absent. | [planner.test.ts](../packages/core/test/planner.test.ts) |
 | `PLAN_INVALID_INPUT` | `@reseed/core` | error | `3` | Planner received malformed runtime input. | [planner.test.ts](../packages/core/test/planner.test.ts) |
+| `PLAN_UNSUPPORTED_RESOURCE` | `@reseed/core` | error | `3` | A nonempty `offers` array prevents the planner from building any part of the plan. | [manifest-version-compatibility.test.ts](../apps/cli/test/manifest-version-compatibility.test.ts) |
 
 ### 4.4 Reconciler diagnostics
 
@@ -144,8 +147,9 @@ the whole report.
 | `MISSING_EXTERNAL_FUNDING` | `@reseed/core` | warning | aggregate | External account exists but lacks expected funding. | [reconciler.test.ts](../packages/core/test/reconciler.test.ts) |
 | `UNOBSERVABLE_INFLATION_DEST` | `@reseed/core` | info | aggregate | Inflation destination target address cannot be resolved (e.g. env-seed derived account without root seed), so the comparison is skipped; the step reconciles `unknown` (ADR-0010 D1). | [manifest-signers-thresholds.test.ts](../packages/core/test/manifest-signers-thresholds.test.ts) |
 | `UNLISTED_SIGNER_PRESENT` | `@reseed/core` | info | aggregate | Positive-weight on-ledger signers exist that the manifest does not declare; preserved under the additive policy (ADR-0010 D2). | [manifest-signers-thresholds.test.ts](../packages/core/test/manifest-signers-thresholds.test.ts) |
-| `SIGNER_LOCKOUT_RISK` | `@reseed/core` | error | aggregate | Desired account options would lock the account: resulting active signer count exceeds 20, or required threshold weight exceeds the weight reachable by the resulting signer set counting every signer type plus master weight; no update action is proposed (ADR-0010 D4). | [manifest-signers-thresholds.test.ts](../packages/core/test/manifest-signers-thresholds.test.ts) |
-| `NON_ED25519_AUTHORIZATION_REQUIRED` | `@reseed/core` | info | aggregate | Desired thresholds are reachable only by counting non-ed25519 signers (preAuthTx/hashX/signedPayload weight); protocol-valid, but Reseed in-process signing cannot produce those authorizations (ADR-0010 D4). | [manifest-signers-thresholds.test.ts](../packages/core/test/manifest-signers-thresholds.test.ts) |
+| `INVALID_RESULTING_ACCOUNT_FLAGS` | `@reseed/core` | error | aggregate | The requested changes leave `clawbackEnabled` without `revocable`. Reconciliation withholds the account options update and preserves the previous checkpoint. | [manifest-signers-thresholds.test.ts](../packages/core/test/manifest-signers-thresholds.test.ts) |
+| `SIGNER_LOCKOUT_RISK` | `@reseed/core` | error | aggregate | An observed account already has no signing weight, or an intermediate state exceeds 20 additional signers, or its projected state falls below `max(1, low, medium, high)` in total weight. No update is proposed. Establish a replacement before removing a signer (ADR-0010 D4). | [manifest-signers-thresholds.test.ts](../packages/core/test/manifest-signers-thresholds.test.ts) |
+| `NON_ED25519_AUTHORIZATION_REQUIRED` | `@reseed/core` | info | aggregate | The projected weight reaches `max(1, low, medium, high)` only when it includes non-Ed25519 signers (`preAuthTx`, `sha256Hash`, `signedPayload`). Reseed cannot produce those authorizations in-process (ADR-0010 D4). | [manifest-signers-thresholds.test.ts](../packages/core/test/manifest-signers-thresholds.test.ts) |
 | `PAYMENT_UNVERIFIABLE` | `@reseed/core` | info | aggregate | Payment outcome cannot be verified from the available ledger evidence. | [reconciler.test.ts](../packages/core/test/reconciler.test.ts) |
 | `SAC_TARGET_MISMATCH` | `@reseed/core` | error | aggregate | Contract exists at the SAC address but its executable is not the Stellar Asset Contract. | [reconciler.test.ts](../packages/core/test/reconciler.test.ts) |
 
@@ -342,9 +346,9 @@ All are `error` severity. A halted run maps `UNSUPPORTED_OPERATION` and
 | `STEP_NOT_FOUND` | `@reseed/cli` | error | `4` | Requested step is absent from the plan. | [executor-transaction-adapter.test.ts](../apps/cli/test/executor-transaction-adapter.test.ts) |
 | `INVALID_INPUT` | `@reseed/cli` | error | `4` | Adapter input is invalid. | [executor-transaction-adapter.test.ts](../apps/cli/test/executor-transaction-adapter.test.ts) |
 | `MAPPING_FAILED` | `@reseed/cli` | error | `4` | Execution-request mapping failed. | [executor-transaction-adapter.test.ts](../apps/cli/test/executor-transaction-adapter.test.ts) |
-| `BUILD_FAILED` | `@reseed/cli` | error | `4` | Unsigned transaction build failed. | [executor-transaction-adapter.test.ts](../apps/cli/test/executor-transaction-adapter.test.ts) |
+| `BUILD_FAILED` | `@reseed/cli` | error | `4` | Unsigned transaction build failed, or a fresh account read prevented safe `setOptions` preparation. | [executor-transaction-adapter.test.ts](../apps/cli/test/executor-transaction-adapter.test.ts) |
 | `SIGNING_FAILED` | `@reseed/cli` | error | `4` | In-memory signing failed. | [executor-transaction-adapter.test.ts](../apps/cli/test/executor-transaction-adapter.test.ts) |
-| `SUBMISSION_BLOCKED` | `@reseed/cli` | error | `4` | Policy, ledger authorization, or payment-history gate blocked submission. | [executor-transaction-adapter.test.ts](../apps/cli/test/executor-transaction-adapter.test.ts) |
+| `SUBMISSION_BLOCKED` | `@reseed/cli` | error | `4` | Policy, ledger authorization, a changed `setOptions` snapshot or payment history blocked submission before sending. | [executor-transaction-adapter.test.ts](../apps/cli/test/executor-transaction-adapter.test.ts) |
 | `DUPLICATE_SUBMISSION` | `@reseed/cli` | error | `4` | The prepared transaction was already submitted. | [executor-transaction-adapter.test.ts](../apps/cli/test/executor-transaction-adapter.test.ts) |
 | `UNKNOWN_PREPARED_TRANSACTION` | `@reseed/cli` | error | `4` | Prepared transaction is not known to the adapter. | [executor-transaction-adapter.test.ts](../apps/cli/test/executor-transaction-adapter.test.ts) |
 | `ATTEMPT_NOT_FOUND` | `@reseed/cli` | error | `4` | Attempt is not found in the evidence store. | [executor-transaction-adapter.test.ts](../apps/cli/test/executor-transaction-adapter.test.ts) |
@@ -391,6 +395,8 @@ All are `error` severity; the adapter reports them through `SUBMISSION_BLOCKED`
 | `INSUFFICIENT_WEIGHT` | `@reseed/cli` | error | `4` | Available signer weight is below the required threshold. | [ledger-authorization.test.ts](../apps/cli/test/ledger-authorization.test.ts) |
 | `UNSUPPORTED_OPERATION_TYPE` | `@reseed/cli` | error | `4` | Operation type is not supported by the authorization evaluator. | [ledger-authorization.test.ts](../apps/cli/test/ledger-authorization.test.ts) |
 
+For `setOptions`, the adapter can also report the existing `SIGNER_LOCKOUT_RISK` as the authorization reason for `SUBMISSION_BLOCKED` if the exact prepared operations would leave insufficient weight or exceed the signer limit. A change that leaves clawback enabled without revocability produces `INVALID_RESULTING_ACCOUNT_FLAGS` instead. The [fresh-state tests](../apps/cli/test/setoptions-execution.test.ts) cover refusal before intent persistence.
+
 ### 7.6 Runner halt codes
 
 All are `error` severity. Halts map to exit `4`; a scheduling preflight abort
@@ -416,7 +422,7 @@ maps to exit `5`.
 |---|---|---|---|---|---|
 | `SEED_DEPRECATED` | `@reseed/cli` | warning | aggregate | `reseed seed` is a deprecated alias for `reseed apply`. | [cli.test.ts](../apps/cli/test/cli.test.ts) |
 | `MISSING_ENV_ROOT_SEED` | `@reseed/cli` | warning | `4` | Manifest `seed.envVar` is unset or empty; emitted when core did not already report `MISSING_ROOT_SEED`. | [cli.test.ts](../apps/cli/test/cli.test.ts) |
-| `CHECKPOINT_WRITE_SKIPPED` | `@reseed/cli` | warning | aggregate | `--write-checkpoint` was requested but observations/reset verification were incomplete, or dry-run forbids writing. | [cli.test.ts](../apps/cli/test/cli.test.ts) |
+| `CHECKPOINT_WRITE_SKIPPED` | `@reseed/cli` | warning | aggregate | `--write-checkpoint` was requested during dry-run, after incomplete observations or reset checks, or when `verify` reported `SIGNER_LOCKOUT_RISK` or `INVALID_RESULTING_ACCOUNT_FLAGS`. | [cli.test.ts](../apps/cli/test/cli.test.ts) |
 | `RESET_ACCEPTED` | `@reseed/cli` | warning | aggregate | `--accept-reset` accepted a blocking reset and recovered against live RPC. | [cli.test.ts](../apps/cli/test/cli.test.ts) |
 | `EVIDENCE_STORE_PATH_REQUIRED` | `@reseed/cli` | error | `2` | Live `apply`/`seed` requires `--evidence-store`. | [cli.test.ts](../apps/cli/test/cli.test.ts) |
 | `FRIENDBOT_NOT_VERIFIED` | `@reseed/cli` | error | `4` | Friendbot funding for a step was not verified; execution composition is refused. | [cli.test.ts](../apps/cli/test/cli.test.ts) |
