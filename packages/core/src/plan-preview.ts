@@ -70,6 +70,7 @@ function describe(step: ExecutionPlanStep): string {
     case "sac": return `Deploy asset contract for ${step.sac.asset} (live deployment unsupported)`;
     case "payment": return `Pay ${step.payment.amount} ${step.payment.asset} from ${step.payment.from} to ${step.payment.to}`;
     case "pathPayment": return `Execute ${step.pathPayment.type} from ${step.pathPayment.from} to ${step.pathPayment.to}`;
+    case "sponsorshipRevocation": return `Revoke sponsorship ${step.sponsorshipAlias} as ${step.sponsor}`;
     case "clawback": return `Claw back ${step.clawback.alias} as ${step.clawback.issuer}`;
     case "offer": return `${step.offer.type} ${step.offer.alias} for ${step.offer.seller}: ${step.offer.selling} → ${step.offer.buying}`;
     case "claimableBalance": return `Create claimable balance of ${step.balance.amount} ${step.balance.asset}`;
@@ -83,6 +84,7 @@ function risk(step: ExecutionPlanStep): readonly [PreviewRisk, string] {
     case "accountOptions":
     case "trustlineFlags":
       return ["high", "Changes account or asset authorization."];
+    case "sponsorshipRevocation":
     case "clawback":
     case "payment":
     case "pathPayment":
@@ -117,9 +119,10 @@ function dependencyReason(kind: ExecutionPlanStepKind): string {
 }
 
 function disposition(step: ExecutionPlanStep, observed?: ReconciledPlanStep): PreviewDisposition {
-  if (step.sponsorship !== undefined) return "blocked";
-  if (step.kind === "asset") return "observe";
   if (observed?.status === "present") return "present";
+  if (step.sponsorship !== undefined) return observed?.action.kind === "sponsor" ? "evidence_required" : "blocked";
+  if (step.kind === "sponsorshipRevocation") return observed?.action.kind === "revokeSponsorship" ? "evidence_required" : "blocked";
+  if (step.kind === "asset") return "observe";
   if (step.kind === "payment" || step.kind === "pathPayment") return "evidence_required";
   if (observed !== undefined && (observed.status === "unknown" || observed.action.kind === "none")) return "blocked";
   if (step.kind === "account") {

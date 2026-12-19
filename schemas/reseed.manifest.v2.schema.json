@@ -20,6 +20,18 @@
     "bumpSequences": { "$ref": "reseed.manifest.v1.schema.json#/properties/bumpSequences" },
     "trustlineFlags": { "$ref": "reseed.manifest.v1.schema.json#/properties/trustlineFlags" },
     "pathPayments": { "$ref": "reseed.manifest.v1.schema.json#/properties/pathPayments" },
+    "sponsorshipRevocations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["alias", "sponsorship"],
+        "additionalProperties": false,
+        "properties": {
+          "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+          "sponsorship": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" }
+        }
+      }
+    },
     "sponsorships": {
       "type": "array",
       "items": {

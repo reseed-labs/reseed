@@ -183,6 +183,7 @@ export type PlannedActionKind =
   | "claimClaimableBalance"
   | "bumpSequence"
   | "setTrustlineFlags"
+  | "revokeSponsorship"
   | "sponsor"
   | "clawback";
 
@@ -227,6 +228,8 @@ export interface ReconcileExecutionPlanOptions {
    */
   readonly predictedClaimableBalanceIds?: ReadonlyMap<string, string>;
   /** Successful creation attempts bound to the current declaration and source sequence. */
+  readonly authorizedSponsorshipRevocations?: ReadonlySet<string>;
+  readonly completedSponsorshipRevocations?: ReadonlySet<string>;
   readonly authorizedSponsorshipSteps?: ReadonlySet<string>;
   readonly completedSponsorshipSteps?: ReadonlySet<string>;
   readonly authorizedClawbackSteps?: ReadonlySet<string>;
@@ -1137,6 +1140,18 @@ export async function reconcileExecutionPlan(
     let resolvedTargetAddress: string | undefined;
 
     switch (step.kind) {
+      case "sponsorshipRevocation":
+        if (options.completedSponsorshipRevocations?.has(step.id)) {
+          status = "present";
+          reasons.push("The recorded sponsorship revocation was verified.");
+        } else if (options.authorizedSponsorshipRevocations?.has(step.id)) {
+          status = "missing";
+          action = stepAction(step, "revokeSponsorship", "Revoke the verified sponsorship.");
+        } else {
+          status = "unknown";
+          reasons.push("Revocation requires verified creation and attempt history.");
+        }
+        break;
       case "clawback":
         if (options.completedClawbackSteps?.has(step.id)) {
           status = "present";
