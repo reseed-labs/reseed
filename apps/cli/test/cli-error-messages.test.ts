@@ -245,7 +245,7 @@ describe("public CLI error message contracts", () => {
       exit: CLI_EXIT_CODES.USAGE_ERROR,
       codes: ["UNKNOWN_COMMAND"],
       substrings: [
-        'Error [UNKNOWN_COMMAND]: Unknown command "frobnicate". Expected one of: validate, resolve, plan, apply, seed, verify.',
+        'Error [UNKNOWN_COMMAND]: Unknown command "frobnicate". Expected one of: init, validate, resolve, plan, apply, seed, verify, inspect, recover, diff, status, export, doctor.',
       ],
     });
 

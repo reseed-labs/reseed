@@ -26,6 +26,7 @@ import {
   ExecutorEvidenceStoreError,
   writeAllSync,
   type ExecutorEvidenceStore,
+  type FilesystemExecutorEvidenceStore,
 } from "../src/executor-evidence-store.js";
 
 // Test-only root seed (never use in production).
@@ -117,6 +118,50 @@ async function captureStoreError(promise: Promise<unknown>): Promise<ExecutorEvi
 }
 
 describe("filesystem executor evidence store", () => {
+  it("records one funding intent across instances and preserves it on later writes", async () => {
+    const first = createFilesystemExecutorEvidenceStore({ path: storePath, network: "testnet" });
+    const second = createFilesystemExecutorEvidenceStore({ path: storePath, network: "testnet" });
+    expect(await first.beginFriendbotFunding(PK_A, "account:alice")).toBe(true);
+    expect(await second.beginFriendbotFunding(PK_A, "account:alice")).toBe(false);
+    await first.persist(ATTEMPT_A);
+    expect((await second.snapshot()).funding[0]?.stage).toBe("intent_recorded");
+    await second.confirmFriendbotFunding(PK_A, "d".repeat(64));
+    const snapshot = await first.snapshot();
+    expect(snapshot.format.version).toBe(2);
+    expect(snapshot.funding[0]).toMatchObject({ accountId: PK_A, stage: "verified", transactionHash: "d".repeat(64) });
+    expect(await first.beginFriendbotFunding(PK_A, "account:alice")).toBe(false);
+    const baseline = "a".repeat(64);
+    expect(await first.beginFriendbotFunding(PK_A, "account:alice", baseline)).toBe(true);
+    expect(await second.beginFriendbotFunding(PK_A, "account:alice", baseline)).toBe(false);
+    await second.confirmFriendbotFunding(PK_A);
+    expect(await first.beginFriendbotFunding(PK_A, "account:alice", baseline)).toBe(false);
+    expect((await first.snapshot()).funding).toHaveLength(2);
+  });
+  it("migrates explicitly, retains history on later writes and detects tampering", async () => {
+    const versioned: FilesystemExecutorEvidenceStore = createFilesystemExecutorEvidenceStore({
+      path: storePath, network: "testnet",
+    });
+    await expect(versioned.migrateToV2()).rejects.toMatchObject({ code: "STORE_INVALID" });
+    await versioned.persist(ATTEMPT_A);
+    const original = readFileSync(storePath, "utf8");
+    expect(await versioned.inspectFormat()).toEqual({ exists: true, version: 1, attemptCount: 1 });
+    expect(readFileSync(storePath, "utf8")).toBe(original);
+    expect(await versioned.migrateToV2()).toEqual({ exists: true, version: 2, attemptCount: 1 });
+    const migrated = readFileSync(storePath, "utf8");
+    const envelope = JSON.parse(migrated) as { format: string; version: number; sha256: string };
+    expect(envelope).toMatchObject({ format: "reseed-evidence", version: 2 });
+    expect(envelope.sha256).toMatch(/^[a-f0-9]{64}$/);
+    await versioned.migrateToV2();
+    expect(readFileSync(storePath, "utf8")).toBe(migrated);
+    await versioned.persist(ATTEMPT_B);
+    expect((await versioned.load()).attempts).toHaveLength(2);
+    expect((await versioned.inspectFormat()).version).toBe(2);
+    const tampered = readFileSync(storePath, "utf8").replace('"attemptNumber": 1', '"attemptNumber": 2');
+    writeFileSync(storePath, tampered);
+    await expect(versioned.load()).rejects.toMatchObject({ code: "STORE_CORRUPT" });
+    await expect(versioned.migrateToV2()).rejects.toMatchObject({ code: "STORE_CORRUPT" });
+    expect(readFileSync(storePath, "utf8")).toBe(tampered);
+  });
   it("initializes empty history for a genuinely absent file without creating it on load", async () => {
     const loaded = await store.load();
     expect(loaded).toEqual({

@@ -1,6 +1,6 @@
 # Phase 9 audit — Classic operation coverage
 
-**Scope:** [Roadmap Phase 9](../MASTER_ROADMAP.md#12-phase-9--classic-stellar-operation-coverage), [ADR-0011](../../adr/0011-classic-operation-coverage.md), [ADR-0012](../../adr/0012-manifest-v2-offers.md).
+**Scope:** [Roadmap Phase 9](../MASTER_ROADMAP.md#phase-9--classic-stellar-operation-coverage), [ADR-0011](../../adr/0011-classic-operation-coverage.md), [ADR-0012](../../adr/0012-manifest-v2-offers.md).
 
 **Verdict:** `COMPLETE_WITH_EXCEPTIONS` for the roadmap's seven operation families. The implementation and audit require merge before the progress ledger can record completion.
 
