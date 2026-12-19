@@ -46,7 +46,7 @@ import {
   writeSync,
   type Stats,
 } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import {
   assertEvidenceRecordSafe,
@@ -90,6 +90,8 @@ export class ExecutorEvidenceStoreError extends Error {
 }
 
 export interface ExecutorEvidenceStore extends ExecutorEvidenceStorePort {
+  beginFriendbotFunding?(accountId: string, stepId: string, resetBaseline?: string): Promise<boolean>;
+  confirmFriendbotFunding?(accountId: string, transactionHash?: string): Promise<void>;
   /**
    * Lock-scoped, synchronous read-modify-write transaction. The callback
    * receives a deeply frozen copy of the current history and must return
@@ -108,6 +110,58 @@ export interface FilesystemExecutorEvidenceStoreDeps {
   /** Explicit evidence file path (directory must already exist). */
   readonly path: string;
   readonly network: SupportedNetwork;
+}
+
+export interface EvidenceStoreFormat {
+  readonly exists: boolean;
+  readonly version: 1 | 2;
+  readonly attemptCount: number;
+}
+
+export interface FilesystemExecutorEvidenceStore extends ExecutorEvidenceStore {
+  beginFriendbotFunding(accountId: string, stepId: string, resetBaseline?: string): Promise<boolean>;
+  confirmFriendbotFunding(accountId: string, transactionHash?: string): Promise<void>;
+  snapshot(): Promise<{ readonly format: EvidenceStoreFormat; readonly history: ExecutorAttemptHistory; readonly funding: readonly FriendbotEvidence[] }>;
+  inspectFormat(): Promise<EvidenceStoreFormat>;
+  migrateToV2(): Promise<EvidenceStoreFormat>;
+}
+
+const EVIDENCE_FORMAT = "reseed-evidence";
+
+export interface FriendbotEvidence {
+  readonly accountId: string;
+  readonly stepId: string;
+  readonly stage: "intent_recorded" | "verified";
+  readonly recordedAt: string;
+  readonly transactionHash?: string;
+  readonly resetBaseline?: string;
+}
+
+function validFunding(value: unknown): value is readonly FriendbotEvidence[] {
+  if (!Array.isArray(value)) return false;
+  const accounts = new Map<string, FriendbotEvidence>();
+  return value.every((entry: unknown) => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return false;
+    const item = entry as Record<string, unknown>;
+    if (Object.keys(item).some((key) => !["accountId", "stepId", "stage", "recordedAt", "transactionHash", "resetBaseline"].includes(key)) ||
+      typeof item["accountId"] !== "string" || !/^G[A-Z2-7]{55}$/.test(item["accountId"]) ||
+      (item["resetBaseline"] !== undefined && (typeof item["resetBaseline"] !== "string" || !/^[0-9a-f]{64}$/.test(item["resetBaseline"]))) ||
+      typeof item["stepId"] !== "string" ||
+      !/^account:[a-z][a-z0-9-]*$/.test(item["stepId"]) ||
+      (item["stage"] !== "intent_recorded" && item["stage"] !== "verified") ||
+      typeof item["recordedAt"] !== "string" || !Number.isFinite(Date.parse(item["recordedAt"])) ||
+      (item["transactionHash"] !== undefined && (item["stage"] !== "verified" ||
+        typeof item["transactionHash"] !== "string" || !/^[0-9a-f]{64}$/.test(item["transactionHash"])))) return false;
+    const previous = accounts.get(item["accountId"]);
+    if (previous !== undefined && (previous.stage !== "verified" || item["resetBaseline"] === undefined ||
+      previous.resetBaseline === item["resetBaseline"])) return false;
+    accounts.set(item["accountId"], item as unknown as FriendbotEvidence);
+    return true;
+  });
+}
+
+function historyChecksum(history: unknown): string {
+  return createHash("sha256").update(JSON.stringify(history)).digest("hex");
 }
 
 const nofollowValue: unknown = Reflect.get(fsConstants, "O_NOFOLLOW");
@@ -191,7 +245,7 @@ function errorCode(error: unknown): string | undefined {
 
 export function createFilesystemExecutorEvidenceStore(
   deps: FilesystemExecutorEvidenceStoreDeps,
-): ExecutorEvidenceStore {
+): FilesystemExecutorEvidenceStore {
   if (typeof deps.path !== "string" || deps.path.length === 0) {
     throw new ExecutorEvidenceStoreError(
       "STORE_INVALID",
@@ -320,7 +374,7 @@ export function createFilesystemExecutorEvidenceStore(
     unlinkLockIfOwned(lock.ino, lock.dev);
   }
 
-  function readHistoryUnlocked(): ExecutorAttemptHistory {
+  function readHistoryUnlocked(): { history: ExecutorAttemptHistory; version: 1 | 2; exists: boolean; funding: readonly FriendbotEvidence[] } {
     // Reject symlink destinations before opening (lstat never follows).
     // Where the platform supports O_NOFOLLOW the open below additionally
     // refuses to follow a link swapped in after this check, and the opened
@@ -330,7 +384,7 @@ export function createFilesystemExecutorEvidenceStore(
       destStat = lstatSync(storePath);
     } catch (error) {
       if (errorCode(error) === "ENOENT") {
-        return emptyHistory();
+        return { history: emptyHistory(), version: 1, exists: false, funding: [] };
       }
       throw new ExecutorEvidenceStoreError(
         "STORE_UNREADABLE",
@@ -348,7 +402,7 @@ export function createFilesystemExecutorEvidenceStore(
       handle = openSync(storePath, fsConstants.O_RDONLY | NOFOLLOW);
     } catch (error) {
       if (errorCode(error) === "ENOENT") {
-        return emptyHistory();
+        return { history: emptyHistory(), version: 1, exists: false, funding: [] };
       }
       throw new ExecutorEvidenceStoreError(
         "STORE_UNREADABLE",
@@ -381,6 +435,23 @@ export function createFilesystemExecutorEvidenceStore(
       } catch {
         throw corruptError("invalid_format");
       }
+      let version: 1 | 2 = 1;
+      let funding: readonly FriendbotEvidence[] = [];
+      if (typeof raw === "object" && raw !== null && "format" in raw) {
+        const envelope = raw as Record<string, unknown>;
+        const hasFunding = "funding" in envelope;
+        if (envelope["format"] !== EVIDENCE_FORMAT || envelope["version"] !== 2 ||
+          Object.keys(envelope).some((key) => !["format", "version", "history", "funding", "sha256"].includes(key)) ||
+          envelope["history"] === undefined ||
+          (hasFunding && !validFunding(envelope["funding"])) ||
+          envelope["sha256"] !== historyChecksum(hasFunding
+            ? { history: envelope["history"], funding: envelope["funding"] } : envelope["history"])) {
+          throw corruptError("invalid_format");
+        }
+        if (validFunding(envelope["funding"])) funding = envelope["funding"];
+        raw = envelope["history"];
+        version = 2;
+      }
       const validated = validateAttemptHistory(raw, network);
       if (!validated.ok) {
         const firstCode = validated.issues[0]?.code;
@@ -395,13 +466,13 @@ export function createFilesystemExecutorEvidenceStore(
                 : "corrupt_history";
         throw corruptError(reason);
       }
-      return validated.history;
+      return { history: validated.history, version, exists: true, funding };
     } finally {
       closeSync(handle);
     }
   }
 
-  function writeHistoryAtomically(dir: string, history: ExecutorAttemptHistory): void {
+  function writeHistoryAtomically(dir: string, history: ExecutorAttemptHistory, version: 1 | 2, funding: readonly FriendbotEvidence[]): void {
     const tmpPath = join(
       dir,
       `.${basename(storePath)}.tmp-${String(process.pid)}-${randomBytes(8).toString("hex")}`,
@@ -420,7 +491,11 @@ export function createFilesystemExecutorEvidenceStore(
           "Evidence store temporary file is not a regular file.",
         );
       }
-      writeAllSync(handle, Buffer.from(`${JSON.stringify(history, null, 2)}\n`, "utf8"));
+      if (!validFunding(funding)) throw new ExecutorEvidenceStoreError("STORE_INVALID", "Invalid funding evidence.");
+      const document = version === 1 ? history : {
+        format: EVIDENCE_FORMAT, version: 2, history, funding, sha256: historyChecksum({ history, funding }),
+      };
+      writeAllSync(handle, Buffer.from(`${JSON.stringify(document, null, 2)}\n`, "utf8"));
       fsyncSync(handle);
       closeSync(handle);
       handle = undefined;
@@ -471,20 +546,24 @@ export function createFilesystemExecutorEvidenceStore(
   }
 
   function withHistorySync<T>(
-    fn: (history: ExecutorAttemptHistory) =>
+    fn: (history: ExecutorAttemptHistory, format: EvidenceStoreFormat, funding: readonly FriendbotEvidence[]) =>
       | { readonly result: T }
-      | { readonly history: ExecutorAttemptHistory; readonly result: T },
+      | { readonly history: ExecutorAttemptHistory; readonly funding?: readonly FriendbotEvidence[]; readonly result: T },
+    migrate = false,
   ): T {
     const dir = verifyParentDir();
     const lock = acquireLock();
     try {
       const current = readHistoryUnlocked();
-      const frozenInput = frozenClone(current);
+      const frozenInput = frozenClone(current.history);
+      const format: EvidenceStoreFormat = {
+        exists: current.exists, version: current.version, attemptCount: current.history.attempts.length,
+      };
       let outcome:
         | { readonly result: T }
-        | { readonly history: ExecutorAttemptHistory; readonly result: T };
+        | { readonly history: ExecutorAttemptHistory; readonly funding?: readonly FriendbotEvidence[]; readonly result: T };
       try {
-        outcome = fn(frozenInput);
+        outcome = fn(frozenInput, format, frozenClone(current.funding));
         if (isThenable(outcome)) {
           throw new ExecutorEvidenceStoreError(
             "STORE_INVALID",
@@ -500,8 +579,15 @@ export function createFilesystemExecutorEvidenceStore(
           "Evidence history callback failed.",
         );
       }
-      if ("history" in outcome && outcome.history !== frozenInput) {
-        writeHistoryAtomically(dir, validateReturnedHistory(outcome.history));
+      if (migrate) {
+        if (!current.exists) throw new ExecutorEvidenceStoreError("STORE_INVALID", "Cannot migrate a missing evidence store.");
+        if (current.version === 1) writeHistoryAtomically(dir, frozenInput, 2, current.funding);
+      } else if ("history" in outcome && outcome.history !== frozenInput) {
+        writeHistoryAtomically(dir, validateReturnedHistory(outcome.history),
+          outcome.funding !== undefined || outcome.history.attempts.some((attempt) => attempt.claimableBalanceIdHex !== undefined)
+            ? 2 : current.version, outcome.funding ?? current.funding);
+      } else if ("history" in outcome && outcome.funding !== undefined) {
+        writeHistoryAtomically(dir, frozenInput, 2, outcome.funding);
       }
       return outcome.result;
     } finally {
@@ -522,6 +608,41 @@ export function createFilesystemExecutorEvidenceStore(
   }
 
   return {
+    snapshot(): Promise<{ readonly format: EvidenceStoreFormat; readonly history: ExecutorAttemptHistory; readonly funding: readonly FriendbotEvidence[] }> {
+      return asPromise(() => withHistorySync((history, format, funding) => ({ result: { history, format, funding } })));
+    },
+    beginFriendbotFunding(accountId: string, stepId: string, resetBaseline?: string): Promise<boolean> {
+      return asPromise(() => withHistorySync((history, _format, funding) => {
+        const previous = funding.filter((entry) => entry.accountId === accountId).at(-1);
+        if (previous !== undefined && (previous.stage !== "verified" || resetBaseline === undefined ||
+          previous.resetBaseline === resetBaseline)) return { result: false };
+        const entry: FriendbotEvidence = { accountId, stepId, stage: "intent_recorded", recordedAt: new Date().toISOString(),
+          ...(resetBaseline !== undefined ? { resetBaseline } : {}) };
+        return { history, funding: [...funding, entry], result: true };
+      }));
+    },
+    confirmFriendbotFunding(accountId: string, transactionHash?: string): Promise<void> {
+      return asPromise(() => {
+        withHistorySync((history, _format, funding) => {
+        if (!funding.some((entry) => entry.accountId === accountId)) {
+          throw new ExecutorEvidenceStoreError("STORE_INVALID", "No funding intent exists.");
+        }
+        const hash = transactionHash !== undefined && /^[0-9a-f]{64}$/.test(transactionHash) ? transactionHash : undefined;
+        const index = funding.map((entry) => entry.accountId).lastIndexOf(accountId);
+        return { history, funding: funding.map((entry, i) => i === index
+          ? { ...entry, stage: "verified" as const,
+              ...(hash !== undefined ? { transactionHash: hash } : {}) } : entry), result: undefined };
+        });
+      });
+    },
+    inspectFormat(): Promise<EvidenceStoreFormat> {
+      return asPromise(() => withHistorySync((_history, format) => ({ result: format })));
+    },
+    migrateToV2(): Promise<EvidenceStoreFormat> {
+      return asPromise(() => withHistorySync((_history, format) => ({
+        result: { ...format, version: 2 as const },
+      }), true));
+    },
     load(): Promise<ExecutorAttemptHistory> {
       return asPromise(() => withHistorySync((history) => ({ result: frozenClone(history) })));
     },

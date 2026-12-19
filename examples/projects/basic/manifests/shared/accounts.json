@@ -1,0 +1,6 @@
+{
+  "accounts": [
+    { "alias": "issuer", "source": "derived" },
+    { "alias": "holder", "source": "derived" }
+  ]
+}

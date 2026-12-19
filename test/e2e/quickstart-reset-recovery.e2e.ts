@@ -507,6 +507,9 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
         qsTwo.rpcUrl,
         "--friendbot-url",
         qsTwo.friendbotUrl,
+        "--checkpoint",
+        baselineCheckpointPath,
+        "--accept-reset",
         "--write-checkpoint",
         recoveredCheckpointPath,
         "--json",
@@ -715,10 +718,10 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     };
     const readPaymentAttempts = async (): Promise<PaymentAttemptRecord[]> => {
       try {
-        const history = JSON.parse(await readFile(paymentEvidencePath, "utf8")) as {
-          attempts: PaymentAttemptRecord[];
+        const envelope = JSON.parse(await readFile(paymentEvidencePath, "utf8")) as {
+          attempts?: PaymentAttemptRecord[]; history?: { attempts: PaymentAttemptRecord[] };
         };
-        return history.attempts.filter((a) => a.stepKind === "payment");
+        return (envelope.history?.attempts ?? envelope.attempts ?? []).filter((a) => a.stepKind === "payment");
       } catch {
         return [];
       }
@@ -1049,9 +1052,10 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     // --- Negative: unresolved (ambiguous) payment evidence preserves bytes. ---
     const checkpointHashBeforeNegative = await sha256OfFile(paymentCheckpointPath);
     const originalEvidenceRaw = await readFile(paymentEvidencePath, "utf8");
-    const mutatedHistory = JSON.parse(originalEvidenceRaw) as {
-      attempts: PaymentAttemptRecord[];
+    const mutatedEnvelope = JSON.parse(originalEvidenceRaw) as {
+      history: { attempts: PaymentAttemptRecord[] }; funding: unknown[]; sha256: string;
     };
+    const mutatedHistory = mutatedEnvelope.history;
     const mutatedAttempt = mutatedHistory.attempts.find((a) => a.stepKind === "payment");
     if (mutatedAttempt === undefined) throw new Error("no payment attempt to mutate");
     const realTxHash = mutatedAttempt.txHash;
@@ -1070,7 +1074,10 @@ describe("Task 11 — Disposable Stellar Quickstart E2E Suite", () => {
     expect(inventedObs.ambiguous).toBe(true);
 
     try {
-      await writeFile(paymentEvidencePath, `${JSON.stringify(mutatedHistory, null, 2)}\n`, "utf8");
+      mutatedEnvelope.sha256 = createHash("sha256").update(JSON.stringify({
+        history: mutatedHistory, funding: mutatedEnvelope.funding,
+      })).digest("hex");
+      await writeFile(paymentEvidencePath, `${JSON.stringify(mutatedEnvelope, null, 2)}\n`, "utf8");
       const negativeRes = await runScenarioCli(
         "unresolved-evidence invocation",
         paymentApplyArgs([]),

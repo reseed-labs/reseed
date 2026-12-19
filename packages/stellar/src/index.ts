@@ -8,6 +8,7 @@
  */
 export const STELLAR_PACKAGE_BOUNDARY = "@reseed/stellar" as const;
 
+export { bindHistoricalOfferIdentity, bindOfferEvidence, type OfferEvidenceInput } from "./offer-evidence.js";
 export {
   ExternalSignerUnsupportedError,
   FriendbotRequestError,
