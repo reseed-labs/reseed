@@ -23,6 +23,8 @@ import {
   type ResolvedClaimableBalance,
   type ResolvedClaimableClaim,
   type ResolvedClawback,
+  type ResolvedPoolShareTrustline,
+  type ResolvedPoolOperation,
   type ResolvedIssuedAsset,
   type ResolvedManifest,
   type ResolvedOffer,
@@ -48,7 +50,9 @@ export type ExecutionPlanStepKind =
   | "claimableBalance"
   | "claimableClaim"
   | "sponsorshipRevocation"
-  | "clawback";
+  | "clawback"
+  | "poolShareTrustline"
+  | "poolOperation";
 
 const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
   account: 0,
@@ -66,6 +70,8 @@ const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
   claimableClaim: 11,
   clawback: 13,
   sponsorshipRevocation: 14,
+  poolShareTrustline: 15,
+  poolOperation: 16,
 };
 
 export interface AccountPlanStep {
@@ -204,6 +210,17 @@ export interface ClawbackPlanStep {
   readonly clawback: ResolvedClawback;
 }
 
+export interface PoolShareTrustlinePlanStep {
+  readonly id: string; readonly kind: "poolShareTrustline"; readonly path: string;
+  readonly declarationIndex: number; readonly wave: number; readonly dependsOn: readonly string[];
+  readonly trustline: ResolvedPoolShareTrustline;
+}
+export interface PoolOperationPlanStep {
+  readonly id: string; readonly kind: "poolOperation"; readonly path: string;
+  readonly declarationIndex: number; readonly wave: number; readonly dependsOn: readonly string[];
+  readonly operation: ResolvedPoolOperation;
+}
+
 export interface BumpSequencePlanStep {
   readonly id: string;
   readonly kind: "bumpSequence";
@@ -238,6 +255,8 @@ export type ExecutionPlanStep = (
   | ClaimableClaimPlanStep
   | ClawbackPlanStep
   | SponsorshipRevocationPlanStep
+  | PoolShareTrustlinePlanStep
+  | PoolOperationPlanStep
   | BumpSequencePlanStep
   | TrustlineFlagsPlanStep
 ) & { readonly sponsorship?: ManifestSponsorship & { readonly beneficiary: string } };
@@ -274,6 +293,8 @@ type DraftStep = (
   | Omit<ClaimableBalancePlanStep, "wave" | "dependsOn">
   | Omit<SponsorshipRevocationPlanStep, "wave" | "dependsOn">
   | Omit<ClawbackPlanStep, "wave" | "dependsOn">
+  | Omit<PoolShareTrustlinePlanStep, "wave" | "dependsOn">
+  | Omit<PoolOperationPlanStep, "wave" | "dependsOn">
   | Omit<ClaimableClaimPlanStep, "wave" | "dependsOn">
   | Omit<BumpSequencePlanStep, "wave" | "dependsOn">
   | Omit<TrustlineFlagsPlanStep, "wave" | "dependsOn">
@@ -295,6 +316,10 @@ function finalizePlanStep(
       return { id: draft.id, kind: draft.kind, path: draft.path, declarationIndex: draft.declarationIndex,
         dependsOn, wave, revocation: draft.revocation, sponsorshipAlias: draft.sponsorshipAlias,
         targetStep: draft.targetStep, sponsor: draft.sponsor, beneficiary: draft.beneficiary };
+    case "poolShareTrustline": return { id: draft.id, kind: draft.kind, path: draft.path,
+      declarationIndex: draft.declarationIndex, dependsOn, wave, trustline: draft.trustline };
+    case "poolOperation": return { id: draft.id, kind: draft.kind, path: draft.path,
+      declarationIndex: draft.declarationIndex, dependsOn, wave, operation: draft.operation };
     case "clawback":
       return { id: draft.id, kind: draft.kind, path: draft.path,
         declarationIndex: draft.declarationIndex, dependsOn, wave, clawback: draft.clawback };
@@ -563,6 +588,8 @@ function operationSource(
     case "claimableClaim": return [step.claim.claimant, "low"];
     case "sponsorshipRevocation": return [step.sponsor, "medium"];
     case "clawback": return [step.clawback.issuer, "medium"];
+    case "poolShareTrustline": return [step.trustline.account, "medium"];
+    case "poolOperation": return [step.operation.account, "medium"];
     case "trustline": return [step.trustline.account, "medium"];
     case "dataEntry": return [step.entry.account, "medium"];
     case "payment": return [step.payment.from, "medium"];
@@ -1057,6 +1084,42 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
     draftSteps.push({ id: `sponsorship-revocation:${revocation.alias}`, kind: "sponsorshipRevocation",
       path, declarationIndex: index, rawDeps: [targetStep.id], revocation, sponsorshipAlias: target[1].alias,
       targetStep: targetStep.id, sponsor: target[1].sponsor, beneficiary: target[1].beneficiary });
+  }
+
+  const poolShareIds = new Map<string, string>();
+  for (const line of canonical.poolShareTrustlines) {
+    const path = `poolShareTrustlines[${String(line.index)}]`;
+    const deps = [accountNodeId(line.account)];
+    for (const asset of [line.resolvedPool.firstAsset, line.resolvedPool.secondAsset]) {
+      if (asset.kind === "native") continue;
+      deps.push(assetNodeId(asset.asset.alias));
+      if (line.account === asset.asset.issuer) continue;
+      const trust = activeTrustlineIdByHolderAsset.get(`${line.account}->${asset.asset.canonicalIdentity}`);
+      if (trust === undefined) prerequisiteDiagnostics.push(createPlanDiagnostic("PLAN_MISSING_DEPENDENCY", path,
+        `Pool share account "${line.account}" must declare an active trustline for "${asset.asset.alias}".`));
+      else deps.push(trust);
+    }
+    const id = `pool-share-trustline:${String(line.index)}`;
+    poolShareIds.set(JSON.stringify([line.account, line.resolvedPool.alias]), id);
+    draftSteps.push({ id, kind: "poolShareTrustline", path, declarationIndex: line.index, rawDeps: deps, trustline: line });
+  }
+  const lastPoolOperation = new Map<string, string>();
+  for (const operation of canonical.poolOperations) {
+    const path = `poolOperations[${String(operation.index)}]`;
+    const key = JSON.stringify([operation.account, operation.pool]);
+    const share = poolShareIds.get(key);
+    const line = canonical.poolShareTrustlines.find((entry) => entry.account === operation.account && entry.pool === operation.pool);
+    if (share === undefined || line?.limit !== undefined && /^0(?:\.0+)?$/.test(line.limit)) {
+      prerequisiteDiagnostics.push(createPlanDiagnostic("PLAN_MISSING_DEPENDENCY", path, "Pool operation requires a declared active pool share trustline."));
+      continue;
+    }
+    const deps = [accountNodeId(operation.account), share];
+    const previous = lastPoolOperation.get(key);
+    if (previous !== undefined) deps.push(previous);
+    for (const payment of canonical.payments) if (payment.to === operation.account) deps.push(paymentNodeId(payment.index));
+    const id = `pool-operation:${operation.alias}`;
+    lastPoolOperation.set(key, id);
+    draftSteps.push({ id, kind: "poolOperation", path, declarationIndex: operation.index, rawDeps: deps, operation });
   }
 
   if (prerequisiteDiagnostics.length > 0) {

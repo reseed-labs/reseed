@@ -3,32 +3,82 @@
   "title": "Reseed Manifest v2",
   "description": "Keep the v1 schema beside this file. The runtime validator checks exact numeric limits, distinct assets, cross-resource references and uniqueness. Offers support validation only.",
   "type": "object",
-  "required": ["version", "network", "accounts"],
+  "required": [
+    "version",
+    "network",
+    "accounts"
+  ],
   "additionalProperties": false,
   "properties": {
-    "version": { "const": 2 },
-    "network": { "$ref": "reseed.manifest.v1.schema.json#/properties/network" },
-    "seed": { "$ref": "reseed.manifest.v1.schema.json#/properties/seed" },
-    "accounts": { "type": "array", "minItems": 1, "items": { "oneOf": [{ "$ref": "#/$defs/derivedAccount" }, { "$ref": "#/$defs/externalAccount" }] } },
-    "assets": { "$ref": "reseed.manifest.v1.schema.json#/properties/assets" },
-    "trustlines": { "$ref": "reseed.manifest.v1.schema.json#/properties/trustlines" },
-    "payments": { "$ref": "reseed.manifest.v1.schema.json#/properties/payments" },
-    "sacs": { "$ref": "reseed.manifest.v1.schema.json#/properties/sacs" },
-    "dataEntries": { "$ref": "reseed.manifest.v1.schema.json#/properties/dataEntries" },
-    "claimableBalances": { "$ref": "reseed.manifest.v1.schema.json#/properties/claimableBalances" },
-    "claimableClaims": { "$ref": "reseed.manifest.v1.schema.json#/properties/claimableClaims" },
-    "bumpSequences": { "$ref": "reseed.manifest.v1.schema.json#/properties/bumpSequences" },
-    "trustlineFlags": { "$ref": "reseed.manifest.v1.schema.json#/properties/trustlineFlags" },
-    "pathPayments": { "$ref": "reseed.manifest.v1.schema.json#/properties/pathPayments" },
+    "version": {
+      "const": 2
+    },
+    "network": {
+      "$ref": "reseed.manifest.v1.schema.json#/properties/network"
+    },
+    "seed": {
+      "$ref": "reseed.manifest.v1.schema.json#/properties/seed"
+    },
+    "accounts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/derivedAccount"
+          },
+          {
+            "$ref": "#/$defs/externalAccount"
+          }
+        ]
+      }
+    },
+    "assets": {
+      "$ref": "reseed.manifest.v1.schema.json#/properties/assets"
+    },
+    "trustlines": {
+      "$ref": "reseed.manifest.v1.schema.json#/properties/trustlines"
+    },
+    "payments": {
+      "$ref": "reseed.manifest.v1.schema.json#/properties/payments"
+    },
+    "sacs": {
+      "$ref": "reseed.manifest.v1.schema.json#/properties/sacs"
+    },
+    "dataEntries": {
+      "$ref": "reseed.manifest.v1.schema.json#/properties/dataEntries"
+    },
+    "claimableBalances": {
+      "$ref": "reseed.manifest.v1.schema.json#/properties/claimableBalances"
+    },
+    "claimableClaims": {
+      "$ref": "reseed.manifest.v1.schema.json#/properties/claimableClaims"
+    },
+    "bumpSequences": {
+      "$ref": "reseed.manifest.v1.schema.json#/properties/bumpSequences"
+    },
+    "trustlineFlags": {
+      "$ref": "reseed.manifest.v1.schema.json#/properties/trustlineFlags"
+    },
+    "pathPayments": {
+      "$ref": "reseed.manifest.v1.schema.json#/properties/pathPayments"
+    },
     "sponsorshipRevocations": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["alias", "sponsorship"],
+        "required": [
+          "alias",
+          "sponsorship"
+        ],
         "additionalProperties": false,
         "properties": {
-          "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-          "sponsorship": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" }
+          "alias": {
+            "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+          },
+          "sponsorship": {
+            "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+          }
         }
       }
     },
@@ -36,24 +86,91 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["alias", "sponsor", "targetStep"],
+        "required": [
+          "alias",
+          "sponsor",
+          "targetStep"
+        ],
         "additionalProperties": false,
         "properties": {
-          "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-          "sponsor": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-          "targetStep": { "type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$" }
+          "alias": {
+            "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+          },
+          "sponsor": {
+            "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+          },
+          "targetStep": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$"
+          }
         }
       }
     },
     "clawbacks": {
       "type": "array",
-      "items": { "$ref": "#/$defs/clawback" },
+      "items": {
+        "$ref": "#/$defs/clawback"
+      },
       "description": "Issuer burns with durable execution evidence."
     },
     "offers": {
       "type": "array",
-      "items": { "$ref": "#/$defs/offer" },
+      "items": {
+        "$ref": "#/$defs/offer"
+      },
       "description": "Offers require durable execution evidence."
+    },
+    "liquidityPools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "alias",
+          "first",
+          "second"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "alias": {
+            "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+          },
+          "first": {
+            "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+          },
+          "second": {
+            "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+          }
+        }
+      }
+    },
+    "poolShareTrustlines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "account",
+          "pool"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+          },
+          "pool": {
+            "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+          },
+          "limit": {
+            "$ref": "reseed.manifest.v1.schema.json#/$defs/amountNonNegative"
+          }
+        }
+      }
+    },
+    "poolOperations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/poolOperation"
+      }
     }
   },
   "$defs": {
@@ -139,26 +256,59 @@
       "oneOf": [
         {
           "type": "object",
-          "required": ["alias", "type", "issuer", "from", "asset", "amount"],
+          "required": [
+            "alias",
+            "type",
+            "issuer",
+            "from",
+            "asset",
+            "amount"
+          ],
           "additionalProperties": false,
           "properties": {
-            "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-            "type": { "const": "asset" },
-            "issuer": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-            "from": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-            "asset": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-            "amount": { "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive" }
+            "alias": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "type": {
+              "const": "asset"
+            },
+            "issuer": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "from": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "asset": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "amount": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive"
+            }
           }
         },
         {
           "type": "object",
-          "required": ["alias", "type", "issuer", "balance"],
+          "required": [
+            "alias",
+            "type",
+            "issuer",
+            "balance"
+          ],
           "additionalProperties": false,
           "properties": {
-            "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-            "type": { "const": "claimableBalance" },
-            "issuer": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-            "balance": { "type": "string", "pattern": "^(?:[a-z][a-z0-9-]{0,63}|00000000[0-9a-fA-F]{64})$" }
+            "alias": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "type": {
+              "const": "claimableBalance"
+            },
+            "issuer": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "balance": {
+              "type": "string",
+              "pattern": "^(?:[a-z][a-z0-9-]{0,63}|00000000[0-9a-fA-F]{64})$"
+            }
           }
         }
       ]
@@ -175,61 +325,247 @@
     },
     "price": {
       "type": "object",
-      "required": ["numerator", "denominator"],
+      "required": [
+        "numerator",
+        "denominator"
+      ],
       "additionalProperties": false,
       "properties": {
-        "numerator": { "$ref": "#/$defs/priceComponent" },
-        "denominator": { "$ref": "#/$defs/priceComponent" }
+        "numerator": {
+          "$ref": "#/$defs/priceComponent"
+        },
+        "denominator": {
+          "$ref": "#/$defs/priceComponent"
+        }
       }
     },
     "offer": {
       "oneOf": [
         {
           "type": "object",
-          "required": ["alias", "type", "seller", "selling", "buying", "price", "offerId", "buyAmount"],
+          "required": [
+            "alias",
+            "type",
+            "seller",
+            "selling",
+            "buying",
+            "price",
+            "offerId",
+            "buyAmount"
+          ],
           "additionalProperties": false,
           "properties": {
-            "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-            "type": { "const": "manageBuyOffer" },
-            "seller": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-            "selling": { "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative" },
-            "buying": { "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative" },
-            "price": { "$ref": "#/$defs/price", "description": "Selling units per unit bought." },
-            "offerId": { "$ref": "#/$defs/offerId" },
-            "buyAmount": { "$ref": "reseed.manifest.v1.schema.json#/$defs/amountNonNegative" }
+            "alias": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "type": {
+              "const": "manageBuyOffer"
+            },
+            "seller": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "selling": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative"
+            },
+            "buying": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative"
+            },
+            "price": {
+              "$ref": "#/$defs/price",
+              "description": "Selling units per unit bought."
+            },
+            "offerId": {
+              "$ref": "#/$defs/offerId"
+            },
+            "buyAmount": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/amountNonNegative"
+            }
           },
-          "if": { "properties": { "offerId": { "const": "0" } } },
-          "then": { "properties": { "buyAmount": { "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive" } } }
+          "if": {
+            "properties": {
+              "offerId": {
+                "const": "0"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "buyAmount": {
+                "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive"
+              }
+            }
+          }
         },
         {
           "type": "object",
-          "required": ["alias", "type", "seller", "selling", "buying", "price", "offerId", "amount"],
+          "required": [
+            "alias",
+            "type",
+            "seller",
+            "selling",
+            "buying",
+            "price",
+            "offerId",
+            "amount"
+          ],
           "additionalProperties": false,
           "properties": {
-            "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-            "type": { "const": "manageSellOffer" },
-            "seller": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-            "selling": { "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative" },
-            "buying": { "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative" },
-            "price": { "$ref": "#/$defs/price", "description": "Buying units per unit sold." },
-            "offerId": { "$ref": "#/$defs/offerId" },
-            "amount": { "$ref": "reseed.manifest.v1.schema.json#/$defs/amountNonNegative" }
+            "alias": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "type": {
+              "const": "manageSellOffer"
+            },
+            "seller": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "selling": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative"
+            },
+            "buying": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative"
+            },
+            "price": {
+              "$ref": "#/$defs/price",
+              "description": "Buying units per unit sold."
+            },
+            "offerId": {
+              "$ref": "#/$defs/offerId"
+            },
+            "amount": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/amountNonNegative"
+            }
           },
-          "if": { "properties": { "offerId": { "const": "0" } } },
-          "then": { "properties": { "amount": { "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive" } } }
+          "if": {
+            "properties": {
+              "offerId": {
+                "const": "0"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "amount": {
+                "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive"
+              }
+            }
+          }
         },
         {
           "type": "object",
-          "required": ["alias", "type", "seller", "selling", "buying", "price", "amount"],
+          "required": [
+            "alias",
+            "type",
+            "seller",
+            "selling",
+            "buying",
+            "price",
+            "amount"
+          ],
           "additionalProperties": false,
           "properties": {
-            "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-            "type": { "const": "createPassiveSellOffer" },
-            "seller": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
-            "selling": { "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative" },
-            "buying": { "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative" },
-            "price": { "$ref": "#/$defs/price", "description": "Buying units per unit sold." },
-            "amount": { "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive" }
+            "alias": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "type": {
+              "const": "createPassiveSellOffer"
+            },
+            "seller": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "selling": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative"
+            },
+            "buying": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative"
+            },
+            "price": {
+              "$ref": "#/$defs/price",
+              "description": "Buying units per unit sold."
+            },
+            "amount": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive"
+            }
+          }
+        }
+      ]
+    },
+    "poolOperation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "alias",
+            "account",
+            "pool",
+            "type",
+            "maxAmountA",
+            "maxAmountB",
+            "minPrice",
+            "maxPrice"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "alias": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "account": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "pool": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "type": {
+              "const": "deposit"
+            },
+            "maxAmountA": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive"
+            },
+            "maxAmountB": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive"
+            },
+            "minPrice": {
+              "$ref": "#/$defs/price"
+            },
+            "maxPrice": {
+              "$ref": "#/$defs/price"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "alias",
+            "account",
+            "pool",
+            "type",
+            "amount",
+            "minAmountA",
+            "minAmountB"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "alias": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "account": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "pool": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "type": {
+              "const": "withdraw"
+            },
+            "amount": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive"
+            },
+            "minAmountA": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/amountNonNegative"
+            },
+            "minAmountB": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/amountNonNegative"
+            }
           }
         }
       ]

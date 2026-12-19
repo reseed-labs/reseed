@@ -262,6 +262,30 @@ export interface ManifestSponsorshipRevocation {
   readonly sponsorship: string;
 }
 
+/** A constant-product pool identified by two declared reserve assets. */
+export interface ManifestLiquidityPool {
+  readonly alias: string;
+  readonly first: string;
+  readonly second: string;
+}
+
+export interface ManifestPoolShareTrustline {
+  readonly account: string;
+  readonly pool: string;
+  readonly limit?: string;
+}
+
+export type ManifestPoolOperation = {
+  readonly alias: string;
+  readonly account: string;
+  readonly pool: string;
+} & (
+  | { readonly type: "deposit"; readonly maxAmountA: string; readonly maxAmountB: string;
+      readonly minPrice: { readonly numerator: string; readonly denominator: string };
+      readonly maxPrice: { readonly numerator: string; readonly denominator: string } }
+  | { readonly type: "withdraw"; readonly amount: string; readonly minAmountA: string; readonly minAmountB: string }
+);
+
 /** Shared v1 resources. The v1 parser never emits a v2-only field. */
 interface ManifestResources {
   readonly network: SupportedNetwork;
@@ -280,6 +304,9 @@ interface ManifestResources {
 }
 
 export type ReseedManifest = ManifestResources & (
-  | { readonly version: 1; readonly offers?: never; readonly clawbacks?: never; readonly sponsorships?: never; readonly sponsorshipRevocations?: never }
-  | { readonly version: typeof RESEED_MANIFEST_VERSION; readonly offers: readonly ManifestOffer[]; readonly clawbacks?: readonly ManifestClawback[]; readonly sponsorships?: readonly ManifestSponsorship[]; readonly sponsorshipRevocations?: readonly ManifestSponsorshipRevocation[] }
+  | { readonly version: 1; readonly offers?: never; readonly clawbacks?: never; readonly sponsorships?: never; readonly sponsorshipRevocations?: never; readonly liquidityPools?: never; readonly poolShareTrustlines?: never; readonly poolOperations?: never }
+  | { readonly version: typeof RESEED_MANIFEST_VERSION; readonly offers: readonly ManifestOffer[]; readonly clawbacks?: readonly ManifestClawback[];
+      readonly sponsorships?: readonly ManifestSponsorship[]; readonly sponsorshipRevocations?: readonly ManifestSponsorshipRevocation[];
+      readonly liquidityPools?: readonly ManifestLiquidityPool[]; readonly poolShareTrustlines?: readonly ManifestPoolShareTrustline[];
+      readonly poolOperations?: readonly ManifestPoolOperation[] }
 );

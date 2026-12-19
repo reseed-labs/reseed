@@ -7,6 +7,7 @@ import {
   assertSupportedNetworkName,
   deriveAccountPublicKey,
   deriveSacId,
+  deriveLiquidityPoolIdentity,
   getExpectedPassphrase,
   parseStellarAmountString,
   sanitizeErrorMessage,
@@ -14,6 +15,8 @@ import {
   type DecodedAccountEntry,
   type DecodedContractDataEntry,
   type DecodedTrustlineEntry,
+  type DecodedPoolShareTrustlineEntry,
+  type ClassicAssetRef,
   type DecodedOfferEntry,
   type DecodedOfferResult,
   type IssuedAssetRef,
@@ -74,6 +77,7 @@ export interface LedgerStateReader {
   getLatestLedger?(): Promise<RpcLatestLedger>;
   getAccountEntry(accountId: string): Promise<DecodedAccountEntry | null>;
   getTrustlineEntry(accountId: string, asset: IssuedAssetRef): Promise<DecodedTrustlineEntry | null>;
+  getPoolShareTrustlineEntry?(accountId: string, poolId: string): Promise<DecodedPoolShareTrustlineEntry | null>;
   getContractDataEntry(
     contractId: string,
     key: ContractDataKeyInput,
@@ -185,7 +189,8 @@ export type PlannedActionKind =
   | "setTrustlineFlags"
   | "revokeSponsorship"
   | "sponsor"
-  | "clawback";
+  | "clawback"
+  | "poolOperation";
 
 export interface ReconciliationAction {
   readonly kind: PlannedActionKind;
@@ -234,6 +239,8 @@ export interface ReconcileExecutionPlanOptions {
   readonly completedSponsorshipSteps?: ReadonlySet<string>;
   readonly authorizedClawbackSteps?: ReadonlySet<string>;
   readonly completedClawbackSteps?: ReadonlySet<string>;
+  readonly authorizedPoolSteps?: ReadonlySet<string>;
+  readonly completedPoolSteps?: ReadonlySet<string>;
   readonly confirmedClaimableBalanceSteps?: ReadonlySet<string>;
   readonly claimableCreationTimes?: ReadonlyMap<string, number>;
   /** Results bound to recorded attempts by the caller using bindOfferEvidence.
@@ -1150,6 +1157,49 @@ export async function reconcileExecutionPlan(
         } else {
           status = "unknown";
           reasons.push("Revocation requires verified creation and attempt history.");
+        }
+        break;
+      case "poolShareTrustline": {
+        const holder = accountAddressByAlias.get(step.trustline.account);
+        const resolveReserve = (asset: import("./resolver.js").ResolvedPathAssetRef): ClassicAssetRef | undefined => {
+          if (asset.kind === "native") return { type: "native" };
+          const issuer = accountAddressByAlias.get(asset.asset.issuer);
+          return issuer === undefined ? undefined : { type: "issued", code: asset.asset.code, issuer };
+        };
+        const first = resolveReserve(step.trustline.resolvedPool.firstAsset);
+        const second = resolveReserve(step.trustline.resolvedPool.secondAsset);
+        if (holder === undefined || first === undefined || second === undefined || reader.getPoolShareTrustlineEntry === undefined) {
+          reasons.push("Pool share account, reserves or RPC reader unavailable.");
+          break;
+        }
+        try {
+          const { poolId } = deriveLiquidityPoolIdentity(first, second);
+          const entry = await reader.getPoolShareTrustlineEntry(holder, poolId);
+          if (entry !== null && (entry.accountId !== holder || entry.poolId !== poolId)) throw new Error("Pool share identity mismatch.");
+          const limit = step.trustline.limit === undefined ? MAX_STELLAR_LIMIT_STROOPS : decimalAmountToStroops(step.trustline.limit).toString();
+          resolvedTargetAddress = holder;
+          if (entry === null && limit === "0" || entry !== null && entry.limitStroops === limit) {
+            status = "present";
+            reasons.push("Pool share trustline matches the declared limit.");
+          } else {
+            status = entry === null ? "missing" : "drifted";
+            action = stepAction(step, "establishTrustline", "Change the pool share trustline limit.", holder);
+          }
+        } catch (error) {
+          reasons.push(`Pool share trustline unavailable: ${sanitizeErrorMessage(error instanceof Error ? error.message : "RPC error")}.`);
+          diagnostics.push(createReconciliationDiagnostic("error", "RPC_OBSERVATION_FAILED", step.id, step.path, reasons[0] ?? "Pool share unavailable."));
+        }
+        break;
+      }
+      case "poolOperation":
+        if (options.completedPoolSteps?.has(step.id)) {
+          status = "present";
+          reasons.push("Recorded pool operation was verified as successful.");
+        } else if (options.authorizedPoolSteps?.has(step.id)) {
+          status = "missing";
+          action = stepAction(step, "poolOperation", "Execute the authorized pool operation.");
+        } else {
+          reasons.push("Pool execution requires verified transaction evidence.");
         }
         break;
       case "clawback":
