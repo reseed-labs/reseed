@@ -50,6 +50,14 @@ it("executes and recovers both clawback forms without repeating burns", async ()
           const output = JSON.parse(failure.stdout ?? "{}") as { halt?: { code?: string } };
           if (command === "apply" && output.halt?.code === "OBSERVATION_NOT_TERMINAL_SUCCESS") {
             await instance.waitForNextLedgers((await rpc.getLatestLedger()).sequence + 2);
+            try {
+              await execFileAsync(process.execPath, [resolve("apps/cli/dist/bin.js"), "recover", "--resolve",
+                "--network", "quickstart", "--rpc-url", instance.rpcUrl, "--evidence-store", evidencePath, "--json"], {
+                env: { ...process.env, RESEED_TEST_SEED: seed }, timeout: 120_000,
+              });
+            } catch {
+              // A later apply can observe a still-pending attempt again.
+            }
             continue;
           }
           const status = await (async (): Promise<string> => {
@@ -70,7 +78,7 @@ it("executes and recovers both clawback forms without repeating burns", async ()
     };
     const write = async (value: unknown) => writeFile(manifestPath, JSON.stringify(value));
     const history = async (): Promise<{ attempts: { stepKind: string; stage: string }[] }> =>
-      JSON.parse(await readFile(evidencePath, "utf8")) as { attempts: { stepKind: string; stage: string }[] };
+      (JSON.parse(await readFile(evidencePath, "utf8")) as { history: { attempts: { stepKind: string; stage: string }[] } }).history;
     await write(manifest);
     await run("apply");
     evidencePath = join(dir, "operations-evidence.json");
