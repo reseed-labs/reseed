@@ -684,6 +684,10 @@ function assertRecognizedStatusAction(
   const action = reconciled.action.kind;
   let allowed: boolean;
   switch (step.kind) {
+    case "poolShareTrustline":
+    case "poolOperation":
+      allowed = false;
+      break;
     case "account":
       allowed =
         (status === "missing" && (action === "create" || action === "fund" || action === "none")) ||
@@ -1197,6 +1201,9 @@ function mapStep(
           sourceAccount: resolveSourceAccount(context, step, step.sponsor, "sponsor", allocation),
           target, allowPayments: true, ...options } }]);
     }
+    case "poolShareTrustline":
+    case "poolOperation":
+      return fail("NOT_EXECUTABLE", "Pool execution requires verified evidence.", step);
     case "clawback": {
       if (context.allowPayments !== true) return fail("PAYMENT_OPT_IN_REQUIRED", "Clawbacks require payment authorization.", step);
       assertConsistentAction(step, reconciled, "clawback");

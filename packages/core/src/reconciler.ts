@@ -1152,6 +1152,11 @@ export async function reconcileExecutionPlan(
           reasons.push("Revocation requires verified creation and attempt history.");
         }
         break;
+      case "poolShareTrustline":
+      case "poolOperation":
+        status = "unknown";
+        reasons.push("Pool execution requires exact pool identity and verified transaction evidence.");
+        break;
       case "clawback":
         if (options.completedClawbackSteps?.has(step.id)) {
           status = "present";

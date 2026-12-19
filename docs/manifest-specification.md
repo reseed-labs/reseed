@@ -413,4 +413,4 @@ Manifest v2 accepts `liquidityPools`, `poolShareTrustlines` and `poolOperations`
 
 Amounts A and B refer to Stellar's canonical asset ordering, regardless of the order of `first` and `second`. See the [Stellar liquidity pool guide](https://developers.stellar.org/docs/learn/fundamentals/liquidity-on-stellar-sdex-liquidity-pools).
 
-Pool declarations currently block planning until reference resolution and evidence-aware execution are implemented.
+Pool references are resolved and planned with share trustline dependencies. Operations for the same account and pool follow declaration order. Live execution remains blocked until exact ledger observation and evidence handling are available.
