@@ -145,18 +145,18 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
   }
 
   it("bumps the account sequence to the absolute target in one apply", async () => {
-    // Quickstart friendbot accounts start at sequence 2^36, so the target
-    // must exceed it for the bump to be a real (submitted) bump.
+    // Account creation uses the ledger sequence, which advances while
+    // Quickstart runs. Keep the target above plausible fixture sequences.
     const result = await applyManifest(
       "bump",
       baseManifest({
-        bumpSequences: [{ account: "admin", bumpTo: "100000000000" }],
+        bumpSequences: [{ account: "admin", bumpTo: "9000000000000000000" }],
       }),
     );
     expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
 
     const entry = await rpc.getAccountEntry(adminPk);
-    expect(entry?.sequence).toBe("100000000000");
+    expect(entry?.sequence).toBe("9000000000000000000");
   });
 
   function issuerManifest(alias: string, setFlags: readonly ManifestAccountFlagName[]) {
