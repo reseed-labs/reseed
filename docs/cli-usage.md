@@ -31,7 +31,7 @@ reseed <command> [options] <manifest.json>
 reseed <command> --manifest <manifest.json> [options]
 ```
 
-Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print `0.1.0`.
+Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print the installed CLI version.
 
 ### Flag Matrix
 
@@ -93,7 +93,7 @@ node apps/cli/dist/bin.js verify manifest.json \
 **Conservative verification rules:**
 - Missing `env` root seeds (`MISSING_ROOT_SEED`), RPC failures (`RPC_OBSERVATION_FAILED`), `account.options.inflationDest` (`UNOBSERVABLE_INFLATION_DEST`), and `payments[]` (`PAYMENT_UNVERIFIABLE`) are always classified as `unknown`, never silently treated as `present` or `missing`.
 - If `missing > 0`, `drifted > 0`, or `unknown > 0` (including manifests containing `payments[]`), `verify` exits non-zero (`5`, `RECONCILIATION_MISMATCH`).
-- `--write-checkpoint` skips writing (`CHECKPOINT_WRITE_SKIPPED`) whenever RPC observations failed, root seeds were unavailable, any step is `unknown`, or reset status is `conflicting_history_detected`, `suspected_reset`, or `inconclusive`.
+- `--write-checkpoint` skips writing (`CHECKPOINT_WRITE_SKIPPED`) whenever RPC observations failed, root seeds were unavailable, any step is `unknown`, reconciliation reports `SIGNER_LOCKOUT_RISK` or `INVALID_RESULTING_ACCOUNT_FLAGS`, or reset status is `conflicting_history_detected`, `suspected_reset`, or `inconclusive`.
 
 ### 3.4 `reseed apply` / `reseed seed` (deprecated alias)
 
@@ -117,6 +117,14 @@ node apps/cli/dist/bin.js verify manifest.json \
    - Re-verifies against live RPC after execution and reloads validated evidence. Exit `0` means every scheduled step succeeded with terminal evidence, non-payment resources verify `present`, and every payment has exact terminal-success evidence for its current identity — it does **not** mean universal ledger convergence: payment steps remain canonically `unknown`, and `ledgerConverged` stays `false` for payment manifests.
    - **Checkpoint promotion with payments (ADR-0007 D6.4):** `--write-checkpoint` promotes only when *all* of the following hold: exit `0`; a fresh post-execution report with a current checkpoint exists; no RPC/root-seed errors; no unaccepted blocking reset and reset status not `inconclusive`; every non-payment step verifies `present` and every payment step remains canonically `unknown`; `evaluatePaymentDischarge()` over the reloaded validated evidence reports `applicable === true` and `discharged === true` (terminal success — stage/outcome/`getStatus`/`resultCode` agreeing, exact logical intent + occurrence + payload fingerprint — for *every* payment step, from this run or prior recorded lineage in the same evidence store); and no unresolved attempts remain. Discharge affects checkpoint eligibility only: it never rewrites a payment's reconciliation status and never makes `ledgerConverged` true. Any failed condition preserves the existing checkpoint bytes exactly and emits `CHECKPOINT_WRITE_SKIPPED` naming the actual failed condition. Reuse the same `--evidence-store` path across runs/reset recovery so prior lineage is recognized and previously succeeded payments are never resubmitted. `verify` cannot discharge payments (it does not use the executor evidence store), so payment manifests always exit non-zero under `verify` and never promote there. For non-payment manifests the same gate applies with the discharge conditions vacuous (zero `unknown` steps required).
    - **Friendbot evidence boundary:** Friendbot funding transactions are submitted by the Friendbot service, not by Reseed; the API returns no source account or sequence, so funding is **not** recorded as executor attempt evidence (no records are fabricated). Any returned `transactionHash`/`ledger` is surfaced in `friendbotExecutions`, and ledger usability is proven by the post-funding `getAccountEntry` verification. Durable Friendbot funding evidence remains an open ADR-0007 D3.4 gap.
+
+**Issuer flags.** If the combined changes would leave clawback enabled without revocability, reconciliation reports `INVALID_RESULTING_ACCOUNT_FLAGS`. For an existing account, `verify`, dry-run and live `apply` exit 5 after other prerequisites pass. The step has no update, signature, send or attempt record. A later safety failure on a fresh read stops the build or submission with exit 4. Reseed never adds revocability implicitly.
+
+**Changing signers.** For an existing account, `verify`, `apply --dry-run` and live `apply` return exit 5 on a reconciliation `SIGNER_LOCKOUT_RISK` after other prerequisites pass. Even at zero thresholds, the account must retain positive signing weight. The blocked step produces no unsigned preview, signature, submission or attempt record. The prior checkpoint stays intact. Reseed cannot restore an account that already has no signing weight.
+
+Preview and preparation read the source again. An unsafe or already converged change stops the build. A missing account with pending funding or creation defers preview. If the account sequence, signers, thresholds, flags, domain or inflation destination change after signing, live execution blocks the prepared transaction before recording intent or sending it. These later failures normally return exit 4. The JSON result can show `signed: true` and `submitted: false` for a single blocked step.
+
+Before retiring a signer, verify that the replacement can authorize a new transaction. On a stale-state refusal, check the current account with `verify` and preview again. Keep the same evidence store for the same intent. Avoid concurrent changes because the ledger can advance after the [final authorization read](adr/0010-signer-convergence.md).
 
 ```bash
 # Dry-run unsigned preview
@@ -208,3 +216,54 @@ Use `plan manifest.json --compare other-manifest.json` to compare two validated 
 The preview includes a partial base-fee estimate for known classic operations. Atomic account options and SAC deployment are excluded when their costs cannot be determined. Actual fees depend on network conditions. See the [Stellar fee documentation](https://developers.stellar.org/docs/learn/fundamentals/fees-resource-limits-metering).
 
 A profile can inherit another profile on the same network with `"extends": "local"`. Child variables and overlays override inherited values. Try `--profile local-dev` with the example project. Cycles, missing parents and network changes are rejected.
+
+## Recovery and evidence
+
+Use the original evidence store for each run. Inspection never submits transactions.
+
+```bash
+reseed inspect --network testnet --evidence-store evidence.json --export --json
+reseed recover --network testnet --evidence-store evidence.json --dry-run --json
+reseed recover --network testnet --evidence-store evidence.json --migrate --json
+reseed recover --network testnet --evidence-store evidence.json --resolve --rpc-url "$RPC_URL" --json
+```
+
+The default recovery mode and `--dry-run` only inspect. `--migrate` atomically upgrades the local store to v2. `--resolve` queries RPC and records only matching terminal outcomes. It can also confirm the existence of a previously requested Friendbot account. Neither operation submits transactions. The commands return 0 on a successful inspection or update, 2 for invalid arguments, and 4 for file, integrity or RPC errors. An unresolved attempt can remain after a successful inspection. Inspect the report before resuming with `apply` and the same store.
+
+A checksum detects accidental corruption and does not authenticate the store. Keep backups and protect exported public metadata. If RPC retention has expired or evidence is contradictory, investigate manually. Do not delete the journal to force a replay. A confirmed claimable balance that is no longer present is not recreated. Predicate checks use the latest observed ledger close time, which may advance before transaction inclusion. See [ADR-0015](adr/0015-recovery-evidence.md).
+
+## Project tooling
+
+```bash
+reseed init my-project --network quickstart
+reseed validate my-project/reseed.json --profile default
+reseed export my-project/reseed.json --profile default
+reseed diff my-project/reseed.json --profile default --compare other-manifest.json
+reseed diff examples/projects/basic/reseed.json --profile local --compare-profile local-dev --json
+reseed status my-project/reseed.json --profile default --rpc-url "$RPC_URL" --json
+reseed doctor
+reseed doctor --network quickstart --rpc-url "$RPC_URL" --json
+```
+
+| Command | Input and output | Exit behavior |
+|---|---|---|
+| `init` | A new directory and supported `--network`. Creates a manifest and project file with an explicit `default` profile and an environment seed reference. | 0 on creation, 2 for invalid arguments, 4 for filesystem failure. Existing directories are never overwritten. |
+| `diff` | A manifest or selected project profile and exactly one of `--compare <manifest>` or `--compare-profile <name>`. Reports added, removed and changed steps on the same network. | 0 on comparison, 2 for invalid flags, 3 for invalid or incompatible plans, 4 for file errors. |
+| `status` | A manifest or selected profile and optional RPC URL. Reads live ledger state and reports step status and reasons. | Uses the same codes as `verify`, including 5 for nonconvergence, 6 for detected reset and 4 for RPC errors. |
+| `export` | A manifest or selected profile. Prints the validated resolved manifest; `--json` wraps it in a result object. Inline test seeds are refused. | 0 on success, 2 for invalid flags, 3 for validation errors, 4 for file errors. |
+| `doctor` | Checks the Node runtime. With `--network` and `--rpc-url`, also checks RPC network identity. | 0 when checks pass, 2 for invalid arguments, 4 when a check fails. |
+
+Project files require explicit profile selection. Comparisons never submit transactions. `status` is read-only and cannot write a checkpoint. For evidence export, use `inspect --export --json` as described in the recovery section. A failed initialization can leave a partially created directory for inspection.
+
+## Execution reports
+
+```bash
+reseed apply manifest.json --evidence-store evidence.json --report run-001.json --json
+reseed apply manifest.json --dry-run --report preview-001.json --json
+```
+
+`--report` creates a new file with owner-only permissions where supported. Existing files and paths that conflict with the manifest, evidence store or checkpoints are refused before execution. The JSON response includes the same `executionReport` object. Human output includes elapsed time and the exit code. Reports are written for failed runs as well. The command retains its normal exit code when report writing succeeds.
+
+The report records elapsed wall duration, network and observed ledger metadata when available, operation statuses, public transaction hashes, funding and recovery observations, and diagnostic codes. It omits raw messages, seeds, endpoints and transaction envelopes. A hash alone does not prove submission or success. See the [report schema](../schemas/execution-report-v1.schema.json).
+
+If writing fails after execution, exit 4 is returned. Inspect the evidence store before resuming. A process interruption can leave a partial report file. Reports can contain public transaction metadata and should be retained with appropriate access controls.

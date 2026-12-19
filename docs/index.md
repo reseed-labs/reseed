@@ -1,0 +1,28 @@
+# Reseed documentation
+
+## Start here
+
+- [Local fixture tutorial](tutorial-local-fixture.md)
+- [CLI usage and recovery](cli-usage.md)
+- [Manifest specification](manifest-specification.md)
+- [Integration guide](integration-guide.md)
+
+## Integrate and operate
+
+- [GitHub Actions integration](github-actions-integration-design.md)
+- [Package distribution](package-distribution.md)
+- [Compatibility and supply-chain security](supply-chain.md)
+- [Security model](security-model.md)
+- [Quickstart and CI](quickstart-ci.md)
+- [Testing and troubleshooting](testing-and-troubleshooting.md)
+
+## Contribute
+
+- [Architecture](architecture.md)
+- [Contributing](../CONTRIBUTING.md)
+- [Security reporting](../SECURITY.md)
+- [Roadmap assessment](roadmap/audits/updated-roadmap-assessment-2026-12-18.md)
+
+- [Maintainer guide](maintainer-guide.md)
+- [Release readiness](release-readiness.md)
+- [Stable release candidate](stable-release-candidate.md)
