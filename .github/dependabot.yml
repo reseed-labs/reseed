@@ -12,7 +12,7 @@ updates:
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
       # @types/node must stay aligned with the supported Node baseline
-      # (engines: node >=22.12.0) until that baseline is deliberately raised.
+      # (engines: node >=22.13.0) until that baseline is deliberately raised.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
 

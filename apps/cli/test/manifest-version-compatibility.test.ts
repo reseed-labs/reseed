@@ -51,7 +51,7 @@ async function writeVersionManifest(dir: string, version: unknown): Promise<stri
 }
 
 describe("CLI manifest version compatibility", () => {
-  it("validates offers but never provisions part of an unsupported plan", async () => {
+  it("validates and plans offers without network side effects", async () => {
     const fixture = resolve(import.meta.dirname, "../../../examples/manifests/valid-offers.json");
     const unexpected = vi.fn((): never => {
       throw new Error("Unexpected side effect");
@@ -65,19 +65,11 @@ describe("CLI manifest version compatibility", () => {
     expect(JSON.parse(validate.stdoutLines.join(""))).toMatchObject({ version: 2, summary: { offers: 1 } });
     const human = captureIo();
     expect(await runCli(["validate", fixture], human.io, deps)).toBe(CLI_EXIT_CODES.SUCCESS);
-    expect(human.stdoutLines.join("\n")).toContain("Validated 1 offer. Planning and execution are unavailable");
-    for (const args of [
-      ["plan"], ["plan", "--checkpoint", "missing.json"], ["verify"], ["apply"],
-      ["apply", "--dry-run"], ["apply", "--allow-payments"], ["seed"],
-    ]) {
-      const output = captureIo();
-      expect(await runCli([...args, fixture, "--json"], output.io, deps)).toBe(CLI_EXIT_CODES.VALIDATION_ERROR);
-      const payload = JSON.parse(output.stdoutLines.join("")) as { diagnostics: unknown[] };
-      expect(payload.diagnostics).toContainEqual(
-        expect.objectContaining({ phase: "planner", code: "PLAN_UNSUPPORTED_RESOURCE", path: "offers" }),
-      );
-      expect(payload).not.toHaveProperty("plan");
-    }
+    expect(human.stdoutLines.join("\n")).toContain("Validated 1 offer");
+    const output = captureIo();
+    expect(await runCli(["plan", fixture, "--json"], output.io, deps)).toBe(CLI_EXIT_CODES.SUCCESS);
+    const payload = JSON.parse(output.stdoutLines.join("")) as { steps: unknown[] };
+    expect(payload.steps).toContainEqual(expect.objectContaining({ kind: "offer", id: "offer:initial-sale" }));
     expect(unexpected).not.toHaveBeenCalled();
   });
 

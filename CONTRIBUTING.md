@@ -1,6 +1,6 @@
 # Contributing to Reseed
 
-Contributions are welcome. Reseed is an independent, pre-1.0 community project
+Contributions are welcome. Reseed is an independent community project awaiting its first stable release
 for deterministic Stellar fixtures on `quickstart`, `testnet`, and `futurenet`.
 
 ## Scope and non-goals
@@ -27,7 +27,7 @@ labeled as test-only.
 
 ## Setup
 
-Requirements: Node.js `>= 22.12.0` and npm. Docker is required only for the
+Requirements: Node.js `>= 22.13.0` and npm. Docker is required only for the
 Quickstart E2E suite.
 
 ```bash
@@ -41,7 +41,7 @@ npm ci
    ```bash
    git clone https://github.com/reseed-labs/reseed.git
    cd reseed
-   node --version # must be >= 22.12.0 (see `engines` in package.json)
+   node --version # must be >= 22.13.0 (see `engines` in package.json)
    npm ci
    ```
 
@@ -66,8 +66,8 @@ npm ci
 
 4. **Make your change**
 
-   - Branch from `main` as `phase-<N>/<issue-number>-<slug>`
-     (for example `phase-5/<issue>-<slug>`).
+   - Branch from `main` with a descriptive name, such as
+     `codex/phase-19-governance`. For stacked work, target the preceding branch.
    - Keep one concern per pull request, and include tests and documentation
      updates with behavior changes. Behavior tests should fail when the
      behavior is deliberately broken — see [Test quality](#test-quality).
@@ -91,7 +91,7 @@ npm ci
 - E2E cannot start containers: confirm the Docker daemon is running, then
   see [docs/quickstart-ci.md](docs/quickstart-ci.md) for the pinned image
   and cleanup behavior.
-- Node version errors: `node --version` must be `>= 22.12.0`.
+- Node version errors: `node --version` must be `>= 22.13.0`.
 - Windows path quoting and separators: see the path notes in
   [docs/cli-usage.md](docs/cli-usage.md).
 
@@ -170,7 +170,8 @@ entitlement to points or payment.
 
 Release gates and routine maintenance procedures (issue triage, pull request
 review, dependency updates, and security-report handling) are collected in
-[docs/release-readiness.md](docs/release-readiness.md). Nothing is tagged,
+[docs/release-readiness.md](docs/release-readiness.md). See the
+[maintainer guide](docs/maintainer-guide.md) for triage and governance decisions. Nothing is tagged,
 released, or published without explicit maintainer approval.
 
 ## Security reports

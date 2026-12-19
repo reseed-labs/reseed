@@ -49,6 +49,7 @@ import {
 } from "./executor-transaction-adapter.js";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
 import { derivePaymentIdentitiesByStepId } from "./execution-requests.js";
+import type { OfferExecutionEvidence } from "./offer-evidence.js";
 import {
   executeScheduledPlan,
   type ExecutorRunnerResult,
@@ -69,6 +70,7 @@ export class ExecutorCompositionError extends Error {
 }
 
 export interface ExecutorCompositionInput {
+  readonly offerEvidence?: OfferExecutionEvidence;
   readonly plan: ExecutionPlan;
   /** Reconciled view of `plan`; every plan step must be represented. */
   readonly reconciliation: ExecutorReconciliationView;
@@ -157,6 +159,7 @@ export function createExecutorComposition(
     // prepare time) and every adapter RPC dependency.
     rpcSourceAccountProvider: input.rpcClient,
     paymentIdentities,
+    ...(input.offerEvidence !== undefined ? { offerEvidence: input.offerEvidence } : {}),
     evidenceStore: input.evidenceStore,
     rpcClient: input.rpcClient,
     deliberatePaymentReauthorization: input.policy.deliberatePaymentReauthorization,
@@ -182,6 +185,7 @@ export function createExecutorComposition(
       plan: input.plan,
       reconciliation: input.reconciliation,
       paymentIdentities,
+      ...(input.offerEvidence !== undefined ? { authorizedOfferSteps: input.offerEvidence.authorizedOfferSteps } : {}),
       policy: input.policy,
       transactionPort,
       loadAttempts,

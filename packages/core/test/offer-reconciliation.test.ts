@@ -35,13 +35,41 @@ function reader(getOffer: NonNullable<LedgerStateReader["getOffer"]>): LedgerSta
 }
 
 describe("offer reconciliation", () => {
+  it("plans a create only with explicit history authorization", async () => {
+    const report = await reconcileExecutionPlan(plan, reader(() => Promise.resolve(null)), {
+      rootSeed, authorizedOfferSteps: new Set(["offer:sale"]),
+    });
+    expect(report.steps.find((s) => s.step.id === "offer:sale")).toMatchObject({
+      status: "missing", action: { kind: "offer" },
+    });
+  });
+
+  it("requires a matching live target for an authorized update", async () => {
+    const targetPlan = validateAndBuildExecutionPlan({
+      ...plan.manifest, offers: [{
+        alias: "cancel", type: "manageSellOffer", seller: "seller", selling: "native", buying: "usd",
+        amount: "0", price: { numerator: "3", denominator: "2" }, offerId: entry.offerId,
+      }],
+    });
+    const options = {
+      rootSeed, authorizedOfferSteps: new Set(["offer:cancel"]),
+      verifiedOfferTargets: new Map([["offer:cancel", evidence]]),
+    };
+    const present = await reconcileExecutionPlan(targetPlan, reader(() => Promise.resolve(entry)), options);
+    expect(present.steps.find((s) => s.step.id === "offer:cancel")).toMatchObject({
+      status: "drifted", action: { kind: "offer" }, resolvedTargetAddress: entry.offerId,
+    });
+    const absent = await reconcileExecutionPlan(targetPlan, reader(() => Promise.resolve(null)), options);
+    expect(absent.steps.find((s) => s.step.id === "offer:cancel")?.status).toBe("unknown");
+  });
+
   it("reads the exact evidence-derived ID and recognizes matching terms", async () => {
     const lookup = vi.fn(() => Promise.resolve(entry));
     const report = await reconcileExecutionPlan(plan, reader(lookup), {
-      rootSeed, verifiedOfferResults: new Map([["offer:0", evidence]]),
+      rootSeed, verifiedOfferResults: new Map([["offer:sale", evidence]]),
     });
     expect(lookup).toHaveBeenCalledExactlyOnceWith(seller, entry.offerId);
-    expect(report.steps.find((s) => s.step.id === "offer:0")).toMatchObject({
+    expect(report.steps.find((s) => s.step.id === "offer:sale")).toMatchObject({
       status: "present", action: { kind: "none" }, resolvedTargetAddress: entry.offerId,
     });
   });
@@ -55,9 +83,9 @@ describe("offer reconciliation", () => {
     ] as const) {
       const lookup = vi.fn(() => Promise.resolve(observed));
       const report = await reconcileExecutionPlan(plan, reader(lookup), {
-        rootSeed, verifiedOfferResults: new Map(result === undefined ? [] : [["offer:0", result]]),
+        rootSeed, verifiedOfferResults: new Map(result === undefined ? [] : [["offer:sale", result]]),
       });
-      expect(report.steps.find((s) => s.step.id === "offer:0")).toMatchObject({
+      expect(report.steps.find((s) => s.step.id === "offer:sale")).toMatchObject({
         status: "unknown", action: { kind: "none" },
       });
       if (result === undefined || result.effect === "deleted") expect(lookup).not.toHaveBeenCalled();
@@ -66,9 +94,9 @@ describe("offer reconciliation", () => {
 
   it("treats RPC failure as unknown", async () => {
     const report = await reconcileExecutionPlan(plan, reader(() => Promise.reject(new Error("unavailable"))), {
-      rootSeed, verifiedOfferResults: new Map([["offer:0", evidence]]),
+      rootSeed, verifiedOfferResults: new Map([["offer:sale", evidence]]),
     });
-    expect(report.steps.find((s) => s.step.id === "offer:0")?.status).toBe("unknown");
+    expect(report.steps.find((s) => s.step.id === "offer:sale")?.status).toBe("unknown");
     expect(report.diagnostics.some((d) => d.code === "RPC_OBSERVATION_FAILED")).toBe(true);
   });
 });

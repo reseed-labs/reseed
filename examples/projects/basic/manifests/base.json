@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "imports": ["shared/accounts.json", "shared/assets.json"],
+  "seed": { "mode": "env", "envVar": "RESEED_TEST_SEED", "testOnly": true }
+}
