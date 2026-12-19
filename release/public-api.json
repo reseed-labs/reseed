@@ -185,7 +185,8 @@
     "signTransactionInMemory",
     "validateFriendbotUrl",
     "verifyClawbackEvidence",
-    "verifySponsorshipEvidence"
+    "verifySponsorshipEvidence",
+    "verifySponsorshipRevocationEvidence"
   ],
   "@reseed/core": [
     "AccountOptionsPlanStep",

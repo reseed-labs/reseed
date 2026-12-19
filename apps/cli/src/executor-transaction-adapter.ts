@@ -58,6 +58,7 @@ import {
 import {
   buildOfferTransaction,
   buildSponsoredTransaction,
+  buildRevokeSponsorshipTransaction,
   hasExistingSponsoredSigner,
   buildClawbackTransaction,
   type ClawbackOperationInput,
@@ -90,6 +91,7 @@ import {
 } from "@reseed/stellar";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
+import { revocationFingerprint, type SponsorshipRevocationEvidence } from "./sponsorship-revocation-evidence.js";
 import { sponsorshipFingerprint } from "./sponsorship-evidence.js";
 import { clawbackFingerprint, type ClawbackExecutionEvidence } from "./clawback-evidence.js";
 import { fingerprintOfferTerms, type OfferExecutionEvidence } from "./offer-evidence.js";
@@ -207,6 +209,7 @@ type LocatedDecision =
 export interface ExecutorTransactionAdapterDeps {
   readonly offerEvidence?: OfferExecutionEvidence;
   readonly clawbackEvidence?: ClawbackExecutionEvidence;
+  readonly sponsorshipRevocationEvidence?: SponsorshipRevocationEvidence;
   readonly authorizedSponsorshipSteps?: ReadonlySet<string>;
   /** MUST match `plan.network`; cross-checked at construction. */
   readonly network: SupportedNetwork;
@@ -361,6 +364,11 @@ export function deriveNonPaymentAttemptIdentity(input: {
     input.built.operationSourceAccount ??
     request.request.operationSource ??
     input.built.sourceAccount;
+  if (request.kind === "revokeSponsorship") {
+    if (input.step.kind !== "sponsorshipRevocation") return adapterFail("UNSUPPORTED_OPERATION", "Invalid revocation step.");
+    return { logicalIntentId, occurrenceId, payloadFingerprint: revocationFingerprint(input.network,
+      input.step.revocation.alias, input.built.sourceAccount, request.request.target) };
+  }
   if (request.kind === "sponsored") {
     if (input.step.sponsorship === undefined) return adapterFail("UNSUPPORTED_OPERATION", "Missing sponsorship declaration.");
     return { logicalIntentId, occurrenceId, payloadFingerprint: sponsorshipFingerprint(input.network, input.step.sponsorship.alias,
@@ -866,6 +874,8 @@ async function buildMappedRequest(
       return buildPathPaymentStrictSendTransaction(request.request);
     case "pathPaymentStrictReceive":
       return buildPathPaymentStrictReceiveTransaction(request.request);
+    case "revokeSponsorship":
+      return buildRevokeSponsorshipTransaction(request.request);
     case "sponsored": {
       const multi = await buildSponsoredTransaction(request.request);
       return { ...adaptMultiOperationResult(multi), operationSourceAccount: request.request.sponsoredAccount };
@@ -1013,6 +1023,8 @@ export function createExecutorTransactionPortAdapter(
         ? { rpcSourceAccountProvider: deps.rpcSourceAccountProvider }
         : {}),
       allowPayments: input.allowPayments,
+      ...(deps.sponsorshipRevocationEvidence !== undefined ? {
+        authorizedSponsorshipRevocations: deps.sponsorshipRevocationEvidence.authorizedSponsorshipRevocations } : {}),
       ...(deps.authorizedSponsorshipSteps !== undefined ? { authorizedSponsorshipSteps: deps.authorizedSponsorshipSteps } : {}),
       ...(deps.clawbackEvidence !== undefined ? { authorizedClawbackSteps: deps.clawbackEvidence.authorizedClawbackSteps } : {}),
       ...(deps.offerEvidence !== undefined ? {
@@ -1091,6 +1103,7 @@ export function createExecutorTransactionPortAdapter(
     readonly offer?: { readonly targetId?: string };
     readonly clawback?: ClawbackOperationInput;
     readonly sponsorship?: Extract<ExecutionRequest, { kind: "sponsored" }>["request"];
+    readonly revocation?: Extract<ExecutionRequest, { kind: "revokeSponsorship" }>["request"];
   }
   const signedTransactionByPrepared = new WeakMap<
     ExecutorPreparedTransaction,
@@ -1515,6 +1528,7 @@ export function createExecutorTransactionPortAdapter(
           : {}),
         ...(request.kind === "clawback" ? { clawback: request.request } : {}),
         ...(request.kind === "sponsored" ? { sponsorship: request.request } : {}),
+        ...(request.kind === "revokeSponsorship" ? { revocation: request.request } : {}),
         ...(request.kind === "offer" ? { offer: {
           ...(request.request.kind !== "createPassiveSellOffer" && request.request.offerId !== "0"
             ? { targetId: request.request.offerId } : {}),
@@ -1561,7 +1575,7 @@ export function createExecutorTransactionPortAdapter(
       try {
         await assertLiveNetwork(rpcClient);
         if (
-          (record.paymentDetails !== undefined || record.pathPayment === true || record.offer !== undefined || record.clawback !== undefined || record.sponsorship !== undefined) &&
+          (record.paymentDetails !== undefined || record.pathPayment === true || record.offer !== undefined || record.clawback !== undefined || record.sponsorship !== undefined || record.revocation !== undefined) &&
           !input.allowPayments
         ) {
           adapterFail(
@@ -1569,6 +1583,29 @@ export function createExecutorTransactionPortAdapter(
             "Payment submission requires explicit allowPayments.",
             { blockedBasis: "payment_opt_in_required" },
           );
+        }
+        if (record.revocation !== undefined) {
+          const target = record.revocation.target;
+          let exists = false;
+          switch (target.type) {
+            case "account": exists = await rpcClient.getAccountEntry(target.account) !== null; break;
+            case "trustline": exists = rpcClient.getTrustlineEntry !== undefined &&
+              await rpcClient.getTrustlineEntry(target.account, target.asset) !== null; break;
+            case "data": exists = rpcClient.getDataEntry !== undefined &&
+              await rpcClient.getDataEntry(target.account, target.name) !== null; break;
+            case "offer": exists = rpcClient.getOffer !== undefined &&
+              await rpcClient.getOffer(target.seller, target.offerId) !== null; break;
+            case "signer": {
+              const account = await rpcClient.getAccountEntry(target.account);
+              exists = account !== null && hasExistingSponsoredSigner(account.signers, { ...target.signer, weight: 1 });
+              break;
+            }
+            default: break;
+          }
+          if (!exists) adapterFail("SUBMISSION_BLOCKED", "Revocation target is unavailable.");
+          // Stellar rejects a sponsor that no longer sponsors this entry.
+          // RPC entry data omits the sponsorship extension, so the network
+          // remains authoritative for the current sponsor.
         }
         if (record.sponsorship !== undefined) {
           const { sponsoredAccount, operation } = record.sponsorship;
@@ -1629,6 +1666,15 @@ export function createExecutorTransactionPortAdapter(
                 attempt.logicalIntentId === identity.logicalIntentId &&
                 attempt.occurrenceId === identity.occurrenceId,
             );
+            if (record.revocation !== undefined && (
+                !deps.sponsorshipRevocationEvidence?.authorizedSponsorshipRevocations.has(input.prepared.stepId) ||
+                history.attempts.some((attempt) => attempt.actionKind === "revokeSponsorship" &&
+                  (attempt.stepId === input.prepared.stepId || attempt.sourceAccount === record.sourceAccount &&
+                    deps.plan.stepById[attempt.stepId] === undefined))
+              )) {
+              return { result: { ok: false as const, blockedBasis: "prior_attempt_blocking",
+                message: "Revocation requires current attempt-history authorization." } };
+            }
             if (record.sponsorship !== undefined && (
                 !deps.authorizedSponsorshipSteps?.has(input.prepared.stepId) ||
                 history.attempts.some((attempt) => attempt.actionKind === "sponsor" &&

@@ -82,6 +82,7 @@ import {
   type BuildOfferTxInput,
   type BuildClawbackTxInput,
   type SponsoredEntryOperation,
+  type SponsorshipTarget,
   type DecodedOfferResult,
   type BuildSetTrustlineFlagsTxInput,
   type ClassicAssetRef,
@@ -120,7 +121,7 @@ export type ExecutionRequestMappingErrorCode =
  */
 const SAFE_STEP_ID_PATTERN = /^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$/;
 const SAFE_STEP_PATH_PATTERN =
-  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags|pathPayments|offers|clawbacks)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
+  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags|pathPayments|offers|clawbacks|sponsorshipRevocations)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
 
 function safeStepId(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 128 && SAFE_STEP_ID_PATTERN.test(value)
@@ -195,6 +196,7 @@ export interface ExecutionRequestMappingContext {
   readonly verifiedOfferResults?: ReadonlyMap<string, DecodedOfferResult>;
   /** Create steps approved by the attempt-history scheduler. */
   readonly authorizedClawbackSteps?: ReadonlySet<string>;
+  readonly authorizedSponsorshipRevocations?: ReadonlyMap<string, SponsorshipTarget>;
   readonly authorizedSponsorshipSteps?: ReadonlySet<string>;
   readonly authorizedOfferCreates?: ReadonlySet<string>;
   readonly feeStroops?: string | number;
@@ -252,6 +254,14 @@ export interface SetOptionsConvergenceRequestInput {
 }
 
 export type ExecutionRequest =
+  | (BaseExecutionRequest & {
+      readonly kind: "revokeSponsorship";
+      readonly actionKind: "revokeSponsorship";
+      readonly allowPayments: true;
+      readonly request: { readonly network: SupportedNetwork; readonly sourceAccount: TransactionSourceInput;
+        readonly target: SponsorshipTarget; readonly allowPayments: true; readonly operationSource?: string;
+        readonly feeStroops?: string | number; readonly timeoutSeconds?: number };
+    })
   | (BaseExecutionRequest & {
       readonly kind: "sponsored";
       readonly actionKind: "sponsor";
@@ -1177,8 +1187,16 @@ function mapStep(
   assertRecognizedStatusAction(step, reconciled);
 
   switch (step.kind) {
-    case "sponsorshipRevocation":
-      return fail("NOT_EXECUTABLE", "Sponsorship revocation requires verified target evidence.", step);
+    case "sponsorshipRevocation": {
+      if (context.allowPayments !== true) return fail("PAYMENT_OPT_IN_REQUIRED", "Revocation requires payment authorization.", step);
+      assertConsistentAction(step, reconciled, "revokeSponsorship");
+      const target = context.authorizedSponsorshipRevocations?.get(step.id);
+      if (target === undefined) return fail("NOT_EXECUTABLE", "Revocation requires verified target evidence.", step);
+      return withStepMetadata([{ stepId: step.id, path: step.path, kind: "revokeSponsorship",
+        actionKind: "revokeSponsorship", allowPayments: true, request: { network: context.network,
+          sourceAccount: resolveSourceAccount(context, step, step.sponsor, "sponsor", allocation),
+          target, allowPayments: true, ...options } }]);
+    }
     case "clawback": {
       if (context.allowPayments !== true) return fail("PAYMENT_OPT_IN_REQUIRED", "Clawbacks require payment authorization.", step);
       assertConsistentAction(step, reconciled, "clawback");

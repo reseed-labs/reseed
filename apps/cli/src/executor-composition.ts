@@ -1,3 +1,4 @@
+import type { SponsorshipRevocationEvidence } from "./sponsorship-revocation-evidence.js";
 import type { SponsorshipExecutionEvidence } from "./sponsorship-evidence.js";
 /**
  * CLI execution composition root (P2-3): wires the existing core
@@ -75,6 +76,7 @@ export interface ExecutorCompositionInput {
   readonly offerEvidence?: OfferExecutionEvidence;
   readonly clawbackEvidence?: ClawbackExecutionEvidence;
   readonly sponsorshipEvidence?: SponsorshipExecutionEvidence;
+  readonly sponsorshipRevocationEvidence?: SponsorshipRevocationEvidence;
   readonly plan: ExecutionPlan;
   /** Reconciled view of `plan`; every plan step must be represented. */
   readonly reconciliation: ExecutorReconciliationView;
@@ -164,6 +166,7 @@ export function createExecutorComposition(
     rpcSourceAccountProvider: input.rpcClient,
     paymentIdentities,
     ...(input.offerEvidence !== undefined ? { offerEvidence: input.offerEvidence } : {}),
+    ...(input.sponsorshipRevocationEvidence !== undefined ? { sponsorshipRevocationEvidence: input.sponsorshipRevocationEvidence } : {}),
     ...(input.sponsorshipEvidence !== undefined ? { authorizedSponsorshipSteps: input.sponsorshipEvidence.authorizedSponsorshipSteps } : {}),
     ...(input.clawbackEvidence !== undefined ? { clawbackEvidence: input.clawbackEvidence } : {}),
     evidenceStore: input.evidenceStore,
@@ -191,6 +194,8 @@ export function createExecutorComposition(
       plan: input.plan,
       reconciliation: input.reconciliation,
       paymentIdentities,
+      ...(input.sponsorshipRevocationEvidence !== undefined ? {
+        authorizedSponsorshipRevocations: new Set(input.sponsorshipRevocationEvidence.authorizedSponsorshipRevocations.keys()) } : {}),
       ...(input.sponsorshipEvidence !== undefined ? { authorizedSponsorshipSteps: input.sponsorshipEvidence.authorizedSponsorshipSteps } : {}),
       ...(input.clawbackEvidence !== undefined ? { authorizedClawbackSteps: input.clawbackEvidence.authorizedClawbackSteps } : {}),
       ...(input.offerEvidence !== undefined ? { authorizedOfferSteps: input.offerEvidence.authorizedOfferSteps } : {}),

@@ -123,6 +123,13 @@ function requiredWeightFor(
     case "beginSponsoringFutureReserves":
     case "endSponsoringFutureReserves":
     case "revokeSponsorship":
+    case "revokeAccountSponsorship":
+    case "revokeTrustlineSponsorship":
+    case "revokeOfferSponsorship":
+    case "revokeDataSponsorship":
+    case "revokeClaimableBalanceSponsorship":
+    case "revokeLiquidityPoolSponsorship":
+    case "revokeSignerSponsorship":
       return entry.thresholds.medium;
     case "claimClaimableBalance":
     case "bumpSequence":

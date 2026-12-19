@@ -38,3 +38,20 @@ describe("sponsorship evidence", () => {
     expect(hasExistingSponsoredSigner([], { type: "ed25519PublicKey", publicKey: beneficiary, weight: 1 })).toBe(false);
   });
 });
+
+it("binds revocation results to the exact target", async () => {
+  const { buildRevokeSponsorshipTransaction, verifySponsorshipRevocationEvidence } = await import("../src/index.js");
+  const target = { type: "data" as const, account: beneficiary, name: "key" };
+  const built = await buildRevokeSponsorshipTransaction({ network: "testnet", sourceAccount: {
+    kind: "snapshot", accountId: sponsor, sequence: "1" }, target, allowPayments: true });
+  const signed = signTransactionInMemory({ network: "testnet", transactionXdr: built.transactionXdr,
+    signers: [signer("sponsor")], allowPayments: true });
+  const resultXdr = new xdr.TransactionResult({ feeCharged: 100n,
+    result: xdr.TransactionResultResult.txSuccess([xdr.OperationResult.opInner(
+      xdr.OperationResultTr.revokeSponsorship(xdr.RevokeSponsorshipResult.revokeSponsorshipSuccess()))]),
+    ext: xdr.TransactionResultExt.v0() }).toXdr("base64");
+  const input = { network: "testnet" as const, sponsor, target, txHash: signed.txHash,
+    observation: { txHash: signed.txHash, getStatus: "SUCCESS", envelopeXdr: signed.transactionXdr, resultXdr } };
+  await expect(verifySponsorshipRevocationEvidence(input)).resolves.toBeUndefined();
+  await expect(verifySponsorshipRevocationEvidence({ ...input, target: { ...target, name: "other" } })).rejects.toThrow();
+});

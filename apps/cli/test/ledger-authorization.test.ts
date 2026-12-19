@@ -164,7 +164,9 @@ describe("ledger authorization evaluator", () => {
     });
   });
 
-  it.each(["manageBuyOffer", "manageSellOffer", "createPassiveSellOffer", "clawback", "clawbackClaimableBalance", "beginSponsoringFutureReserves", "endSponsoringFutureReserves", "revokeSponsorship"])(
+  it.each(["clawback", "clawbackClaimableBalance", "manageBuyOffer", "manageSellOffer", "createPassiveSellOffer", "beginSponsoringFutureReserves", "endSponsoringFutureReserves", "revokeSponsorship",
+    "revokeAccountSponsorship", "revokeTrustlineSponsorship", "revokeOfferSponsorship", "revokeDataSponsorship",
+    "revokeClaimableBalanceSponsorship", "revokeLiquidityPoolSponsorship", "revokeSignerSponsorship"])(
     "requires the medium threshold for %s", (operationType) => {
       const decision = evaluateLedgerAuthorization({
         transactionSourceAccountId: PK_A,

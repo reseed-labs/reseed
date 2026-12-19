@@ -1,3 +1,4 @@
+import { loadSponsorshipRevocationEvidence, type SponsorshipRevocationEvidence } from "./sponsorship-revocation-evidence.js";
 import { loadSponsorshipEvidence, type SponsorshipExecutionEvidence } from "./sponsorship-evidence.js";
 import { constants as fsConstants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
@@ -876,11 +877,36 @@ async function runCliInternal(
       }
       sponsorshipEvidence = await loadSponsorshipEvidence(plan, addresses, history, rpcClient);
     }
+    let sponsorshipRevocationEvidence: SponsorshipRevocationEvidence | undefined;
+    if (plan.steps.some((step) => step.kind === "sponsorshipRevocation") &&
+        sponsorshipEvidence !== undefined && parsed.evidenceStorePath !== undefined) {
+      const store = createEvidenceStore(parsed.evidenceStorePath, plan.network);
+      let history = await store.load();
+      if ((parsed.command === "apply" || parsed.command === "seed") && !parsed.dryRun) {
+        const unresolved = history.attempts.filter((attempt) => attempt.actionKind === "revokeSponsorship" &&
+          isUnresolvedAttemptStage(attempt.stage));
+        if (unresolved.length > 0) {
+          if (!hasExecutorRpcCapability(rpcClient)) throw new Error("Revocation recovery requires executor RPC capability.");
+          const observer = createExecutorTransactionPortAdapter({
+            network: plan.network, plan, addresses, reconciledSteps: [], evidenceStore: store, rpcClient,
+          });
+          for (const attempt of unresolved) {
+            const outcome = await observer.observe(attempt.txHash);
+            if (outcome.outcome !== "success") break;
+          }
+          history = await store.load();
+        }
+      }
+      sponsorshipRevocationEvidence = await loadSponsorshipRevocationEvidence(plan, addresses, history, sponsorshipEvidence, rpcClient);
+    }
     const report = await reconcileExecutionPlan(plan, rpcClient, {
       ...(rootSeed !== undefined ? { rootSeed } : {}),
       ...(offerEvidence !== undefined ? offerEvidence : {}),
       ...(clawbackEvidence !== undefined ? clawbackEvidence : {}),
       ...(sponsorshipEvidence !== undefined ? sponsorshipEvidence : {}),
+      ...(sponsorshipRevocationEvidence !== undefined ? {
+        authorizedSponsorshipRevocations: new Set(sponsorshipRevocationEvidence.authorizedSponsorshipRevocations.keys()),
+        completedSponsorshipRevocations: sponsorshipRevocationEvidence.completedSponsorshipRevocations } : {}),
       predictedClaimableBalanceIds: predictedForReport.ids,
       confirmedClaimableBalanceSteps: predictedForReport.confirmed,
       claimableCreationTimes: predictedForReport.creationTimes,
@@ -1392,6 +1418,9 @@ async function runCliInternal(
           ...(offerEvidence !== undefined ? offerEvidence : {}),
           ...(clawbackEvidence !== undefined ? clawbackEvidence : {}),
       ...(sponsorshipEvidence !== undefined ? sponsorshipEvidence : {}),
+      ...(sponsorshipRevocationEvidence !== undefined ? {
+        authorizedSponsorshipRevocations: new Set(sponsorshipRevocationEvidence.authorizedSponsorshipRevocations.keys()),
+        completedSponsorshipRevocations: sponsorshipRevocationEvidence.completedSponsorshipRevocations } : {}),
           ...(predictedForRemaining.ids.size > 0
             ? { predictedClaimableBalanceIds: predictedForRemaining.ids }
             : {}),
@@ -1552,6 +1581,7 @@ async function runCliInternal(
           ...(offerEvidence !== undefined ? { offerEvidence } : {}),
           ...(clawbackEvidence !== undefined ? { clawbackEvidence } : {}),
           ...(sponsorshipEvidence !== undefined ? { sponsorshipEvidence } : {}),
+          ...(sponsorshipRevocationEvidence !== undefined ? { sponsorshipRevocationEvidence } : {}),
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           policy: {
             allowPayments: parsed.allowPayments,
@@ -1624,7 +1654,15 @@ async function runCliInternal(
           ? await loadSponsorshipEvidence(plan, addresses, { version: 1, network: plan.network,
               networkPassphrase: getExpectedPassphrase(plan.network), attempts: attemptsAfter }, rpcClient)
           : undefined;
+        const postRevocationEvidence = attemptsAfter !== undefined && postSponsorshipEvidence !== undefined &&
+          plan.steps.some((step) => step.kind === "sponsorshipRevocation")
+          ? await loadSponsorshipRevocationEvidence(plan, addresses, { version: 1, network: plan.network,
+              networkPassphrase: getExpectedPassphrase(plan.network), attempts: attemptsAfter }, postSponsorshipEvidence, rpcClient)
+          : undefined;
         postReport = await reconcileExecutionPlan(plan, rpcClient, {
+          ...(postRevocationEvidence !== undefined ? {
+            authorizedSponsorshipRevocations: new Set(postRevocationEvidence.authorizedSponsorshipRevocations.keys()),
+            completedSponsorshipRevocations: postRevocationEvidence.completedSponsorshipRevocations } : {}),
           ...(postSponsorshipEvidence !== undefined ? postSponsorshipEvidence : {}),
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           ...(verifiedOfferResults !== undefined ? { verifiedOfferResults } : {}),
