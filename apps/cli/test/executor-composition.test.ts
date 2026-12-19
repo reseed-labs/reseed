@@ -328,6 +328,10 @@ function pendingAttempt(overrides: Partial<TransactionAttemptEvidence> = {}): Tr
   };
 }
 
+// Test-only. Both sides of the mock hash queue must build the same envelope
+// even when the polling delay moves the wall clock into the next second.
+const MOCK_TIMEOUT_SECONDS = 0;
+
 /**
  * Deterministic probe preparation: a throwaway adapter with snapshot
  * sequences prepares each scheduled step so the fake send mock can return
@@ -368,6 +372,7 @@ async function probeTxHashQueue(
       paymentIdentities: identities,
       fallbackSacSourceAlias: "alice",
       rootSeed: TEST_ONLY_ROOT_SEED,
+      timeoutSeconds: MOCK_TIMEOUT_SECONDS,
       // Convergence steps fetch the observed entry at prepare time.
       rpcClient: makeFakeStellarRpc().client,
     });
@@ -449,6 +454,7 @@ async function makeRig(options: RigOptions = {}): Promise<{
     ...(rootSeed !== undefined ? { rootSeed } : {}),
     policy,
     fallbackSacSourceAlias: "alice",
+    timeoutSeconds: MOCK_TIMEOUT_SECONDS,
     now: () => "2026-12-07T00:02:00.000Z",
   });
   return { composition, fake, memory, fs, order };
@@ -647,13 +653,15 @@ describe("createExecutorComposition execution", () => {
   });
 
   it("waits for a fresh pending hash to become visible without resending", async () => {
-    const rig = await makeRig();
-    rig.fake.getTransactionStatus.mockImplementationOnce((txHash) => Promise.resolve({
-      network: "testnet", txHash, outcome: "pending", ambiguous: true,
-      getStatus: "NOT_FOUND", diagnostic: "",
-    }));
-    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
     try {
+      const rig = await makeRig();
+      rig.fake.getTransactionStatus.mockImplementationOnce((txHash) => Promise.resolve({
+        network: "testnet", txHash, outcome: "pending", ambiguous: true,
+        getStatus: "NOT_FOUND", diagnostic: "",
+      }));
+      // Probe and send may straddle a second boundary on slower CI runners.
+      vi.setSystemTime(Date.now() + 1_000);
       const result = rig.composition.run();
       await vi.runAllTimersAsync();
       expect((await result).status).toBe("all_scheduled_steps_succeeded");
@@ -668,13 +676,13 @@ describe("createExecutorComposition execution", () => {
   });
 
   it("bounds persistent NOT_FOUND and preserves a single pending attempt", async () => {
-    const rig = await makeRig();
-    rig.fake.getTransactionStatus.mockImplementation((txHash) => Promise.resolve({
-      network: "testnet", txHash, outcome: "pending", ambiguous: true,
-      getStatus: "NOT_FOUND", diagnostic: "",
-    }));
-    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
     try {
+      const rig = await makeRig();
+      rig.fake.getTransactionStatus.mockImplementation((txHash) => Promise.resolve({
+        network: "testnet", txHash, outcome: "pending", ambiguous: true,
+        getStatus: "NOT_FOUND", diagnostic: "",
+      }));
       const result = rig.composition.run();
       await vi.runAllTimersAsync();
       expect((await result).status).toBe("halted");
