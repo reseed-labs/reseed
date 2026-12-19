@@ -61,6 +61,8 @@ jobs:
       RESEED_TEST_SEED: ${{ secrets.RESEED_TEST_SEED }}
 ```
 
+A separate job first [reads the caller environment](https://docs.github.com/en/rest/deployments/environments#get-an-environment) using Actions read access. A missing or inaccessible environment, absent deployment branch policy or missing required reviewer blocks the apply job. The preflight runs without a checkout or fixture secret. Reviewers must inspect the allowed branches, the exact caller and tool commits, and the evidence selection. The environment itself enforces the branch match and deployment approval. This check cannot determine whether a particular reviewer or branch is trustworthy. Keep environment configuration under administrative control.
+
 Use `initialize-evidence: true` only for a deliberate first run. For subsequent runs, set it to false and provide `evidence-run-id` from the prior run in the same caller repository. The workflow restores the `reseed-testnet-evidence` artifact, validates the store during execution and uploads the updated store even after an execution failure when a file exists. Retain a protected copy before the seven-day artifact retention expires. A missing artifact blocks execution. Investigate unresolved evidence before resuming. Avoid concurrent runs against the same fixture.
 
 The workflow has no payment authorization flag. It does not upload seeds, raw CLI output or transaction envelopes. Evidence contains public account and transaction metadata. Restrict artifact access and review retention requirements. A checksum detects corruption and does not authenticate evidence. Review the pinned source revision and caller workflow before approving an environment deployment.
