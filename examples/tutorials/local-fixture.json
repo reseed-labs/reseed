@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "network": "quickstart",
+  "seed": { "mode": "env", "envVar": "RESEED_TEST_SEED", "testOnly": true },
+  "accounts": [
+    { "alias": "issuer", "source": "derived", "funding": { "method": "friendbot" } },
+    { "alias": "holder", "source": "derived", "funding": { "method": "friendbot" } }
+  ],
+  "assets": [{ "alias": "usd", "code": "USD", "issuer": "issuer" }],
+  "trustlines": [{ "account": "holder", "asset": "usd", "limit": "1000" }],
+  "dataEntries": [{ "account": "holder", "name": "fixture", "value": "local-demo" }]
+}

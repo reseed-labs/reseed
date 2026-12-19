@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -62,7 +62,12 @@ it("recovers a created balance by durable identity and does not recreate it afte
     await run(apply, true);
     await instance.waitForNextLedgers((await rpc.getLatestLedger()).sequence + 2);
     await run(recover);
-    await run(apply);
+    const reportPath = join(dir, "execution-report.json");
+    const reported = await run([...apply, "--report", reportPath]);
+    const report = JSON.parse(await readFile(reportPath, "utf8")) as Record<string, unknown>;
+    expect(reported["executionReport"]).toEqual(report);
+    expect(report).toMatchObject({ version: 1, command: "apply", network: "quickstart", exitCode: 0 });
+    expect(JSON.stringify(report)).not.toContain(seed);
     const final = await exported();
     const finalEvidence = final["exportedEvidence"] as { history: { attempts: { stage: string }[] } };
     expect(finalEvidence.history.attempts).toHaveLength(2);
