@@ -160,7 +160,8 @@ describe("@reseed/cli commands, exit codes, and security", () => {
 
     const verCap = captureIo();
     expect(await runCli(["--version"], verCap.io)).toBe(CLI_EXIT_CODES.SUCCESS);
-    expect(verCap.stdoutLines[0]).toBe("0.1.0");
+    const manifest = JSON.parse(await readFile("package.json", "utf8")) as { version: string };
+    expect(verCap.stdoutLines[0]).toBe(manifest.version);
 
     for (const badArgs of [
       [],
