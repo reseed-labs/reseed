@@ -1,5 +1,7 @@
 # GitHub synchronization
 
+> Read the [verification update](FOLLOW-UP.md) for the later owner decisions, path recovery, package evidence and outstanding release gates. The assessment below preserves the earlier snapshot.
+
 The [baseline](01-baseline-assessment.md) started at `7e767ae`. Main requires a current branch, review-thread resolution and both required checks. The PRs were opened as drafts, marked ready for the normal review process and gated on the actual head. GitHub reported zero required general approvals. No merge override or self-approval review was used. CODEOWNERS lists the sole writer.
 
 **Review policy finding.** GitHub attributes the authorship and merges of #246–248 and #251 to the same maintainer. I acted on an earlier merge instruction and missed the separate no-self-merge rule in the [maintainer guide](../../../maintainer-guide.md) and [contribution policy](../../../../CONTRIBUTING.md). Those PRs had passing checks but no independent reviewer. Further merges are on hold. The repository has only one writer and cannot currently provide another merge actor. No exception was assumed. Have a different authorized maintainer review the earlier changes, merge #249 and #254 in sequence on current main, update the audit PR with the resulting main revision, repeat all checks and review before merging it. Independent release review remains outstanding.

@@ -1,5 +1,7 @@
 # Candidate integrity and release decision
 
+> Read the [verification update](FOLLOW-UP.md) for the later owner decisions, path recovery, package evidence and outstanding release gates. The assessment below preserves the earlier snapshot.
+
 **Implemented** — Synchronized `1.0.0-rc.1` workspaces, CLI help, exit codes, declarations, release scripts, API snapshot and private tarball installation.
 
 **Stable readiness, approval and publication** — No. Do not infer any of these states from passing tests. Stable artifacts have not been generated or distributed.

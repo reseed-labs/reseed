@@ -1,5 +1,7 @@
 # Boundaries and outstanding evidence
 
+> Read the [verification update](FOLLOW-UP.md) for the later owner decisions, path recovery, package evidence and outstanding release gates. The assessment below preserves the earlier snapshot.
+
 | Capability | Assessment |
 |---|---|
 | Verified in the tested scenarios | Strict manifests and plans, classic account funding, issuer credit, trustlines, data lifecycle, reset refusal and acceptance, claim recovery, signer changes, offers, sponsored windows, clawbacks, pool shares, deposits and withdrawals. See the [operation table](03-phase-by-phase-audit.md#operation-level-assessment). |

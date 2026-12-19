@@ -1,5 +1,7 @@
 # Reseed · Phase 1–20 engineering audit
 
+> Read the [verification update](FOLLOW-UP.md) for the later owner decisions, path recovery, package evidence and outstanding release gates. The assessment below preserves the earlier snapshot.
+
 **Decision on 19 December 2026** — Keep `1.0.0-rc.1` under review. Do not start the extended roadmap.
 
 Start with the [maintainer verdict](FINAL-AUDIT-REPORT.md). The sections below separate the historical baseline, observed behavior and decisions still requiring an owner.

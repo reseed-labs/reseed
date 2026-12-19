@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -36,6 +36,7 @@ test("testnet execution permits only the declared fixture scope", () => {
 });
 
 test("candidate preparation verifies contracts before packaging and security evidence before upload", async () => {
+  const { readFile } = await import("node:fs/promises");
   const workflow = await readFile(new URL("../../workflows/prepare-release.yml", import.meta.url), "utf8");
   const commands = ["npm ci", "npm audit --audit-level=high", "npm run release:check", "npm run release:pack",
     "npm run security:verify -- --release artifacts/packages", "uses: actions/upload-artifact@"];

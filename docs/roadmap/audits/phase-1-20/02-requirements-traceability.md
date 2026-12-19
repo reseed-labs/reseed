@@ -1,5 +1,7 @@
 # Requirements traceability
 
+> Read the [verification update](FOLLOW-UP.md) for the later owner decisions, path recovery, package evidence and outstanding release gates. The assessment below preserves the earlier snapshot.
+
 The [roadmap](../../MASTER_ROADMAP.md) and [phase ledger](../../PROGRESS.md) control numbering. Early criteria come from the original completion tables, with the foundation and execution contracts from ADRs 0001, 0006 and 0007. A P number joins each acceptance row to its implementation, test modules, documentation, live suites, issue and PR set below. Ranges identify historical work, including dependency branches. Live links identify test sources. See [verification](07-testing-verification.md) and [ledger observations](08-live-network-evidence.md) for actual runs. Status describes the assessed candidate, subject to the [merge register](11-github-sync-report.md).
 
 ## Phase evidence

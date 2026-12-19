@@ -1,5 +1,7 @@
 # Maintainer report · Phase 1–20
 
+> Read the [verification update](FOLLOW-UP.md) for the later owner decisions, path recovery, package evidence and outstanding release gates. The assessment below preserves the earlier snapshot.
+
 **Decision — retain release candidate status.** Reseed began this audit at `7e767aefaf0174e5a66e6476016a9e91a6e521c6` with green hosted checks, closed historical issues and a release candidate. Direct testing found authorization, composition, planning and cold-start problems that the existing green result did not cover. The [remediation register](09-remediation-report.md) traces each change. The [phase matrix](03-phase-by-phase-audit.md) preserves the original statuses and the [requirements record](02-requirements-traceability.md) covers 227 acceptance rows.
 
 **Integration status.** The [repository snapshot](11-github-sync-report.md) shows four merged PRs. The onboarding changes in [#249](https://github.com/reseed-labs/reseed/pull/249), the archive permission fix in [#254](https://github.com/reseed-labs/reseed/pull/254) and the report changes for [#245](https://github.com/reseed-labs/reseed/issues/245) need independent review and integration. The current main passed its own CI. It does not yet contain the entire assessed candidate.

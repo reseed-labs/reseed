@@ -1,5 +1,7 @@
 # Phase-by-phase findings
 
+> Read the [verification update](FOLLOW-UP.md) for the later owner decisions, path recovery, package evidence and outstanding release gates. The assessment below preserves the earlier snapshot.
+
 The initial column is the historical label from the progress ledger. The assessment uses the narrower evidence available on the combined implementation. Each phase links to its detailed acceptance rows, tests, changes and documentation.
 
 | Phase | Historical | Assessed | Finding and remaining work |
