@@ -1362,7 +1362,9 @@ export function isOfferOperationType(kind: string): kind is OfferOperationInput[
 
 /** Operations that move or burn value require explicit authorization. */
 export function requiresValueMovementOptIn(kind: string): boolean {
-  return kind === "beginSponsoringFutureReserves" || kind === "endSponsoringFutureReserves" ||
+  // Creation debits the source. Claiming is a receipt under ADR-0009 D6.
+  // https://developers.stellar.org/docs/build/guides/transactions/claimable-balances
+  return kind === "createClaimableBalance" || kind === "beginSponsoringFutureReserves" || kind === "endSponsoringFutureReserves" ||
     ["revokeSponsorship", "revokeAccountSponsorship", "revokeTrustlineSponsorship", "revokeOfferSponsorship",
       "revokeDataSponsorship", "revokeClaimableBalanceSponsorship", "revokeLiquidityPoolSponsorship",
       "revokeSignerSponsorship"].includes(kind) || isOfferOperationType(kind) || kind === "payment" || kind === "pathPaymentStrictSend" ||
