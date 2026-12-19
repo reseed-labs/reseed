@@ -105,3 +105,50 @@ describe("project profiles", () => {
     }
   });
 });
+
+describe("composition limits and classic resource imports", () => {
+  const local = { ...project, base: "base", profiles: { local: { network: "quickstart" } } };
+
+  it("checks the entire parent chain even when parents have already been validated", async () => {
+    const profiles = Object.fromEntries(Array.from({ length: 32 }, (_, index) =>
+      [`p${String(index)}`, index === 0 ? { network: "quickstart" } : { extends: `p${String(index - 1)}` }]));
+    await expect(resolveProjectProfile({ ...local, profiles }, "p31", () => Promise.resolve({}))).resolves.toBeDefined();
+    for (const entries of [Object.entries(profiles), Object.entries(profiles).reverse()]) {
+      const over = { ...Object.fromEntries(entries), child: { extends: "p31" } };
+      await expect(resolveProjectProfile({ ...local, profiles: over }, "p0", read))
+        .rejects.toMatchObject({ code: "PROJECT_PROFILE_LIMIT" });
+    }
+  });
+
+  it("charges cached imports to the same depth and document budgets", async () => {
+    const many = (count: number) => (path: string) => Promise.resolve(path === "base"
+      ? { imports: Array.from({ length: count }, () => "shared") } : { accounts: [{}] });
+    await expect(resolveProjectProfile(local, "local", many(255))).resolves.toBeDefined();
+    await expect(resolveProjectProfile(local, "local", many(256))).rejects.toMatchObject({ code: "PROJECT_IMPORT_LIMIT" });
+    await expect(resolveProjectProfile(local, "local", (path) => {
+      if (path === "base") return Promise.resolve({ imports: ["31", "1"] });
+      return Promise.resolve(path === "32" ? {} : { imports: [String(Number(path) + 1)] });
+    })).rejects.toMatchObject({ code: "PROJECT_IMPORT_LIMIT" });
+  });
+
+  it("rejects excessive nesting before recursive substitution", async () => {
+    let nested: unknown = "value";
+    for (let i = 0; i < 65; i++) nested = [nested];
+    await expect(resolveProjectProfile(local, "local", () => Promise.resolve({ accounts: nested })))
+      .rejects.toMatchObject({ code: "PROJECT_INVALID" });
+  });
+
+  it("bounds cumulative variable expansion before returning a manifest", async () => {
+    const expanded = { ...local, variables: { CODE: "x".repeat(8192) } };
+    await expect(resolveProjectProfile(expanded, "local", () => Promise.resolve({
+      accounts: Array.from({ length: 1025 }, () => ({ alias: "${CODE}" })),
+    }))).rejects.toMatchObject({ code: "PROJECT_VARIABLES_INVALID" });
+  });
+
+  it.each(["clawbacks", "sponsorships", "sponsorshipRevocations", "liquidityPools", "poolShareTrustlines",
+    "poolOperations"])("concatenates %s in import order", async (name) => {
+    const result = await resolveProjectProfile(local, "local", (path) => Promise.resolve(path === "base"
+      ? { imports: ["one", "two"] } : { [name]: [{ alias: path }] }));
+    expect(result.manifest).toMatchObject({ [name]: [{ alias: "one" }, { alias: "two" }] });
+  });
+});

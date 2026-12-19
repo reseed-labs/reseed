@@ -13,6 +13,7 @@ export type ProjectDocumentReader = (path: string) => Promise<unknown>;
 
 const RESOURCE_KEYS = new Set([
   "accounts", "assets", "trustlines", "payments", "sacs", "dataEntries",
+  "clawbacks", "sponsorships", "sponsorshipRevocations", "liquidityPools", "poolShareTrustlines", "poolOperations",
   "claimableBalances", "claimableClaims", "bumpSequences", "trustlineFlags", "pathPayments", "offers",
 ]);
 const SAFE_NAME = /^[a-z][a-z0-9-]{0,63}$/;
@@ -33,17 +34,18 @@ function keys(value: JsonObject, allowed: readonly string[]): void {
   if (Object.keys(value).some((key) => !allowed.includes(key))) fail("PROJECT_INVALID", "Unexpected project field.");
 }
 
-function checkPublic(value: unknown): void {
+function checkPublic(value: unknown, depth = 0): void {
+  if (depth > 64) fail("PROJECT_INVALID", "Project document nesting exceeds the limit.");
   if (typeof value === "string") {
     if (SECRET_SHAPE.test(value) || value === "inlineTestSeed") {
       fail("PROJECT_SECRET_REFUSED", "Project documents cannot contain secret material or inline seeds.");
     }
   } else if (Array.isArray(value)) {
-    for (const item of value) checkPublic(item);
+    for (const item of value) checkPublic(item, depth + 1);
   } else if (object(value)) {
     for (const [key, item] of Object.entries(value)) {
       if (FORBIDDEN_KEYS.has(key) || SECRET_SHAPE.test(key)) fail("PROJECT_INVALID", "Invalid project field.");
-      checkPublic(item);
+      checkPublic(item, depth + 1);
     }
   }
 }
@@ -74,22 +76,24 @@ function variables(value: unknown): Readonly<Record<string, string>> {
   return result;
 }
 
-function substitute(value: unknown, vars: Readonly<Record<string, string>>, inSeed = false): unknown {
+function substitute(value: unknown, vars: Readonly<Record<string, string>>, budget: { remaining: number }, inSeed = false): unknown {
   if (typeof value === "string") {
     if (inSeed && value.includes("${")) return fail("PROJECT_SEED_SUBSTITUTION", "Seed configuration cannot use variables.");
     const replaced = value.replace(/\$\{([A-Z][A-Z0-9_]{0,63})\}/g, (_, name: string) => {
       const replacement = vars[name];
       if (replacement === undefined) return fail("PROJECT_VARIABLE_UNDEFINED", "A project variable is undefined.");
+      budget.remaining -= replacement.length;
+      if (budget.remaining < 0) return fail("PROJECT_VARIABLES_INVALID", "Variable expansion exceeds the project limit.");
       return replacement;
     });
     if (replaced.includes("${") || SECRET_SHAPE.test(replaced)) return fail("PROJECT_VARIABLES_INVALID", "Invalid substitution.");
     return replaced;
   }
-  if (Array.isArray(value)) return value.map((entry) => substitute(entry, vars, inSeed));
+  if (Array.isArray(value)) return value.map((entry) => substitute(entry, vars, budget, inSeed));
   if (object(value)) {
     return Object.fromEntries(Object.entries(value).map(([key, entry]) => {
       if (key.includes("${")) return fail("PROJECT_VARIABLES_INVALID", "Variable substitution in keys is unsupported.");
-      return [key, substitute(entry, vars, inSeed || key === "seed")];
+      return [key, substitute(entry, vars, budget, inSeed || key === "seed")];
     }));
   }
   return value;
@@ -152,7 +156,10 @@ export async function resolveProjectProfile(
   const chains = new Map<string, readonly JsonObject[]>();
   const chainFor = (name: string, visiting: Set<string>): readonly JsonObject[] => {
     const cached = chains.get(name);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) {
+      if (visiting.size + cached.length > 32) return fail("PROJECT_PROFILE_LIMIT", "Profile inheritance exceeds the depth limit.");
+      return cached;
+    }
     if (visiting.has(name)) return fail("PROJECT_PROFILE_CYCLE", "Profile inheritance contains a cycle.");
     if (visiting.size >= 32) return fail("PROJECT_PROFILE_LIMIT", "Profile inheritance exceeds the depth limit.");
     const candidate = profiles[name];
@@ -184,25 +191,29 @@ export async function resolveProjectProfile(
   }
   const vars = Object.assign({}, variables(project["variables"]), ...chain.map((item) => variables(item["variables"]))) as Record<string, string>;
   const active = new Set<string>();
-  const cache = new Map<string, JsonObject>();
+  // Cache reads only. Each occurrence consumes the same traversal budget,
+  // including repeated references to subtrees shared with an overlay.
+  const documents = new Map<string, JsonObject>();
+  let visits = 0;
   const load = async (path: string): Promise<JsonObject> => {
     if (active.has(path)) return fail("PROJECT_IMPORT_CYCLE", "Project imports contain a cycle.");
-    const cached = cache.get(path);
-    if (cached !== undefined) return cached;
-    if (active.size >= 32 || cache.size >= 256) return fail("PROJECT_IMPORT_LIMIT", "Project import limits exceeded.");
+    if (active.size >= 32 || ++visits > 256) return fail("PROJECT_IMPORT_LIMIT", "Project import limits exceeded.");
     active.add(path);
     try {
-      const raw = await readDocument(path);
-      if (!object(raw)) return fail("PROJECT_INVALID", "Project documents must be JSON objects.");
-      checkPublic(raw);
+      let raw = documents.get(path);
+      if (raw === undefined) {
+        const document = await readDocument(path);
+        if (!object(document)) return fail("PROJECT_INVALID", "Project documents must be JSON objects.");
+        checkPublic(document);
+        documents.set(path, document);
+        raw = document;
+      }
       const imports = raw["imports"] ?? [];
       if (!Array.isArray(imports)) return fail("PROJECT_INVALID", "Document imports must be an array.");
       const imported: JsonObject[] = [];
       for (const reference of imports) imported.push(await load(resolveProjectReference(path, reference)));
       const own = Object.fromEntries(Object.entries(raw).filter(([key]) => key !== "imports"));
-      const merged = mergeImports([...imported, own]);
-      cache.set(path, merged);
-      return merged;
+      return mergeImports([...imported, own]);
     } finally {
       active.delete(path);
     }
@@ -223,7 +234,7 @@ export async function resolveProjectProfile(
     }
     manifest = { ...manifest, ...overlay };
   }
-  const resolved = substitute({ ...manifest, network }, vars);
+  const resolved = substitute({ ...manifest, network }, vars, { remaining: 8 * 1024 * 1024 });
   checkPublic(resolved);
   return { profile, network, manifest: resolved };
 }
