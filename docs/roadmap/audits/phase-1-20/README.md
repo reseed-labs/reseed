@@ -4,7 +4,7 @@
 
 **Decision on 19 December 2026** — Keep `1.0.0-rc.1` under review. Do not start the extended roadmap.
 
-Start with the [maintainer verdict](FINAL-AUDIT-REPORT.md). The sections below separate the historical baseline, observed behavior and decisions still requiring an owner.
+Start with the [independent review packets](REVIEW.md), [external trial](../../../external-developer-trial.md) and [maintainer verdict](FINAL-AUDIT-REPORT.md). The sections below separate the historical baseline, observed behavior and decisions still requiring an owner.
 
 | Review | Evidence |
 |---|---|
