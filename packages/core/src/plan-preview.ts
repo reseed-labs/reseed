@@ -82,6 +82,7 @@ function describe(step: ExecutionPlanStep): string {
 }
 
 function risk(step: ExecutionPlanStep): readonly [PreviewRisk, string] {
+  if (step.sponsorship !== undefined) return ["high", "Commits the sponsor to a reserve obligation."];
   switch (step.kind) {
     case "accountOptions":
     case "trustlineFlags":
@@ -124,7 +125,10 @@ function dependencyReason(kind: ExecutionPlanStepKind): string {
 
 function disposition(step: ExecutionPlanStep, observed?: ReconciledPlanStep): PreviewDisposition {
   if (observed?.status === "present") return "present";
-  if (step.sponsorship !== undefined) return observed?.action.kind === "sponsor" ? "evidence_required" : "blocked";
+  if (step.kind === "sac") return "blocked";
+  if (step.sponsorship !== undefined) {
+    return observed === undefined || observed.action.kind === "sponsor" ? "evidence_required" : "blocked";
+  }
   if (step.kind === "sponsorshipRevocation") return observed?.action.kind === "revokeSponsorship" ? "evidence_required" : "blocked";
   if (step.kind === "asset") return "observe";
   if (step.kind === "payment" || step.kind === "pathPayment" || step.kind === "poolOperation") return "evidence_required";
@@ -162,7 +166,7 @@ export function buildExecutionPlanPreview(
     const transactionUpperBound = intent === "planned" || intent === "evidence_required" ? 1 : 0;
     const [level, reason] = risk(step);
     if (transactionUpperBound > 0 || intent === "external") riskSteps[level]++;
-    if (step.kind === "account" && (intent === "planned" || intent === "external")) {
+    if (step.kind === "account" && (transactionUpperBound > 0 || intent === "external")) {
       const accountFunding = step.account.funding;
       if (accountFunding?.method === "createAccount") {
         funding.set(accountFunding.from, (funding.get(accountFunding.from) ?? 0n) + amountStroops(accountFunding.startingBalance));
@@ -197,20 +201,25 @@ export function buildExecutionPlanPreview(
       transactionUpperBound: members.reduce((sum, step) => sum + step.transactionUpperBound, 0) };
   });
   const transactionUpperBound = steps.reduce((sum, step) => sum + step.transactionUpperBound, 0);
-  const knownOperations = steps.filter((step) => step.transactionUpperBound > 0 &&
-    step.grouping === "single" && step.kind !== "sac").length;
+  // A sponsored target sits between begin and end in the same envelope.
+  // https://developers.stellar.org/docs/build/guides/transactions/sponsored-reserves
+  const knownOperations = steps.reduce((count, step) => {
+    if (step.transactionUpperBound === 0) return count;
+    const wrappers = plan.stepById[step.id]?.sponsorship === undefined ? 0 : 2;
+    return count + wrappers + (step.grouping === "atomic_options" ? 0 : 1);
+  }, 0);
   return {
     network: plan.network, observation: reconciliation === undefined ? "static" : "reconciled", steps, waves, operationGroups,
     duplicateActions: findDuplicatePlanActions(plan),
     summary: {
       stepCount: steps.length,
       transactionUpperBound,
-      operationCountUpperBound: steps.some((step) => step.grouping === "atomic_options") ? null : transactionUpperBound,
+      operationCountUpperBound: steps.some((step) => step.grouping === "atomic_options") ? null : knownOperations,
       inclusionFeeEstimate: {
         baseFeeStroops: DEFAULT_BASE_FEE_STROOPS,
         knownOperationsStroops: (BigInt(knownOperations) * BigInt(DEFAULT_BASE_FEE_STROOPS)).toString(),
         incomplete: steps.some((step) => step.grouping === "atomic_options" ||
-          (step.kind === "sac" && step.transactionUpperBound > 0)),
+          (step.kind === "sac" && step.disposition === "blocked")),
         note: "Minimum base-fee estimate for known classic operations only. Actual fees and execution may differ.",
       },
       riskSteps,

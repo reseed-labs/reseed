@@ -48,6 +48,38 @@ describe("execution plan preview", () => {
     expect(buildExecutionPlanPreview(plan)).toEqual(preview);
   });
 
+  it("prices sponsored creation as one transaction with three operations", () => {
+    const plan = validateAndBuildExecutionPlan({
+      version: 2, network: "quickstart", seed: { mode: "env", envVar: "TEST_ONLY_SEED", testOnly: true },
+      accounts: [{ alias: "payer", source: "derived" }, { alias: "recipient", source: "derived",
+        funding: { method: "createAccount", from: "payer", startingBalance: "2.5" } }],
+      sponsorships: [{ alias: "account", sponsor: "payer", targetStep: "account:recipient" }],
+    });
+    const step = plan.stepById["account:recipient"];
+    if (step === undefined) throw new Error("Missing recipient.");
+    const observed: ReconciledPlanStep = { step, status: "missing", reasons: [],
+      action: { kind: "sponsor", stepId: step.id, stepKind: step.kind, path: step.path, description: "Create" } };
+    for (const preview of [buildExecutionPlanPreview(plan), buildExecutionPlanPreview(plan, [observed])]) {
+      expect(preview.summary).toMatchObject({ transactionUpperBound: 1, operationCountUpperBound: 3,
+        inclusionFeeEstimate: { knownOperationsStroops: "300", incomplete: false },
+        requestedAccountFunding: [{ source: "payer", nativeAmount: "2.5" }] });
+    }
+    expect(buildExecutionPlanPreview(plan, []).summary.operationCountUpperBound).toBe(0);
+  });
+
+  it("marks deployment as unsupported without estimating a live SAC transaction", () => {
+    const plan = validateAndBuildExecutionPlan({
+      version: 1, network: "quickstart", seed: { mode: "env", envVar: "TEST_ONLY_SEED", testOnly: true },
+      accounts: [{ alias: "issuer", source: "derived" }],
+      sacs: [{ alias: "native-sac", asset: "native", source: "issuer" }],
+    });
+    const preview = buildExecutionPlanPreview(plan);
+    expect(preview.steps.find((step) => step.kind === "sac")).toMatchObject({
+      disposition: "blocked", transactionUpperBound: 0,
+    });
+    expect(preview.summary.inclusionFeeEstimate.incomplete).toBe(true);
+  });
+
   it("uses observed status, excludes present funding and blocks missing observations", () => {
     const plan = fixture();
     const first = plan.steps[0];
