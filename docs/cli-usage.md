@@ -38,12 +38,18 @@ Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print the installed
 | Flag | Commands | Description |
 |---|---|---|
 | `-m, --manifest <path>` | `validate`, `resolve`, `export`, `plan`, `diff`, `apply`, `seed`, `verify`, `status` | Manifest JSON path (alternative to single positional `<manifest.json>`; specifying conflicting paths fails with exit `2`). |
-| `--json` | All | Emits deterministic machine-readable JSON output to `stdout` (including on errors). |
+| `--json` | All commands | Emits machine-readable JSON to standard output. Live timing and ledger fields vary. |
+| `--profile <name>` | Manifest commands | Select a project profile explicitly. |
+| `--compare <path>`, `--compare-profile <name>` | `diff` | Choose one comparison target. |
+| `--report <path>` | `apply`, `seed` | Write a new structured report. |
+| `--network <name>` | `init`, `doctor`, `inspect`, `recover` | Select an approved development network. |
+| `--export` | `inspect` | Include public evidence with `--json`. |
+| `--migrate`, `--resolve` | `recover` | Upgrade local evidence or look up its transactions over RPC. Choose exactly one of these modes or `--dry-run`. |
 | `--rpc-url <url>` | `plan` and `diff` with `--checkpoint`, `apply`, `seed`, `verify`, `status`, network `doctor`, `recover --resolve` | Overrides the default Stellar RPC URL (`http://localhost:8000/rpc`, `https://soroban-testnet.stellar.org`, `https://rpc-futurenet.stellar.org`). Redacted in output. |
 | `--friendbot-url <url>` | `apply`, `seed` | Overrides the Friendbot faucet URL (`http://localhost:8000/friendbot`, `https://friendbot.stellar.org/`, `https://friendbot-futurenet.stellar.org/`). Redacted in output. |
 | `--checkpoint <path>` | `plan`, `diff`, `apply`, `seed`, `verify`, `status` | Path to a prior `LedgerCheckpoint` JSON file for reset detection. |
 | `--write-checkpoint <path>` | `apply`, `seed`, `verify` | Atomically saves the observed non-sensitive `LedgerCheckpoint` JSON after clean verification/seeding. |
-| `--dry-run` | `apply`, `seed` | Reconciles and builds unsigned Base64 `TransactionEnvelope` XDRs without funding, signing, submission or checkpoint promotion. An explicitly requested report is still written. |
+| `--dry-run` | `apply`, `seed`, `recover` | Recovery previews evidence. For fixture execution, reconciles and builds unsigned Base64 `TransactionEnvelope` XDRs without funding, signing, submission or checkpoint promotion. An explicitly requested report is still written. |
 | `--allow-payments` | `apply`, `seed` | Explicitly authorizes payment execution (ADR-0007 D3.1). Without it, payment steps are blocked by scheduler policy and never prepared or submitted (exit `5`). |
 | `--accept-reset` | `apply`, `seed` (live only) | Explicitly accept a detected network reset (`conflicting_history_detected` or `suspected_reset` against `--checkpoint`) and recover against live RPC state (ADR-0007 D5.2). Requires `--checkpoint <path>`; cannot be combined with `--dry-run`; rejected (exit `2`) for `validate`, `plan`, and `verify`. Never converts an `inconclusive` reset result into an accepted reset. |
 | `--evidence-store <path>` | `apply`, `seed`, `status`, `verify`, `inspect`, `recover` | Durable executor evidence-store file. **Required for live execution** (exit `2` if absent); no implicit default. The parent directory must already exist; a missing file is valid first-run empty history. Corrupt, inaccessible, or locked stores fail closed (exit `4`) before any mutation. |
@@ -184,7 +190,7 @@ node apps/cli/dist/bin.js apply manifest.json \
   - **Exit `4` on `getHealth` / `getLatestLedger` / unreachable RPC:** Ensure Quickstart/RPC is running (`--rpc-url` uses HTTP only for loopback `quickstart`, HTTPS required for `testnet` / `futurenet`).
   - **Exit `7` (`UNSUPPORTED_OPERATION` / `MULTI_REQUEST_STEP`):** Expected in live `apply`/`seed` when a scheduled step needs SAC deployment or maps to multiple transactions; supported steps before it may already have executed and been recorded in the evidence store. In `--dry-run`, inspect `unsignedTransactions[].transactions[].transactionXdr` for the generated unsigned Base64 envelopes.
 
-# Offer evidence
+## Offer evidence
 
 For v2 manifests with offers, use the same `--evidence-store <path>` for
 `apply` and `verify`. Live offer operations require `--allow-payments`.
@@ -231,7 +237,7 @@ reseed recover --network testnet --evidence-store evidence.json --migrate --json
 reseed recover --network testnet --evidence-store evidence.json --resolve --rpc-url "$RPC_URL" --json
 ```
 
-The default recovery mode and `--dry-run` only inspect. `--migrate` atomically upgrades the local store to v2. `--resolve` queries RPC and records only matching terminal outcomes. It can also confirm the existence of a previously requested Friendbot account. Neither operation submits transactions. The commands return 0 on a successful inspection or update, 2 for invalid arguments, and 4 for file, integrity or RPC errors. An unresolved attempt can remain after a successful inspection. Inspect the report before resuming with `apply` and the same store.
+Choose exactly one recovery mode. `recover --dry-run` only inspects. Use `inspect` for a standalone read. `--migrate` atomically upgrades the local store to v2. `--resolve` queries RPC and records only matching terminal outcomes. It can also confirm the existence of a previously requested Friendbot account. Neither operation submits transactions. The commands return 0 on a successful inspection or update, 2 for invalid arguments, and 4 for file, integrity or RPC errors. An unresolved attempt can remain after a successful inspection. Inspect the report before resuming with `apply` and the same store.
 
 A checksum detects accidental corruption and does not authenticate the store. Keep backups and protect exported public metadata. If RPC retention has expired or evidence is contradictory, investigate manually. Do not delete the journal to force a replay. A confirmed claimable balance that is no longer present is not recreated. Predicate checks use the latest observed ledger close time, which may advance before transaction inclusion. See [ADR-0015](adr/0015-recovery-evidence.md).
 
