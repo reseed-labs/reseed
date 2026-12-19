@@ -580,6 +580,8 @@ export const EXECUTOR_STEP_KINDS = [
   "offer",
   "clawback",
   "sponsorshipRevocation",
+  "poolShareTrustline",
+  "poolOperation",
 ] as const satisfies readonly ExecutionPlanStepKind[];
 
 export const EXECUTOR_ACTION_KINDS = [

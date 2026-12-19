@@ -71,6 +71,7 @@ import {
   sanitizeErrorMessage,
   type BuildBumpSequenceTxInput,
   type BuildChangeTrustTxInput,
+  type BuildPoolShareTrustTxInput,
   type BuildClaimClaimableBalanceTxInput,
   type BuildCreateAccountTxInput,
   type BuildCreateClaimableBalanceTxInput,
@@ -121,7 +122,7 @@ export type ExecutionRequestMappingErrorCode =
  */
 const SAFE_STEP_ID_PATTERN = /^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$/;
 const SAFE_STEP_PATH_PATTERN =
-  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags|pathPayments|offers|clawbacks|sponsorshipRevocations)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
+  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags|pathPayments|offers|clawbacks|sponsorshipRevocations|poolShareTrustlines|poolOperations)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
 
 function safeStepId(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 128 && SAFE_STEP_ID_PATTERN.test(value)
@@ -254,6 +255,8 @@ export interface SetOptionsConvergenceRequestInput {
 }
 
 export type ExecutionRequest =
+  | (BaseExecutionRequest & { readonly kind: "poolShareTrust"; readonly actionKind: "establishTrustline";
+      readonly request: BuildPoolShareTrustTxInput })
   | (BaseExecutionRequest & {
       readonly kind: "revokeSponsorship";
       readonly actionKind: "revokeSponsorship";
@@ -685,6 +688,9 @@ function assertRecognizedStatusAction(
   let allowed: boolean;
   switch (step.kind) {
     case "poolShareTrustline":
+      allowed = ((status === "missing" || status === "drifted") && action === "establishTrustline") ||
+        ((status === "present" || status === "unknown") && action === "none");
+      break;
     case "poolOperation":
       allowed = false;
       break;
@@ -1201,7 +1207,14 @@ function mapStep(
           sourceAccount: resolveSourceAccount(context, step, step.sponsor, "sponsor", allocation),
           target, allowPayments: true, ...options } }]);
     }
-    case "poolShareTrustline":
+    case "poolShareTrustline": {
+      assertConsistentAction(step, reconciled, "establishTrustline");
+      const pool = step.trustline.resolvedPool;
+      return withStepMetadata([{ stepId: step.id, path: step.path, kind: "poolShareTrust", actionKind: "establishTrustline",
+        request: { network: context.network, sourceAccount: resolveSourceAccount(context, step, step.trustline.account, "pool share account", allocation),
+          first: resolveClassicAsset(context, step, pool.firstAsset), second: resolveClassicAsset(context, step, pool.secondAsset),
+          ...(step.trustline.limit !== undefined ? { limit: step.trustline.limit } : {}), ...options } }]);
+    }
     case "poolOperation":
       return fail("NOT_EXECUTABLE", "Pool execution requires verified evidence.", step);
     case "clawback": {

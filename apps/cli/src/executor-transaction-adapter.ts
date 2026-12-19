@@ -66,6 +66,7 @@ import {
   assertSupportedNetworkName,
   buildBumpSequenceTransaction,
   buildChangeTrustTransaction,
+  buildPoolShareTrustTransaction,
   buildClaimClaimableBalanceTransaction,
   buildClassicOperationsTransaction,
   buildCreateAccountTransaction,
@@ -405,6 +406,10 @@ export function deriveNonPaymentAttemptIdentity(input: {
     effectiveOperationSource,
   ];
   switch (request.kind) {
+    case "poolShareTrust":
+      payloadFields.push(JSON.stringify(request.request.first), JSON.stringify(request.request.second),
+        request.request.limit === undefined ? "9223372036854775807" : stroopNormalize(request.request.limit, true));
+      break;
     case "createAccount":
       payloadFields.push(
         request.request.destination,
@@ -849,6 +854,8 @@ async function buildMappedRequest(
   request: ExecutionRequest,
 ): Promise<UnsignedTransactionResult> {
   switch (request.kind) {
+    case "poolShareTrust":
+      return buildPoolShareTrustTransaction(request.request);
     case "createAccount":
       return buildCreateAccountTransaction(request.request);
     case "setOptionsConvergence":

@@ -123,7 +123,7 @@ function dependencyReason(kind: ExecutionPlanStepKind): string {
 }
 
 function disposition(step: ExecutionPlanStep, observed?: ReconciledPlanStep): PreviewDisposition {
-  if (step.kind === "poolShareTrustline" || step.kind === "poolOperation") return "blocked";
+  if (step.kind === "poolOperation") return "blocked";
   if (observed?.status === "present") return "present";
   if (step.sponsorship !== undefined) return observed?.action.kind === "sponsor" ? "evidence_required" : "blocked";
   if (step.kind === "sponsorshipRevocation") return observed?.action.kind === "revokeSponsorship" ? "evidence_required" : "blocked";
