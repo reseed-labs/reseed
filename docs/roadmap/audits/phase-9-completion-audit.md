@@ -26,6 +26,7 @@ RPC ledger entry data does not expose the enclosing sponsorship extension. A ver
 ## Verification
 
 - TypeScript build and typecheck, lint, unit tests, API and release contract snapshots, and documentation drift checks passed on the integrated candidate.
+- The full disposable Quickstart suite passed 36 tests across 11 files locally and in hosted test execution. The hosted step exceeded its previous 10-minute limit, so the workflow now allows 20 minutes and the job allows 30 minutes for setup and cleanup.
 - Disposable Quickstart tests cover sponsored creation and revocation, clawback execution, pool share trustline creation, deposits and withdrawals, and repeated application without duplicate submissions.
 - The pool lifecycle also checks payment opt-in and changed-intent rejection.
 - Hosted checks and merge commits are recorded in the linked PRs.
