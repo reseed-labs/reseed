@@ -1,6 +1,6 @@
 # ADR-0010: Account Signer, Threshold, and `inflationDest` Convergence
 
-**Status:** Proposed — awaiting review
+**Status:** Merged in [#157](https://github.com/reseed-labs/reseed/pull/157).
 **Date:** 2026-12-15
 **Scope:** Phase 8 (Account Signer and Threshold Convergence)
 **Related:** [AGENTS.md](../../AGENTS.md), [ADR-0001: Phase 1 Plan](./0001-phase1-plan.md), [ADR-0006: Deterministic Identity and In-Memory Signing](./0006-deterministic-identity.md), [ADR-0007: Ledger as Source of Truth and Safe Execution](./0007-ledger-as-source-of-truth.md)
@@ -18,7 +18,7 @@ Phases 1–7 (`main@e5ce91d`) established three-layer SDK encapsulation (`packag
 
 ### Official Stellar Protocol Constraints
 
-Verified against [Stellar Signatures & Multisig](https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-and-multisig) and [List of Operations (`SetOptions`)](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options):
+Verified against [Stellar Signatures & Multisig](https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-multisig) and [List of Operations (`SetOptions`)](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options):
 
 - **Signer weights & limits:** Master key weight and additional signer weights range `0..255`; `weight: 0` deletes an additional signer or disables the master key. An account supports at most **20** additional signers.
 - **Thresholds & cumulative weight:** `SetOptions` modifying `masterWeight`, thresholds, or any signer requires the account's **high** threshold; `SetOptions` modifying only `setFlags`, `clearFlags`, `homeDomain`, or `inflationDest` requires the **medium** threshold. Authorization passes when the sum of valid signature weights meets or exceeds the required threshold.
@@ -49,6 +49,7 @@ Instead of re-applying every declared `options` field unconditionally, a pure SD
 
 1. **Stage 1 — Add or increase positive-weight signers:** Emit one `setOptions` op per missing signer or signer whose weight needs to increase (`targetWeight > observedWeight`).
 2. **Stage 2 — Flags, `homeDomain`, and `inflationDest`:** Bundle drifted `setFlags`, `clearFlags`, `homeDomain`, and `inflationDest` into one `setOptions` op (only fields that actually differ from `DecodedAccountEntry`). Note: clearing `homeDomain` uses `""` when explicitly declared `""`; `inflationDest` only runs when drifted.
+   Apply both masks to the observed account flags for each operation before checking the result. [Stellar requires revocability when clawback is enabled](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options). If the operation would violate that rule, return `INVALID_RESULTING_ACCOUNT_FLAGS` and withhold the entire account options update. Never add undeclared flags, change trustline permissions or split a valid pair. Preview, preparation and submission use the same projection.
 3. **Stage 3 — Threshold updates and `weight: 0` signer deletions:**
    - Emit drifted threshold updates (`lowThreshold`, `medThreshold`, `highThreshold`) and signer reductions/deletions (`weight === 0` or `targetWeight < observedWeight`).
    - Raising `highThreshold` MUST run strictly **after** Stage 1 signer additions are applied so newly added signers already contribute weight on-ledger before higher thresholds take effect.
@@ -58,11 +59,17 @@ When all options already match `DecodedAccountEntry`, emit **zero** operations (
 
 ### D4: Pre-Execution Self-Lockout and Reachability Guards
 
-Before signing or submitting any `accountOptions` mutation, `packages/core` MUST fail closed on demonstrable account-lockout configurations:
+1. **Ledger-aware reconciliation.** Project the declared changes onto the observed signer set. Count each positive signer once, preserve unlisted signers and add the resulting master weight once. Reject any intermediate state with more than 20 additional signers, an account already without signing weight or projected total weight below `max(1, low, medium, high)`. Report `SIGNER_LOCKOUT_RISK` with no update. A signer alias that cannot be resolved leaves the step `unknown` with no action.
 
-1. **Threshold satisfiability check (static + ledger-aware):** Compute the resulting active signer set after applying desired `options.signers` (including pre-existing unlisted `ed25519` signers when observed) and desired `masterWeight`. Only `ed25519` signers + `masterWeight` count toward normal Stellar transaction signatures (`preAuthTx`, `sha256Hash`, and `signedPayload` cannot substitute for `ed25519` threshold weight under `ledger-authorization.ts`). Fail closed if `max(low, medium, high) > maxPossibleEd25519PlusMasterWeight`.
-2. **Downstream plan executability guard:** When downstream steps in the same `ExecutionPlan` (`trustline`, `payment`, `dataEntries`, `claimableBalances`, `claimableClaims`) require `source` / operation signatures from account `A`, verify that account `A`'s target post-`accountOptions` weight from available **derived** signers + `masterWeight` can still authorize downstream operations (`medium` or `low`). Reject impossible mid-plan lockouts before execution starts (`SIGNER_LOCKOUT_RISK`).
-3. **External-account boundary (ADR-0006 D2):** Never assume `external` signers are locally signable; if an operation requires weight only reachable via external signers, abort deterministically with typed error / `ExternalSignerUnsupportedError` (never forging or bypassing authorization).
+   The minimum of one is a Reseed safety rule. [Stellar's multisignature guide](https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-multisig) explains why a zero-weight master cannot sign even when all thresholds are zero. Authorization of the current envelope alone cannot establish that the next transaction can succeed.
+
+   All signer types count toward possible protocol weight. If Ed25519 weight alone is insufficient, report `NON_ED25519_AUTHORIZATION_REQUIRED` as information. Actual execution still requires sufficient locally available derived keys. The pure `assessSetOptionsSafety(observed, operations)` function projects ordered, resolved changes at reconciliation, preview, preparation and submission. Its `safe` result covers final signer count and reachable weight. The adapter separately checks who can authorize each operation.
+2. **Downstream steps.** `downstreamAuthorizationRequirements(plan)` pairs each source's account options with subsequent steps in executor order (wave, then plan order). The [transaction source needs low authorization](https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-multisig). [Operation thresholds](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations) depend on the operation. Sequence bumps use the account, trustline flags use the issuer, and claims use the claimant, all at low. Both path payment modes use the sender at medium, as do ordinary payments. Account creation uses the funder, trustlines use the holder, data uses its account and balance creation uses the first account, all at medium. The planner retains its medium check for SAC declarations.
+
+   When the master weight is explicit, the planner compares declared signer weight of all types against each applicable declared threshold. A shortfall produces `PLAN_INVALID_INPUT` citing `SIGNER_LOCKOUT_RISK`. This conservative check cannot credit unlisted signers without an observation.
+
+   Preview and preparation also check local signing capability against the fresh account, projected thresholds and pending steps. Ordinary transactions currently use only the derived source master. Refuse the change if its weight would be below one, the low threshold or the operation threshold. A present step imposes no local signing requirement. Payment intents still count even when reconciliation returns no action. This check never grants permission to send a payment. SetOptions may use unlisted derived signers observed on the account. Above 12 derived candidates it checks a deterministic greedy selection and may conservatively refuse a signable combination.
+3. **External accounts (ADR-0006 D2).** Never assume an external signer is available locally. If the required authorization depends on external keys, execution must stop.
 
 ### D5: Single Atomic Multi-Operation Execution & Sequential Authorization
 
@@ -74,6 +81,7 @@ Before signing or submitting any `accountOptions` mutation, `packages/core` MUST
 
 ### D6: Evidence, Failure Handling, and Recovery Safety
 
+- **Fresh state at preparation and submission.** Preview and preparation compute the differential and take the source sequence from the same [ledger entry read](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries). An explicit sequence must match. Check every signer alias, including removals. Preserve the exact ordered operations and a private copy of the relevant account fields with the signed envelope. Before recording intent, evaluate that envelope against the fresh authorization read. Block any change in source identity, sequence, signers, thresholds, flags, domain or inflation destination. Reconciliation must run again to produce a different transaction. Concurrent ledger changes after this read remain possible.
 - **Single attempt per atomic convergence:** Wrapping differential `setOptions` ops in one `buildClassicOperationsTransaction()` envelope preserves the existing one-`ExecutorPreparedTransaction`-per-step evidence model (`TransactionAttemptEvidence` in [apps/cli/src/executor-evidence-store.ts](../../apps/cli/src/executor-evidence-store.ts)) and ensures partial signer mutations never commit halfway across separate transactions.
 - **Ambiguous outcomes:** Retain ADR-0007 single-shot `sendTransaction` and fail-closed `unknown` handling; never resubmit automatically. Recovery re-queries `getAccountEntry` read-only (`Ledger as source of truth`), and differential computation automatically emits only remaining uncommitted deltas if an earlier attempt settled or failed.
 - **Explicit exclusions:** Interactive/hardware/KMS external co-signing (`external` accounts remain unsupported per ADR-0006 D2), custom WASM auth handlers, and automated removal of unmanifested out-of-band co-signers remain out of scope for Phase 8.

@@ -907,7 +907,11 @@ function classifyTerminalGetTransactionResponse(
     getStatus: expectedStatus,
     ...latestLedgerField,
     ...(typeof response.ledger === "number" ? { ledger: response.ledger } : {}),
-    ...(typeof response.createdAt === "number" ? { createdAt: response.createdAt } : {}),
+    ...(typeof response.createdAt === "number" && Number.isSafeInteger(response.createdAt) && response.createdAt > 0
+      ? { createdAt: response.createdAt }
+      : typeof response.createdAt === "string" && /^\d+$/.test(response.createdAt) &&
+          Number.isSafeInteger(Number(response.createdAt)) && Number(response.createdAt) > 0
+        ? { createdAt: Number(response.createdAt) } : {}),
     ...(typeof response.applicationOrder === "number"
       ? { applicationOrder: response.applicationOrder }
       : {}),

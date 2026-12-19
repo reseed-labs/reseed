@@ -1,6 +1,6 @@
 # Security Policy
 
-Reseed is a pre-1.0 developer tool for Stellar `quickstart`, `testnet`, and
+Reseed is a developer tool awaiting its first stable release for Stellar `quickstart`, `testnet`, and
 `futurenet`. It is designed for **test-only keys** and refuses mainnet.
 
 ## Supported versions
@@ -11,7 +11,8 @@ Reseed is a pre-1.0 developer tool for Stellar `quickstart`, `testnet`, and
 | Pre-1.0 tags and branches | No |
 
 Security fixes are applied to `main` only. Older tags and long-lived branches
-are not supported.
+are not supported. The [maintainer guide](docs/maintainer-guide.md) describes
+how future support windows and deprecations are announced.
 
 ## Reporting a vulnerability
 
@@ -36,7 +37,7 @@ production credentials, or third-party secrets.
 
 - We aim to acknowledge reports within **7 calendar days**.
 - We aim to complete an initial assessment within **14 calendar days**.
-- Reseed is pre-1.0 and fixes are best effort. We do not guarantee a fix
+- Fixes are best effort before the first stable release. We do not guarantee a fix
   timeline or a particular release date.
 - We may ask for a minimal reproduction or additional test-only evidence.
 

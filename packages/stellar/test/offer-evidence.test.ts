@@ -1,6 +1,6 @@
 import { Account, Asset, Keypair, Operation, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
-import { bindOfferEvidence, getExpectedPassphrase, InvalidInputError, type OfferEvidenceInput } from "../src/index.js";
+import { bindHistoricalOfferIdentity, bindOfferEvidence, getExpectedPassphrase, InvalidInputError, type OfferEvidenceInput } from "../src/index.js";
 
 // Ephemeral test-only keys. No transactions are submitted.
 const seller = Keypair.random();
@@ -41,6 +41,19 @@ function fixture(passive = false): OfferEvidenceInput {
 }
 
 describe("offer evidence binding", () => {
+  it.each([false, true])("binds historical identity without trusting declared terms, passive=%s", (passive) => {
+    const input = fixture(passive);
+    expect(bindHistoricalOfferIdentity(input)).toMatchObject({
+      effect: "created", offer: { sellerId: seller.publicKey(), offerId: "42" },
+    });
+    for (const bad of [
+      { ...input, expectedSeller: issuer },
+      { ...input, expectedTxHash: "0".repeat(64) },
+      { ...input, observation: { ...input.observation, getStatus: "FAILED" } },
+      { ...input, observation: { ...input.observation, resultXdr: "AQID" } },
+    ]) expect(() => bindHistoricalOfferIdentity(bad)).toThrow(InvalidInputError);
+  });
+
   it.each([false, true])("binds a signed offer and matching result, passive=%s", (passive) => {
     expect(bindOfferEvidence(fixture(passive))).toMatchObject({
       operationType: "manageSellOffer", effect: "created",
