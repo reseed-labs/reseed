@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   closeSync,
@@ -118,6 +119,50 @@ async function captureStoreError(promise: Promise<unknown>): Promise<ExecutorEvi
 }
 
 describe("filesystem executor evidence store", () => {
+  it.each(["before-write", "after-intent", "after-send", "after-response"])(
+    "preserves the recoverable boundary when a child process exits %s", async (phase) => {
+      // Test-only public attempt fixtures. The send marker replaces RPC. A
+      // hard exit deliberately skips the child's normal finally blocks.
+      const pending = transitionAttempt(ATTEMPT_B, {
+        stage: "pending", outcome: "pending", sendStatus: "PENDING", pollAttempts: 0, updatedAt: TS2,
+      });
+      if (!pending.ok) throw new Error("Invalid pending fixture.");
+      await store.persist(ATTEMPT_A);
+      const before = readFileSync(storePath);
+      const marker = join(tempDir, "send-marker");
+      const child = spawnSync(process.execPath, ["--input-type=module", "--eval", `
+        import { writeFileSync, readFileSync } from "node:fs";
+        import { createFilesystemExecutorEvidenceStore } from "./apps/cli/dist/executor-evidence-store.js";
+        const { phase, path, marker, intent, pending } = JSON.parse(readFileSync(0, "utf8"));
+        const store = createFilesystemExecutorEvidenceStore({ path, network: "testnet" });
+        if (phase === "before-write") await store.withHistory(() => process.exit(91));
+        await store.persist(intent);
+        if (phase === "after-intent") process.exit(91);
+        writeFileSync(marker, intent.txHash, { flag: "wx" });
+        if (phase === "after-send") process.exit(91);
+        await store.persist(pending);
+        process.exit(91);
+      `], {
+        input: JSON.stringify({ phase, path: storePath, marker, intent: ATTEMPT_B, pending: pending.attempt }),
+        timeout: 15_000,
+      });
+      expect(child.status).toBe(91);
+      expect(existsSync(marker)).toBe(phase === "after-send" || phase === "after-response");
+      if (phase === "before-write") {
+        expect(readFileSync(storePath)).toEqual(before);
+        await expect(store.persist(ATTEMPT_B)).rejects.toMatchObject({ code: "LOCK_CONTENDED" });
+        expect(readFileSync(storePath)).toEqual(before);
+        return;
+      }
+      const { attempts } = await store.load();
+      expect(attempts).toHaveLength(2);
+      expect(attempts.find((a) => a.attemptId === ATTEMPT_B.attemptId)).toMatchObject({
+        stage: phase === "after-response" ? "pending" : "intent_recorded",
+        txHash: ATTEMPT_B.txHash, resubmissionProhibited: true,
+      });
+    }, 20_000,
+  );
+
   it("records one funding intent across instances and preserves it on later writes", async () => {
     const first = createFilesystemExecutorEvidenceStore({ path: storePath, network: "testnet" });
     const second = createFilesystemExecutorEvidenceStore({ path: storePath, network: "testnet" });

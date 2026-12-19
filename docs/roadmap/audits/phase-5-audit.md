@@ -1,5 +1,7 @@
 # Phase 5 Completion Audit — Contributor Experience and CI Ecosystem
 
+> Historical assessment. See the [cross-phase review](phase-1-20/03-phase-by-phase-audit.md) for later work and verification.
+
 **Date:** 2026-12-12
 **Tracking issue:** [#103](https://github.com/reseed-labs/reseed/issues/103)
 **Baseline:** `main@71b799e`

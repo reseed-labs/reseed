@@ -4,6 +4,8 @@ Gates that must be true before any Reseed tag, release, or package publication, 
 
 The 1.0 release candidate is under review. Until a maintainer explicitly approves a release, nothing is tagged, released, or published.
 
+The [independent release assessment](roadmap/audits/phase-1-20/12-release-readiness.md) records the candidate builds, unresolved owner decisions and tested boundaries.
+
 ## 1. Release-readiness checklist
 
 ### License and package metadata

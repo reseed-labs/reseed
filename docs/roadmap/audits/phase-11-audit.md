@@ -1,5 +1,7 @@
 # Phase 11 audit — Advanced planning and execution preview
 
+> Historical assessment. See the [cross-phase review](phase-1-20/03-phase-by-phase-audit.md) for later work and verification.
+
 **Scope:** [Roadmap Phase 11](../MASTER_ROADMAP.md#phase-11--advanced-planning-and-preview), [ADR-0014](../../adr/0014-execution-preview.md).
 
 **Verdict:** `COMPLETE` for the implemented scope, pending merge.

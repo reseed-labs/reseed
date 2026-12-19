@@ -12,6 +12,8 @@ npm run release:verify
 npm run release:pack -- --output /path/to/new-directory
 ```
 
+The manual [prepare workflow](../.github/workflows/prepare-release.yml) audits dependencies and runs `npm run release:check` before it packs the candidate. It verifies the SBOM and archive digests before upload. It has read-only repository access and no publication step. Use the source revision and checksums from the same build.
+
 The output directory must not exist. The release manifest records archive names and SHA-256 checksums. Verification installs the archives into a temporary consumer with a preference for the npm cache populated by `npm ci`, exercises the CLI and typechecks imports. The manual Prepare release archives workflow produces review artifacts.
 
 Once a maintainer approves publication and registry ownership is verified, consumers can install `@reseed/cli` or the version-matched SDK packages from the registry. Until then, install the three generated archives together. Node 22.12 or newer is required.

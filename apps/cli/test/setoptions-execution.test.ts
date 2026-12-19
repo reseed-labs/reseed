@@ -585,6 +585,18 @@ describe("multi-op SetOptions adapter preparation (ADR-0010 D5)", () => {
 });
 
 describe("signer hint ordering (byte-wise, PR #165 final review)", () => {
+  it("breaks an equal four-byte hint by full public key without dropping either signer", () => {
+    // Synthetic test-only base32 fixtures for the ordering function. These
+    // strings never enter a transaction or the public-key validator.
+    const first = "GA" + "A".repeat(54);
+    const second = "GB" + "A".repeat(54);
+    expect(signerHintBytes(first)).toEqual([0, 0, 0, 0]);
+    expect(signerHintBytes(second)).toEqual(signerHintBytes(first));
+    expect(compareSignerHints(first, second)).toBe(-1);
+    expect(compareSignerHints(second, first)).toBe(1);
+    expect([second, first].sort(compareSignerHints)).toEqual([first, second]);
+  });
+
   it("orders hints by numeric bytes even when decimal-string order differs", () => {
     // Find a derived-key pair whose first hint byte crosses a digit-count
     // boundary (e.g. 9 vs 10), where ","-joined decimal-string comparison

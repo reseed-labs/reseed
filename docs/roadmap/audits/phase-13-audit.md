@@ -1,5 +1,7 @@
 # Phase 13 audit — Project tooling
 
+> Historical assessment. See the [cross-phase review](phase-1-20/03-phase-by-phase-audit.md) for later work and verification.
+
 **Verdict** — Implemented on the feature branch, pending merge and CI.
 
 | Command | Implementation |

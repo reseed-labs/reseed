@@ -2,6 +2,8 @@
 
 ## Start here
 
+See the [Phase 1–20 engineering audit](roadmap/audits/phase-1-20/README.md) for current verification and release gates.
+
 - [Local fixture tutorial](tutorial-local-fixture.md)
 - [CLI usage and recovery](cli-usage.md)
 - [Manifest specification](manifest-specification.md)
