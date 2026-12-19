@@ -27,12 +27,16 @@ import {
   buildClaimableBalanceLedgerKeyXdr,
   buildContractDataLedgerKeyXdr,
   buildDataLedgerKeyXdr,
+  buildLiquidityPoolLedgerKeyXdr,
+  buildPoolShareTrustlineLedgerKeyXdr,
   buildOfferLedgerKeyBase64,
   buildTrustlineLedgerKeyXdr,
   decodeAccountEntryXdr,
   decodeClaimableBalanceEntryXdr,
   decodeContractDataEntryXdr,
   decodeDataEntryXdr,
+  decodeLiquidityPoolEntryXdr,
+  decodePoolShareTrustlineEntryXdr,
   decodeOfferEntryBase64,
   decodeTrustlineEntryXdr,
   parseLedgerKeyBase64,
@@ -41,6 +45,8 @@ import {
   type DecodedClaimableBalanceEntry,
   type DecodedContractDataEntry,
   type DecodedDataEntry,
+  type DecodedLiquidityPoolEntry,
+  type DecodedPoolShareTrustlineEntry,
   type DecodedOfferEntry,
   type DecodedTrustlineEntry,
   type IssuedAssetRef,
@@ -311,6 +317,27 @@ export class StellarRpcClient {
       );
     }
     return decodeTrustlineEntryXdr(entry.val.value);
+  }
+
+  /** Read a pool share trustline by its exact account and pool ID. */
+  async getPoolShareTrustlineEntry(accountId: string, poolId: string): Promise<DecodedPoolShareTrustlineEntry | null> {
+    const entry = await this.#fetchSingleLedgerEntry("getPoolShareTrustlineEntry", buildPoolShareTrustlineLedgerKeyXdr(accountId, poolId));
+    if (entry === null) return null;
+    if (entry.val.type !== "trustline") throw new RpcRequestError("getPoolShareTrustlineEntry", "Unexpected ledger entry type.");
+    const decoded = decodePoolShareTrustlineEntryXdr(entry.val.value);
+    if (decoded.accountId !== accountId || decoded.poolId !== poolId.toLowerCase())
+      throw new RpcRequestError("getPoolShareTrustlineEntry", "Ledger entry identity mismatch.");
+    return decoded;
+  }
+
+  /** Read a liquidity pool by its exact ID. */
+  async getLiquidityPoolEntry(poolId: string): Promise<DecodedLiquidityPoolEntry | null> {
+    const entry = await this.#fetchSingleLedgerEntry("getLiquidityPoolEntry", buildLiquidityPoolLedgerKeyXdr(poolId));
+    if (entry === null) return null;
+    if (entry.val.type !== "liquidityPool") throw new RpcRequestError("getLiquidityPoolEntry", "Unexpected ledger entry type.");
+    const decoded = decodeLiquidityPoolEntryXdr(entry.val.value);
+    if (decoded.poolId !== poolId.toLowerCase()) throw new RpcRequestError("getLiquidityPoolEntry", "Ledger entry identity mismatch.");
+    return decoded;
   }
 
   /**

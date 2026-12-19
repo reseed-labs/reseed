@@ -1,3 +1,4 @@
+import type { SponsorshipRevocationEvidence } from "./sponsorship-revocation-evidence.js";
 import type { SponsorshipExecutionEvidence } from "./sponsorship-evidence.js";
 /**
  * CLI execution composition root (P2-3): wires the existing core
@@ -50,6 +51,7 @@ import {
 } from "./executor-transaction-adapter.js";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
 import { derivePaymentIdentitiesByStepId } from "./execution-requests.js";
+import type { PoolExecutionEvidence } from "./pool-evidence.js";
 import type { ClawbackExecutionEvidence } from "./clawback-evidence.js";
 import type { OfferExecutionEvidence } from "./offer-evidence.js";
 import {
@@ -75,6 +77,8 @@ export interface ExecutorCompositionInput {
   readonly offerEvidence?: OfferExecutionEvidence;
   readonly clawbackEvidence?: ClawbackExecutionEvidence;
   readonly sponsorshipEvidence?: SponsorshipExecutionEvidence;
+  readonly sponsorshipRevocationEvidence?: SponsorshipRevocationEvidence;
+  readonly poolEvidence?: PoolExecutionEvidence;
   readonly plan: ExecutionPlan;
   /** Reconciled view of `plan`; every plan step must be represented. */
   readonly reconciliation: ExecutorReconciliationView;
@@ -164,7 +168,9 @@ export function createExecutorComposition(
     rpcSourceAccountProvider: input.rpcClient,
     paymentIdentities,
     ...(input.offerEvidence !== undefined ? { offerEvidence: input.offerEvidence } : {}),
+    ...(input.sponsorshipRevocationEvidence !== undefined ? { sponsorshipRevocationEvidence: input.sponsorshipRevocationEvidence } : {}),
     ...(input.sponsorshipEvidence !== undefined ? { authorizedSponsorshipSteps: input.sponsorshipEvidence.authorizedSponsorshipSteps } : {}),
+    ...(input.poolEvidence !== undefined ? { poolEvidence: input.poolEvidence } : {}),
     ...(input.clawbackEvidence !== undefined ? { clawbackEvidence: input.clawbackEvidence } : {}),
     evidenceStore: input.evidenceStore,
     rpcClient: input.rpcClient,
@@ -191,7 +197,10 @@ export function createExecutorComposition(
       plan: input.plan,
       reconciliation: input.reconciliation,
       paymentIdentities,
+      ...(input.sponsorshipRevocationEvidence !== undefined ? {
+        authorizedSponsorshipRevocations: new Set(input.sponsorshipRevocationEvidence.authorizedSponsorshipRevocations.keys()) } : {}),
       ...(input.sponsorshipEvidence !== undefined ? { authorizedSponsorshipSteps: input.sponsorshipEvidence.authorizedSponsorshipSteps } : {}),
+      ...(input.poolEvidence !== undefined ? { authorizedPoolSteps: input.poolEvidence.authorizedPoolSteps } : {}),
       ...(input.clawbackEvidence !== undefined ? { authorizedClawbackSteps: input.clawbackEvidence.authorizedClawbackSteps } : {}),
       ...(input.offerEvidence !== undefined ? { authorizedOfferSteps: input.offerEvidence.authorizedOfferSteps } : {}),
       policy: input.policy,

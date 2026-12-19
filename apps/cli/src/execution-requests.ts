@@ -1,3 +1,4 @@
+import { resolvePoolIntent } from "./pool-evidence.js";
 import { resolveClawbackIntent } from "./clawback-evidence.js";
 /**
  * Deterministic action-to-request mapping for P2-3 execution (Task 2).
@@ -71,6 +72,8 @@ import {
   sanitizeErrorMessage,
   type BuildBumpSequenceTxInput,
   type BuildChangeTrustTxInput,
+  type BuildPoolShareTrustTxInput,
+  type BuildPoolOperationTxInput,
   type BuildClaimClaimableBalanceTxInput,
   type BuildCreateAccountTxInput,
   type BuildCreateClaimableBalanceTxInput,
@@ -82,6 +85,7 @@ import {
   type BuildOfferTxInput,
   type BuildClawbackTxInput,
   type SponsoredEntryOperation,
+  type SponsorshipTarget,
   type DecodedOfferResult,
   type BuildSetTrustlineFlagsTxInput,
   type ClassicAssetRef,
@@ -120,7 +124,7 @@ export type ExecutionRequestMappingErrorCode =
  */
 const SAFE_STEP_ID_PATTERN = /^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$/;
 const SAFE_STEP_PATH_PATTERN =
-  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags|pathPayments|offers|clawbacks)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
+  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags|pathPayments|offers|clawbacks|sponsorshipRevocations|poolShareTrustlines|poolOperations)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
 
 function safeStepId(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 128 && SAFE_STEP_ID_PATTERN.test(value)
@@ -195,7 +199,9 @@ export interface ExecutionRequestMappingContext {
   readonly verifiedOfferResults?: ReadonlyMap<string, DecodedOfferResult>;
   /** Create steps approved by the attempt-history scheduler. */
   readonly authorizedClawbackSteps?: ReadonlySet<string>;
+  readonly authorizedSponsorshipRevocations?: ReadonlyMap<string, SponsorshipTarget>;
   readonly authorizedSponsorshipSteps?: ReadonlySet<string>;
+  readonly authorizedPoolSteps?: ReadonlySet<string>;
   readonly authorizedOfferCreates?: ReadonlySet<string>;
   readonly feeStroops?: string | number;
   readonly timeoutSeconds?: number;
@@ -252,6 +258,18 @@ export interface SetOptionsConvergenceRequestInput {
 }
 
 export type ExecutionRequest =
+  | (BaseExecutionRequest & { readonly kind: "poolOperation"; readonly actionKind: "poolOperation";
+      readonly allowPayments: true; readonly request: BuildPoolOperationTxInput })
+  | (BaseExecutionRequest & { readonly kind: "poolShareTrust"; readonly actionKind: "establishTrustline";
+      readonly request: BuildPoolShareTrustTxInput })
+  | (BaseExecutionRequest & {
+      readonly kind: "revokeSponsorship";
+      readonly actionKind: "revokeSponsorship";
+      readonly allowPayments: true;
+      readonly request: { readonly network: SupportedNetwork; readonly sourceAccount: TransactionSourceInput;
+        readonly target: SponsorshipTarget; readonly allowPayments: true; readonly operationSource?: string;
+        readonly feeStroops?: string | number; readonly timeoutSeconds?: number };
+    })
   | (BaseExecutionRequest & {
       readonly kind: "sponsored";
       readonly actionKind: "sponsor";
@@ -674,6 +692,13 @@ function assertRecognizedStatusAction(
   const action = reconciled.action.kind;
   let allowed: boolean;
   switch (step.kind) {
+    case "poolShareTrustline":
+      allowed = ((status === "missing" || status === "drifted") && action === "establishTrustline") ||
+        ((status === "present" || status === "unknown") && action === "none");
+      break;
+    case "poolOperation":
+      allowed = status === "missing" && action === "poolOperation" || status === "present" && action === "none";
+      break;
     case "account":
       allowed =
         (status === "missing" && (action === "create" || action === "fund" || action === "none")) ||
@@ -1177,8 +1202,34 @@ function mapStep(
   assertRecognizedStatusAction(step, reconciled);
 
   switch (step.kind) {
-    case "sponsorshipRevocation":
-      return fail("NOT_EXECUTABLE", "Sponsorship revocation requires verified target evidence.", step);
+    case "sponsorshipRevocation": {
+      if (context.allowPayments !== true) return fail("PAYMENT_OPT_IN_REQUIRED", "Revocation requires payment authorization.", step);
+      assertConsistentAction(step, reconciled, "revokeSponsorship");
+      const target = context.authorizedSponsorshipRevocations?.get(step.id);
+      if (target === undefined) return fail("NOT_EXECUTABLE", "Revocation requires verified target evidence.", step);
+      return withStepMetadata([{ stepId: step.id, path: step.path, kind: "revokeSponsorship",
+        actionKind: "revokeSponsorship", allowPayments: true, request: { network: context.network,
+          sourceAccount: resolveSourceAccount(context, step, step.sponsor, "sponsor", allocation),
+          target, allowPayments: true, ...options } }]);
+    }
+    case "poolShareTrustline": {
+      assertConsistentAction(step, reconciled, "establishTrustline");
+      const pool = step.trustline.resolvedPool;
+      return withStepMetadata([{ stepId: step.id, path: step.path, kind: "poolShareTrust", actionKind: "establishTrustline",
+        request: { network: context.network, sourceAccount: resolveSourceAccount(context, step, step.trustline.account, "pool share account", allocation),
+          first: resolveClassicAsset(context, step, pool.firstAsset), second: resolveClassicAsset(context, step, pool.secondAsset),
+          ...(step.trustline.limit !== undefined ? { limit: step.trustline.limit } : {}), ...options } }]);
+    }
+    case "poolOperation": {
+      if (context.allowPayments !== true) return fail("PAYMENT_OPT_IN_REQUIRED", "Pool operations require payment authorization.", step);
+      assertConsistentAction(step, reconciled, "poolOperation");
+      const intent = resolvePoolIntent(step, context.addresses);
+      if (!context.authorizedPoolSteps?.has(step.id) || intent === undefined)
+        return fail("NOT_EXECUTABLE", "Pool operation requires verified attempt-history authorization.", step);
+      return withStepMetadata([{ stepId: step.id, path: step.path, kind: "poolOperation", actionKind: "poolOperation",
+        allowPayments: true, request: { network: context.network, operation: intent.operation,
+          sourceAccount: resolveSourceAccount(context, step, step.operation.account, "pool account", allocation), ...options } }]);
+    }
     case "clawback": {
       if (context.allowPayments !== true) return fail("PAYMENT_OPT_IN_REQUIRED", "Clawbacks require payment authorization.", step);
       assertConsistentAction(step, reconciled, "clawback");

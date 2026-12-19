@@ -20,7 +20,7 @@ jobs:
   e2e-quickstart:
     name: Disposable Quickstart E2E
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -33,7 +33,7 @@ jobs:
       - name: Pull pinned Stellar Quickstart image
         run: docker pull "$RESEED_E2E_QUICKSTART_IMAGE"
       - name: Run disposable Quickstart E2E suite
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: npm run test:e2e
       - name: Clean up any lingering disposable Quickstart containers
         if: always()

@@ -1,0 +1,74 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { deriveAccountPublicKey, deriveLiquidityPoolIdentity, FriendbotClient, StellarRpcClient } from "@reseed/stellar";
+import { expect, it } from "vitest";
+import { startDisposableQuickstart } from "./quickstart-harness.js";
+
+const exec = promisify(execFile);
+// Test-only seed for the disposable network.
+const seed = "reseed-quickstart-pool-share-test-only";
+
+it("creates and reconciles a pool share trustline without repeating it", async () => {
+  const instance = await startDisposableQuickstart("reseed-pool-share-cli");
+  const dir = await mkdtemp(join(tmpdir(), "reseed-pool-share-cli-"));
+  try {
+    await instance.waitForReady();
+    const rpc = new StellarRpcClient("quickstart", { rpcUrl: instance.rpcUrl });
+    const address = (alias: string) => deriveAccountPublicKey({ rootSeed: seed, network: "quickstart", alias }).publicKey;
+    for (const alias of ["issuer", "holder"]) {
+      await new FriendbotClient("quickstart", { friendbotUrl: instance.friendbotUrl }).fundAccount(address(alias));
+    }
+    await instance.waitForNextLedgers((await rpc.getLatestLedger()).sequence + 2);
+    const manifestPath = join(dir, "manifest.json");
+    const evidencePath = join(dir, "evidence.json");
+    const manifest = {
+      version: 2, network: "quickstart", seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [{ alias: "issuer", source: "derived" }, { alias: "holder", source: "derived" }],
+      assets: [{ alias: "credit", code: "TEST", issuer: "issuer" }],
+      trustlines: [{ account: "holder", asset: "credit" }],
+      liquidityPools: [{ alias: "pool", first: "native", second: "credit" }],
+      poolShareTrustlines: [{ account: "holder", pool: "pool", limit: "100" }],
+    };
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    const apply = async () => {
+      for (let attempt = 0; attempt < 30; attempt++) {
+        try {
+          const output = await exec(process.execPath, [resolve("apps/cli/dist/bin.js"), "apply", manifestPath,
+            "--json", "--rpc-url", instance.rpcUrl, "--evidence-store", evidencePath], {
+            env: { ...process.env, RESEED_TEST_SEED: seed }, timeout: 120_000,
+          });
+          expect(output.stdout + output.stderr).not.toContain(seed);
+          return;
+        } catch (error) {
+          const failure = error as { stdout?: string; stderr?: string };
+          expect((failure.stdout ?? "") + (failure.stderr ?? "")).not.toContain(seed);
+          const parsed = JSON.parse(failure.stdout ?? "{}") as { halt?: { code?: string } };
+          if (parsed.halt?.code === "OBSERVATION_NOT_TERMINAL_SUCCESS") {
+            await instance.waitForNextLedgers((await rpc.getLatestLedger()).sequence + 2);
+            continue;
+          }
+          throw new Error(`Pool share apply failed: ${failure.stdout ?? ""}`, { cause: error });
+        }
+      }
+      throw new Error("Pool share observation did not settle.");
+    };
+    await apply();
+    const { poolId } = deriveLiquidityPoolIdentity({ type: "native" }, { type: "issued", code: "TEST", issuer: address("issuer") });
+    expect(await rpc.getPoolShareTrustlineEntry(address("holder"), poolId)).toMatchObject({ limitStroops: "1000000000" });
+    const history = async () => {
+      type History = { attempts: { stage: string }[] };
+      const document = JSON.parse(await readFile(evidencePath, "utf8")) as History & { history?: History };
+      return document.history ?? document;
+    };
+    const first = await history();
+    expect(first.attempts.every((attempt) => attempt.stage === "success")).toBe(true);
+    await apply();
+    expect((await history()).attempts).toHaveLength(first.attempts.length);
+  } finally {
+    await instance.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 300_000);

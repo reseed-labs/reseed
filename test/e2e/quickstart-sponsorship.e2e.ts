@@ -27,7 +27,7 @@ it("creates sponsored entries and recovers their atomic windows without replay",
     const manifest = {
       version: 2, network: "quickstart", seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
       accounts: [{ alias: "sponsor", source: "derived" }, { alias: "issuer", source: "derived" },
-        { alias: "holder", source: "derived", funding: { method: "createAccount", from: "sponsor", startingBalance: "0" } }],
+        { alias: "holder", source: "derived", funding: { method: "createAccount", from: "sponsor", startingBalance: "10" } }],
       assets: [{ alias: "credit", code: "TEST", issuer: "issuer" }],
       trustlines: [{ account: "holder", asset: "credit" }],
       dataEntries: [{ account: "holder", name: "label", value: "example" }],
@@ -39,7 +39,7 @@ it("creates sponsored entries and recovers their atomic windows without replay",
     };
     await writeFile(manifestPath, JSON.stringify(manifest));
     const apply = async () => {
-      for (let attempt = 0; attempt < 12; attempt++) {
+      for (let attempt = 0; attempt < 30; attempt++) {
         try {
           const output = await exec(process.execPath, [resolve("apps/cli/dist/bin.js"), "apply", manifestPath,
             "--json", "--rpc-url", instance.rpcUrl, "--evidence-store", evidencePath, "--allow-payments"], {
@@ -74,6 +74,17 @@ it("creates sponsored entries and recovers their atomic windows without replay",
     expect(first.attempts.every((attempt) => attempt.stage === "success")).toBe(true);
     await apply();
     expect((await history()).attempts).toHaveLength(first.attempts.length);
+    const revoked = { ...manifest, sponsorshipRevocations: [
+      { alias: "line", sponsorship: "line-reserve" }, { alias: "data", sponsorship: "data-reserve" },
+      { alias: "account", sponsorship: "holder-reserve" },
+    ] };
+    await writeFile(manifestPath, JSON.stringify(revoked));
+    await apply();
+    const after = await history();
+    expect(after.attempts.filter((attempt) => attempt.actionKind === "revokeSponsorship")).toHaveLength(3);
+    expect(after.attempts.every((attempt) => attempt.stage === "success")).toBe(true);
+    await apply();
+    expect((await history()).attempts).toHaveLength(after.attempts.length);
   } finally {
     await instance.stop();
     await rm(dir, { recursive: true, force: true });

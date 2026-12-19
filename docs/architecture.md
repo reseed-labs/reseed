@@ -147,8 +147,18 @@ See the [Stellar clawback guide](https://developers.stellar.org/docs/build/guide
 
 The Stellar package exposes `buildSponsoredTransaction` for a single reserve-creating operation inside an atomic begin/operation/end window. The sponsor is the transaction source and the beneficiary signs the end operation. Account creation may use a zero starting balance. Trustlines, data entries, signer additions, new offers and claimable balances can be built inside the window.
 
-`buildRevokeSponsorshipTransaction` accepts an exact account, trustline, offer, data, claimable balance, pool or signer target. Its caller must verify the current sponsor and ledger entry before submission. Both builders require `allowPayments` and the signing and submission boundaries enforce the same opt-in. The manifest executor supports atomic creation windows with durable evidence. Manifest revocation remains unavailable.
+`buildRevokeSponsorshipTransaction` accepts an exact account, trustline, offer, data, claimable balance, pool or signer target. Its caller must verify the current sponsor and ledger entry before submission. Both builders require `allowPayments` and the signing and submission boundaries enforce the same opt-in. The manifest executor supports atomic creation windows with durable evidence. Manifest revocations require verified creation and revocation evidence.
 
 See the [Stellar sponsored reserves guide](https://developers.stellar.org/docs/build/guides/transactions/sponsored-reserves).
 
 Manifest v2 sponsorship declarations attach sponsor and beneficiary metadata to an existing reserve-creating plan step. The planner preserves its identifier and adds the sponsor dependency. Execution requires payment opt-in and verified atomic transaction history. RPC `getLedgerEntries` returns `LedgerEntryData`, which does not expose the enclosing ledger entry's sponsorship extension. See [getLedgerEntries](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries).
+
+## Liquidity pool ledger inspection
+
+The Stellar boundary derives constant-product pool IDs from canonically ordered reserve assets and the protocol fee. It reads pool entries and pool share trustlines by exact RPC ledger key. Pool shares have a separate decoded type because they cannot be transferred as classic assets. Pool entry decoding verifies that the ID matches the reserve assets and fee.
+
+See [Stellar liquidity pools](https://developers.stellar.org/docs/learn/fundamentals/liquidity-on-stellar-sdex-liquidity-pools) and [RPC ledger entries](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries). These ledger primitives provide inspection only. Pool deposits and withdrawals require separate execution and evidence handling.
+
+The Stellar package also builds unsigned pool share trustline changes, deposits and withdrawals. Deposit price bounds use positive integer ratios in canonical asset order. Withdrawals specify a share amount and minimum reserve amounts. Signing and submission of deposits and withdrawals require explicit payment authorization. These builders do not provide manifest execution or establish transaction completion.
+
+Pool operation evidence is verified against the signed envelope, transaction hash, successful result and exact declared operation. A share balance change cannot establish which operation occurred. See [RPC getTransaction](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getTransaction).

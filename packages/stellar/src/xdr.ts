@@ -1,4 +1,4 @@
-import { Address, Asset, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
+import { Address, Asset, getLiquidityPoolId, Keypair, LiquidityPoolFeeV18, LiquidityPoolId, StrKey, xdr } from "@stellar/stellar-sdk";
 import {
   InvalidInputError,
   StellarBoundaryError,
@@ -79,6 +79,28 @@ export interface DecodedTrustlineEntry {
   readonly flags: number;
 }
 
+/** Pool shares are identified by a pool ID and cannot be transferred as classic assets. */
+export interface DecodedPoolShareTrustlineEntry {
+  readonly type: "poolShareTrustline";
+  readonly accountId: string;
+  readonly poolId: string;
+  readonly balanceStroops: string;
+  readonly limitStroops: string;
+  readonly flags: number;
+}
+
+export interface DecodedLiquidityPoolEntry {
+  readonly type: "liquidityPool";
+  readonly poolId: string;
+  readonly assetA: ClassicAssetRef;
+  readonly assetB: ClassicAssetRef;
+  readonly fee: number;
+  readonly reserveAStroops: string;
+  readonly reserveBStroops: string;
+  readonly totalSharesStroops: string;
+  readonly trustlineCount: string;
+}
+
 export type DecodedContractExecutable =
   | { readonly type: "stellarAsset" }
   | { readonly type: "wasm"; readonly wasmHashHex: string }
@@ -154,6 +176,8 @@ export type DecodedLedgerEntryData =
   | DecodedOfferEntry
   | DecodedAccountEntry
   | DecodedTrustlineEntry
+  | DecodedPoolShareTrustlineEntry
+  | DecodedLiquidityPoolEntry
   | DecodedDataEntry
   | DecodedClaimableBalanceEntry
   | DecodedContractDataEntry;
@@ -162,6 +186,8 @@ export type DecodedLedgerKey =
   | { readonly type: "offer"; readonly sellerId: string; readonly offerId: string }
   | { readonly type: "account"; readonly accountId: string }
   | { readonly type: "trustline"; readonly accountId: string; readonly asset: ClassicAssetRef }
+  | { readonly type: "poolShareTrustline"; readonly accountId: string; readonly poolId: string }
+  | { readonly type: "liquidityPool"; readonly poolId: string }
   | { readonly type: "data"; readonly accountId: string; readonly name: string }
   | { readonly type: "claimableBalance"; readonly balanceIdHex: string }
   | {
@@ -281,6 +307,60 @@ export function toSdkAsset(asset: IssuedAssetRef): Asset {
     const detail = error instanceof Error ? error.message : String(error);
     throw new InvalidInputError(`Invalid issued asset: ${detail}`);
   }
+}
+
+function toPoolReserveAsset(asset: ClassicAssetRef): Asset {
+  assertRuntimeObject(asset, "Pool reserve asset is required.");
+  if (asset.type === "native") return Asset.native();
+  return toSdkAsset(asset);
+}
+
+function poolIdHex(value: string): string {
+  if (typeof value !== "string" || !/^[0-9a-fA-F]{64}$/.test(value)) {
+    throw new InvalidInputError("Pool ID must be 32 hexadecimal bytes.");
+  }
+  return value.toLowerCase();
+}
+
+/** Resolve protocol ordering and the constant-product pool ID using the SDK.
+ * @see https://developers.stellar.org/docs/learn/fundamentals/liquidity-on-stellar-sdex-liquidity-pools
+ */
+export function deriveLiquidityPoolIdentity(first: ClassicAssetRef, second: ClassicAssetRef): {
+  readonly poolId: string; readonly assetA: ClassicAssetRef; readonly assetB: ClassicAssetRef; readonly fee: number;
+} {
+  const firstAsset = toPoolReserveAsset(first);
+  const secondAsset = toPoolReserveAsset(second);
+  const order = Asset.compare(firstAsset, secondAsset);
+  if (order === 0) throw new InvalidInputError("Pool reserve assets must differ.");
+  const [assetA, assetB] = order < 0 ? [firstAsset, secondAsset] : [secondAsset, firstAsset];
+  const [refA, refB] = order < 0 ? [first, second] : [second, first];
+  const fee = LiquidityPoolFeeV18;
+  const poolId = Buffer.from(getLiquidityPoolId("constant_product", { assetA, assetB, fee })).toString("hex");
+  return { poolId, assetA: refA, assetB: refB, fee };
+}
+
+export function buildPoolShareTrustlineLedgerKeyXdr(accountId: string, poolId: string): xdr.LedgerKey {
+  assertValidPublicKey(accountId);
+  return xdr.LedgerKey.trustline(new xdr.LedgerKeyTrustLine({
+    accountId: Keypair.fromPublicKey(accountId).xdrPublicKey(),
+    asset: new LiquidityPoolId(poolIdHex(poolId)).toXdrObject(),
+  }));
+}
+
+/** Build an exact RPC ledger key for a pool share trustline. */
+export function buildPoolShareTrustlineLedgerKeyBase64(accountId: string, poolId: string): string {
+  return buildPoolShareTrustlineLedgerKeyXdr(accountId, poolId).toXdr("base64");
+}
+
+export function buildLiquidityPoolLedgerKeyXdr(poolId: string): xdr.LedgerKey {
+  return xdr.LedgerKey.liquidityPool(new xdr.LedgerKeyLiquidityPool({
+    liquidityPoolId: xdr.PoolId.fromXdrObject(Buffer.from(poolIdHex(poolId), "hex")),
+  }));
+}
+
+/** Build an exact RPC ledger key for a liquidity pool. */
+export function buildLiquidityPoolLedgerKeyBase64(poolId: string): string {
+  return buildLiquidityPoolLedgerKeyXdr(poolId).toXdr("base64");
 }
 
 function toDurabilityXdr(durability: ContractDataDurability): xdr.ContractDataDurability {
@@ -613,6 +693,10 @@ export function decodeLedgerKeyBase64(keyBase64: string): DecodedLedgerKey {
           accountId: encodePublicKeyXdr(key.value.accountId),
         };
       case "trustline":
+        if (key.value.asset.type === "assetTypePoolShare") {
+          return { type: "poolShareTrustline", accountId: encodePublicKeyXdr(key.value.accountId),
+            poolId: key.value.asset.value.toXdr("hex") };
+        }
         return {
           type: "trustline",
           accountId: encodePublicKeyXdr(key.value.accountId),
@@ -631,6 +715,8 @@ export function decodeLedgerKeyBase64(keyBase64: string): DecodedLedgerKey {
           type: "claimableBalance",
           balanceIdHex: key.value.balanceId.toXdr("hex"),
         };
+      case "liquidityPool":
+        return { type: "liquidityPool", poolId: key.value.liquidityPoolId.toXdr("hex") };
       case "contractData":
         return {
           type: "contractData",
@@ -689,6 +775,28 @@ export function decodeTrustlineEntryXdr(entry: xdr.TrustLineEntry): DecodedTrust
   } catch (error) {
     throw wrapDecodeError("TrustLineEntry", error);
   }
+}
+
+export function decodePoolShareTrustlineEntryXdr(entry: xdr.TrustLineEntry): DecodedPoolShareTrustlineEntry {
+  if (entry.asset.type !== "assetTypePoolShare") throw new InvalidInputError("Expected a pool share trustline.");
+  return { type: "poolShareTrustline", accountId: encodePublicKeyXdr(entry.accountId),
+    poolId: entry.asset.value.toXdr("hex"), balanceStroops: entry.balance.toString(),
+    limitStroops: entry.limit.toString(), flags: entry.flags };
+}
+
+export function decodeLiquidityPoolEntryXdr(entry: xdr.LiquidityPoolEntry): DecodedLiquidityPoolEntry {
+  const body = entry.body.value;
+  const assetA = decodeClassicAssetXdr(body.params.assetA);
+  const assetB = decodeClassicAssetXdr(body.params.assetB);
+  const identity = deriveLiquidityPoolIdentity(assetA, assetB);
+  const poolId = entry.liquidityPoolId.toXdr("hex");
+  if (identity.poolId !== poolId || identity.fee !== body.params.fee ||
+      JSON.stringify(identity.assetA) !== JSON.stringify(assetA)) {
+    throw new InvalidInputError("Liquidity pool identity does not match its parameters.");
+  }
+  return { type: "liquidityPool", poolId, assetA, assetB, fee: body.params.fee,
+    reserveAStroops: body.reserveA.toString(), reserveBStroops: body.reserveB.toString(),
+    totalSharesStroops: body.totalPoolShares.toString(), trustlineCount: body.poolSharesTrustLineCount.toString() };
 }
 
 /**
@@ -904,7 +1012,10 @@ export function decodeLedgerEntryDataXdr(data: xdr.LedgerEntryData): DecodedLedg
       case "account":
         return decodeAccountEntryXdr(data.value);
       case "trustline":
-        return decodeTrustlineEntryXdr(data.value);
+        return data.value.asset.type === "assetTypePoolShare"
+          ? decodePoolShareTrustlineEntryXdr(data.value) : decodeTrustlineEntryXdr(data.value);
+      case "liquidityPool":
+        return decodeLiquidityPoolEntryXdr(data.value);
       case "data":
         return decodeDataEntryXdr(data.value);
       case "offer":

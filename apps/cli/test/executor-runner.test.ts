@@ -142,6 +142,8 @@ function reconciledView(plan: ExecutionPlan): readonly ReconciledPlanStep[] {
       case "trustlineFlags":
         return reconciled(step, "present", "none");
       case "sponsorshipRevocation":
+      case "poolShareTrustline":
+      case "poolOperation":
       case "clawback":
         return reconciled(step, "unknown", "none");
       case "offer":
