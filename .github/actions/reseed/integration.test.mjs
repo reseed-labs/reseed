@@ -37,7 +37,7 @@ test("hosted Testnet cannot target a missing or unprotected caller environment",
   assert.match(apply, /environment: reseed-testnet/);
   const predicate = /jq -e '([^']+)' > \/dev\/null/.exec(preflight)?.[1];
   assert.ok(predicate);
-  const rule = { type: "required_reviewers", reviewers: [{ type: "User", reviewer: { id: 17 } }] };
+  const rule = { type: "required_reviewers", prevent_self_review: true, reviewers: [{ type: "User", reviewer: { id: 17 } }] };
   const approved = { name: "reseed-testnet", protection_rules: [rule],
     deployment_branch_policy: { protected_branches: true, custom_branch_policies: false } };
   // Exercise the exact hosted predicate with synthetic API responses.
@@ -48,11 +48,63 @@ test("hosted Testnet cannot target a missing or unprotected caller environment",
   for (const invalid of [null, {}, { message: "Not Found" }, { ...approved, name: "other" },
     { ...approved, deployment_branch_policy: null },
     { ...approved, deployment_branch_policy: { protected_branches: false, custom_branch_policies: false } },
+    { ...approved, protection_rules: [{ ...rule, prevent_self_review: false }] },
+    { ...approved, protection_rules: [{ ...rule, prevent_self_review: undefined }] },
     { ...approved, protection_rules: [] }, { ...approved, protection_rules: [{ type: "wait_timer" }] },
     { ...approved, protection_rules: [{ ...rule, reviewers: [] }] },
     { ...approved, protection_rules: [{ ...rule, reviewers: [{ type: "User" }] }] }]) {
     assert.notEqual(check(invalid), 0);
   }
+});
+
+test("Testnet evidence may come only from the same completed manual workflow", () => {
+  const source = readFileSync(new URL("../../workflows/reseed-testnet.yml", import.meta.url), "utf8");
+  const body = /run: \|\n([\s\S]+?)\n {2}apply:/.exec(source)?.[1];
+  assert.ok(body);
+  const rule = { type: "required_reviewers", prevent_self_review: true,
+    reviewers: [{ type: "User", reviewer: { id: 17 } }] };
+  const environment = { name: "reseed-testnet", protection_rules: [rule],
+    deployment_branch_policy: { protected_branches: true, custom_branch_policies: false } };
+  const repo = { full_name: "owner/example" };
+  const prior = { workflow_id: 42, event: "workflow_dispatch", status: "completed",
+    repository: repo, head_repository: repo, head_branch: "main" };
+  // Run the checked-in shell and jq with an offline substitute for the three API reads.
+  const mock = [
+    "gh() {", 'case "$2" in',
+    '*/actions/runs/10) echo 42 ;;',
+    '*/actions/runs/9) echo "$PRIOR" ;;',
+    '*/environments/reseed-testnet) echo "$PROTECTION" ;;',
+    '*) return 2 ;;', "esac", "}",
+  ].join("\n");
+  const check = (overrides = {}, previous = prior) => spawnSync("bash", ["-c", mock + "\n" + body], {
+    env: { PATH: process.env.PATH, CALLER: repo.full_name, DEFAULT_BRANCH: "main", GITHUB_RUN_ID: "10",
+      GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", GITHUB_REF_PROTECTED: "true",
+      GITHUB_REF: "refs/heads/main", RESEED_REF: "a".repeat(40), RUN_ID: "9", INITIALIZE: "false",
+      PRIOR: JSON.stringify(previous), PROTECTION: JSON.stringify(environment), ...overrides },
+  }).status;
+  assert.equal(check(), 0);
+  assert.equal(check({ INITIALIZE: "true", RUN_ID: "" }), 0);
+  for (const override of [{ GITHUB_EVENT_NAME: "pull_request" }, { GITHUB_REF_PROTECTED: "false" },
+    { GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_REF: "refs/heads/feature" }, { RESEED_REF: "main" },
+    { INITIALIZE: "true" }, { RUN_ID: "" }, { RUN_ID: "10" }, { RUN_ID: "0" }, { RUN_ID: "bad" },
+    { PROTECTION: "{}" }]) assert.notEqual(check(override), 0, JSON.stringify(override));
+  for (const invalid of [{ event: "pull_request" }, { status: "in_progress" }, { workflow_id: 43 },
+    { head_branch: "other" }, { repository: {} }, { head_repository: {} }]) {
+    assert.notEqual(check({}, { ...prior, ...invalid }), 0);
+  }
+});
+
+test("smoke workflow defaults to validation with no automatic public trigger", () => {
+  const caller = readFileSync(new URL("../../workflows/testnet-smoke.yml", import.meta.url), "utf8");
+  assert.match(caller, /on:\n {2}workflow_dispatch:/);
+  assert.doesNotMatch(caller, /pull_request|push:|schedule:|secrets: inherit/);
+  assert.match(caller, /default: validate/);
+  assert.match(caller, /needs: validate\s+if: inputs.mode == 'initialize' \|\| inputs.mode == 'resume'/);
+  assert.match(caller, /reseed-ref: \$\{\{ github.sha \}\}/);
+  assert.match(caller, /"\$EXPECTED" == "\$GITHUB_SHA"/);
+  const fixture = JSON.parse(readFileSync(new URL("../../../examples/tutorials/hosted-testnet.json", import.meta.url), "utf8"));
+  assertSafeTestnetPlan({ manifest: fixture }, { network: "testnet", steps: [{ kind: "account" }, { kind: "dataEntry" }] });
+  assert.deepEqual(Object.keys(fixture), ["version", "network", "seed", "accounts", "dataEntries"]);
 });
 
 test("testnet execution permits only the declared fixture scope", () => {

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "network": "testnet",
+  "seed": { "mode": "env", "envVar": "RESEED_TEST_SEED", "testOnly": true },
+  "accounts": [
+    { "alias": "smoke", "source": "derived", "funding": { "method": "friendbot" } }
+  ],
+  "dataEntries": [
+    { "account": "smoke", "name": "reseed", "value": "hosted-test-only" }
+  ]
+}
