@@ -37,7 +37,7 @@ The returned `SetOptionsSafetyAssessment` includes `activeSignerCount` (excludin
    - `{ alias?, from: "<account-alias>", to: "<account-alias>", asset: "native" | "<asset-alias>", amount: "<positive-decimal>" }`.
 6. **`sacs[]`:**
    - `{ alias?, asset: "native" | "<asset-alias>", source?: "<account-alias>" }` (protocol-native Stellar Asset Contracts only).
-7. **[`offers[]`](../../docs/manifest-specification.md#413-offers-v2-only) (v2 only)** — Validates, resolves and plans managed buy, managed sell and passive sell declarations. Read-only reconciliation accepts results bound to recorded attempts through `verifiedOfferResults` and reads the exact standing entry. Missing, changed or filled offers remain unknown and produce no action. The CLI blocks execution of manifests containing offers.
+7. **[`offers[]`](../../docs/manifest-specification.md#413-offers-v2-only) (v2 only)** — Validates, resolves and plans managed buy, managed sell and passive sell declarations. Read-only reconciliation accepts results bound to recorded attempts through `verifiedOfferResults` and reads the exact standing entry. Missing, changed or filled offers remain unknown and produce no action. The CLI requires explicit payment authorization and matching transaction evidence for managed offers.
 
 ## Validation & Reference Resolution Rules
 
@@ -77,7 +77,7 @@ Produces deterministic `ManifestDiagnostic` entries for `[schema:UNSUPPORTED_VER
 - **Ledger-as-Truth reconciler (`reconciler.ts`):** Consumes a read-only `LedgerStateReader` (satisfied structurally by `@reseed/stellar`'s `StellarRpcClient`) and classifies each plan step as `present`, `missing`, `drifted`, or `unknown` without ever signing or submitting transactions (`signed: false`, `submitted: false`).
   - Missing `env` root seeds or failing/incomplete RPC lookups (including `getNetwork`, `getLatestLedger`, or `getHealth`) always produce `unknown` rather than `missing`.
   - Both native XLM and issued-asset `payments[]` are classified as `unknown` with `PAYMENT_UNVERIFIABLE` and never emit automatic `payment` actions, because current ledger entry balances cannot prove whether specific transfers occurred without transaction history or a durable idempotency mechanism.
-  - `account.options.inflationDest` is reported as `unknown` with diagnostic `UNOBSERVABLE_INFLATION_DEST` because drift comparison for `inflationDest` is not yet implemented in the reconciler (see backlog item 023), even though the `@reseed/stellar` DTO decodes the field.
+  - The reconciler compares `inflationDest` against the decoded account field. An unresolved destination remains unknown. See [ADR-0010](../../docs/adr/0010-signer-convergence.md).
 - **Network reset detection (`reset-detector.ts`):** Compares optional `previousCheckpoint` against current `getNetwork`, `getLatestLedger`, and `getHealth` observations (`detectNetworkReset` / `inspectNetworkForReset`).
   - Returns `conflicting_history_detected` on same-sequence ledger hash divergence (`LEDGER_HASH_DIVERGENCE`) and `suspected_reset` on sequence regression with forward `closeTime` (`SEQUENCE_REGRESSION_FORWARD_TIME`), while keeping absent baselines, minor lag regressions without forward `closeTime`, failed essential RPC observations (`RPC_OBSERVATION_INCOMPLETE`), and missing accounts/contracts `inconclusive` / `not_detected`.
   - Optional `getHealth` failures do not discard usable `getNetwork` and `getLatestLedger` observations (`RPC_HEALTH_UNAVAILABLE` warning).
