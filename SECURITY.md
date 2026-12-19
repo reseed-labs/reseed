@@ -11,8 +11,10 @@ Reseed is a developer tool awaiting its first stable release for Stellar `quicks
 | Pre-1.0 tags and branches | No |
 
 Security fixes are applied to `main` only. Older tags and long-lived branches
-are not supported. The [maintainer guide](docs/maintainer-guide.md) describes
-how future support windows and deprecations are announced.
+are not supported. At stable launch, support will cover the latest minor release of each explicitly
+supported major version. The launch announcement will name those major versions.
+Changes to the support window require an owner decision and public notice.
+The [maintainer guide](docs/maintainer-guide.md) explains the transition and deprecation policy.
 
 ## Reporting a vulnerability
 
