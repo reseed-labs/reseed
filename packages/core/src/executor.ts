@@ -600,6 +600,7 @@ export const EXECUTOR_ACTION_KINDS = [
   "clawback",
   "sponsor",
   "revokeSponsorship",
+  "poolOperation",
 ] as const;
 
 export type ExecutorActionKind = (typeof EXECUTOR_ACTION_KINDS)[number];
@@ -1226,6 +1227,9 @@ function parseAttemptRecord(
   }
   if (stepKind !== undefined && stepKind !== "payment" && payment !== undefined) {
     pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.payment`, "Only payment attempts may carry payment evidence details.");
+  }
+  if (stepKind !== undefined && actionKind !== undefined && (stepKind === "poolOperation") !== (actionKind === "poolOperation")) {
+    pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.actionKind`, "Pool attempts require a pool step and action.");
   }
   if (stepKind !== undefined && actionKind !== undefined && (stepKind === "clawback") !== (actionKind === "clawback")) {
     pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.actionKind`, "Clawback attempts require a clawback step and action.");
@@ -1966,6 +1970,7 @@ export interface ScheduleExecutionWavesInput {
   readonly authorizedClawbackSteps?: ReadonlySet<string>;
   readonly authorizedSponsorshipRevocations?: ReadonlySet<string>;
   readonly authorizedSponsorshipSteps?: ReadonlySet<string>;
+  readonly authorizedPoolSteps?: ReadonlySet<string>;
   readonly plan: ExecutionPlan;
   readonly reconciliation: ExecutorReconciliationView;
   /**
@@ -2122,6 +2127,21 @@ export function scheduleExecutionWaves(
       } else {
         diagnostics.push(createExecutorDiagnostic("EXECUTOR_UNACTIONABLE_RESOURCE", "error",
           `Sponsorship revocation "${step.id}" requires verified history and payment opt-in.`,
+          { stepId: step.id, path: step.path, blocksRun: true }));
+        decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
+          actionKind: reconciled.action.kind, disposition: "blocked", blockReason: "EXECUTOR_UNACTIONABLE_RESOURCE" });
+      }
+      continue;
+    }
+
+    if (step.kind === "poolOperation" && reconciled.status !== "present") {
+      if (input.authorizedPoolSteps?.has(step.id) && input.policy.allowPayments &&
+          reconciled.action.kind === "poolOperation" && reconciled.status === "missing") {
+        decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
+          actionKind: reconciled.action.kind, disposition: "execute" });
+      } else {
+        diagnostics.push(createExecutorDiagnostic("EXECUTOR_UNACTIONABLE_RESOURCE", "error",
+          `Pool step "${step.id}" requires payment opt-in and verified attempt-history authorization.`,
           { stepId: step.id, path: step.path, blocksRun: true }));
         decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
           actionKind: reconciled.action.kind, disposition: "blocked", blockReason: "EXECUTOR_UNACTIONABLE_RESOURCE" });

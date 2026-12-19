@@ -1,3 +1,4 @@
+import { resolvePoolIntent } from "./pool-evidence.js";
 import { resolveClawbackIntent } from "./clawback-evidence.js";
 /**
  * Deterministic action-to-request mapping for P2-3 execution (Task 2).
@@ -72,6 +73,7 @@ import {
   type BuildBumpSequenceTxInput,
   type BuildChangeTrustTxInput,
   type BuildPoolShareTrustTxInput,
+  type BuildPoolOperationTxInput,
   type BuildClaimClaimableBalanceTxInput,
   type BuildCreateAccountTxInput,
   type BuildCreateClaimableBalanceTxInput,
@@ -199,6 +201,7 @@ export interface ExecutionRequestMappingContext {
   readonly authorizedClawbackSteps?: ReadonlySet<string>;
   readonly authorizedSponsorshipRevocations?: ReadonlyMap<string, SponsorshipTarget>;
   readonly authorizedSponsorshipSteps?: ReadonlySet<string>;
+  readonly authorizedPoolSteps?: ReadonlySet<string>;
   readonly authorizedOfferCreates?: ReadonlySet<string>;
   readonly feeStroops?: string | number;
   readonly timeoutSeconds?: number;
@@ -255,6 +258,8 @@ export interface SetOptionsConvergenceRequestInput {
 }
 
 export type ExecutionRequest =
+  | (BaseExecutionRequest & { readonly kind: "poolOperation"; readonly actionKind: "poolOperation";
+      readonly allowPayments: true; readonly request: BuildPoolOperationTxInput })
   | (BaseExecutionRequest & { readonly kind: "poolShareTrust"; readonly actionKind: "establishTrustline";
       readonly request: BuildPoolShareTrustTxInput })
   | (BaseExecutionRequest & {
@@ -692,7 +697,7 @@ function assertRecognizedStatusAction(
         ((status === "present" || status === "unknown") && action === "none");
       break;
     case "poolOperation":
-      allowed = false;
+      allowed = status === "missing" && action === "poolOperation" || status === "present" && action === "none";
       break;
     case "account":
       allowed =
@@ -1215,8 +1220,16 @@ function mapStep(
           first: resolveClassicAsset(context, step, pool.firstAsset), second: resolveClassicAsset(context, step, pool.secondAsset),
           ...(step.trustline.limit !== undefined ? { limit: step.trustline.limit } : {}), ...options } }]);
     }
-    case "poolOperation":
-      return fail("NOT_EXECUTABLE", "Pool execution requires verified evidence.", step);
+    case "poolOperation": {
+      if (context.allowPayments !== true) return fail("PAYMENT_OPT_IN_REQUIRED", "Pool operations require payment authorization.", step);
+      assertConsistentAction(step, reconciled, "poolOperation");
+      const intent = resolvePoolIntent(step, context.addresses);
+      if (!context.authorizedPoolSteps?.has(step.id) || intent === undefined)
+        return fail("NOT_EXECUTABLE", "Pool operation requires verified attempt-history authorization.", step);
+      return withStepMetadata([{ stepId: step.id, path: step.path, kind: "poolOperation", actionKind: "poolOperation",
+        allowPayments: true, request: { network: context.network, operation: intent.operation,
+          sourceAccount: resolveSourceAccount(context, step, step.operation.account, "pool account", allocation), ...options } }]);
+    }
     case "clawback": {
       if (context.allowPayments !== true) return fail("PAYMENT_OPT_IN_REQUIRED", "Clawbacks require payment authorization.", step);
       assertConsistentAction(step, reconciled, "clawback");

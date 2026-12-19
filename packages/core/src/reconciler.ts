@@ -189,7 +189,8 @@ export type PlannedActionKind =
   | "setTrustlineFlags"
   | "revokeSponsorship"
   | "sponsor"
-  | "clawback";
+  | "clawback"
+  | "poolOperation";
 
 export interface ReconciliationAction {
   readonly kind: PlannedActionKind;
@@ -238,6 +239,8 @@ export interface ReconcileExecutionPlanOptions {
   readonly completedSponsorshipSteps?: ReadonlySet<string>;
   readonly authorizedClawbackSteps?: ReadonlySet<string>;
   readonly completedClawbackSteps?: ReadonlySet<string>;
+  readonly authorizedPoolSteps?: ReadonlySet<string>;
+  readonly completedPoolSteps?: ReadonlySet<string>;
   readonly confirmedClaimableBalanceSteps?: ReadonlySet<string>;
   readonly claimableCreationTimes?: ReadonlyMap<string, number>;
   /** Results bound to recorded attempts by the caller using bindOfferEvidence.
@@ -1189,8 +1192,15 @@ export async function reconcileExecutionPlan(
         break;
       }
       case "poolOperation":
-        status = "unknown";
-        reasons.push("Pool execution requires exact pool identity and verified transaction evidence.");
+        if (options.completedPoolSteps?.has(step.id)) {
+          status = "present";
+          reasons.push("Recorded pool operation was verified as successful.");
+        } else if (options.authorizedPoolSteps?.has(step.id)) {
+          status = "missing";
+          action = stepAction(step, "poolOperation", "Execute the authorized pool operation.");
+        } else {
+          reasons.push("Pool execution requires verified transaction evidence.");
+        }
         break;
       case "clawback":
         if (options.completedClawbackSteps?.has(step.id)) {
