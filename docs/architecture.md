@@ -137,3 +137,8 @@ CLI-adoption follow-up.
 - Suites and local recovery: the Testing & Troubleshooting guide
   (`docs/testing-and-troubleshooting.md`, landing with its Phase 5 PR) ·
   [Quickstart & CI Guide](quickstart-ci.md)
+# Clawback transaction primitives
+
+The Stellar package can build unsigned `clawback` and `clawbackClaimableBalance` operations. Both require `allowPayments` when signing, submitting, or building a multi-operation transaction. The manifest and CLI do not yet expose these operations. A clawback burns assets and requires the issuer as the operation source. Claimable balance clawback requires the exact balance ID.
+
+See the [Stellar clawback guide](https://developers.stellar.org/docs/build/guides/transactions/clawbacks) for protocol requirements.

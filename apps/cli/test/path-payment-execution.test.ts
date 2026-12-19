@@ -224,6 +224,7 @@ describe("path payment adapter preparation (ADR-0011 T2)", () => {
     const signedSend = signTransactionInMemory({
       network: "testnet",
       transactionXdr: builtSend.transactionXdr,
+      allowPayments: true,
       signers: [{ kind: "derived", alias: "sender", rootSeed: TEST_ONLY_ROOT_SEED }],
     });
     expect(preparedSend.txHash).toBe(signedSend.txHash);
@@ -246,6 +247,7 @@ describe("path payment adapter preparation (ADR-0011 T2)", () => {
     const signedReceive = signTransactionInMemory({
       network: "testnet",
       transactionXdr: builtReceive.transactionXdr,
+      allowPayments: true,
       signers: [{ kind: "derived", alias: "sender", rootSeed: TEST_ONLY_ROOT_SEED }],
     });
     vi.useRealTimers();

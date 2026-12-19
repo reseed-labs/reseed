@@ -98,6 +98,8 @@ const UTF8_ENCODER = new TextEncoder();
 
 export type ClassicOperationType =
   | OfferOperationInput["kind"]
+  | "clawback"
+  | "clawbackClaimableBalance"
   | "createAccount"
   | "setOptions"
   | "changeTrust"
@@ -265,6 +267,22 @@ export interface BuildClaimClaimableBalanceTxInput extends BaseTransactionBuildO
   readonly operationSource?: string;
 }
 
+export type ClawbackOperationInput =
+  | {
+      readonly kind: "clawback";
+      readonly asset: IssuedAssetRef;
+      readonly from: string;
+      readonly amount: string;
+      readonly operationSource?: string;
+    }
+  | {
+      readonly kind: "clawbackClaimableBalance";
+      readonly balanceIdHex: string;
+      readonly operationSource?: string;
+    };
+
+export type BuildClawbackTxInput = BaseTransactionBuildOptions & ClawbackOperationInput;
+
 export interface BuildManageDataTxInput extends BaseTransactionBuildOptions {
   /** Data entry name (`0..64` UTF-8 bytes at this layer; ADR-0008 D3). */
   readonly name: string;
@@ -366,6 +384,7 @@ export interface CreateClaimableBalanceTransactionResult extends UnsignedTransac
  */
 export type ClassicOperationInput =
   | OfferOperationInput
+  | ClawbackOperationInput
   | ({ readonly kind: "createAccount" } & Omit<BuildCreateAccountTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "setOptions" } & Omit<BuildSetOptionsTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "changeTrust" } & Omit<BuildChangeTrustTxInput, keyof BaseTransactionBuildOptions>)
@@ -1178,6 +1197,49 @@ function preparePaymentOperation(
   };
 }
 
+/**
+ * Clawback burns an issued asset or an entire claimable balance.
+ * https://developers.stellar.org/docs/build/guides/transactions/clawbacks
+ */
+function prepareClawbackOperation(
+  input: ClawbackOperationInput,
+  transactionSource: string,
+): PreparedOperation {
+  if (!["clawback", "clawbackClaimableBalance"].includes(input.kind)) {
+    throw new InvalidInputError("Expected a clawback operation.");
+  }
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+  const source = operationSourceAccount ?? transactionSource;
+  const sourceOption = operationSourceAccount === undefined ? {} : { source: operationSourceAccount };
+  let operation: xdr.Operation;
+  if (input.kind === "clawback") {
+    const asset = toSdkAsset(input.asset);
+    if (input.asset.issuer !== source) {
+      throw new InvalidInputError("Clawback source must be the asset issuer.");
+    }
+    assertValidPublicKey(input.from, "Clawback account");
+    const amount = parseStellarAmountString(input.amount, { allowZero: false, label: "clawback amount" });
+    operation = Operation.clawback({ asset, from: input.from, amount, ...sourceOption });
+  } else {
+    parseClaimableBalanceIdHex(input.balanceIdHex);
+    operation = Operation.clawbackClaimableBalance({ balanceId: input.balanceIdHex, ...sourceOption });
+  }
+  return { operation, ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}) };
+}
+
+/** Build an unsigned clawback transaction without submitting it. */
+export async function buildClawbackTransaction(input: BuildClawbackTxInput): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "Clawback input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = prepareClawbackOperation(input, input.sourceAccount.accountId);
+  const sourceAccount = await resolveSourceAccount(network, input.sourceAccount);
+  return buildUnsignedSingleOpTransaction({
+    network, passphrase, sourceAccount, operationType: input.kind, ...prepared, feeStroops, timeoutSeconds,
+  });
+}
+
 /** Maximum intermediate assets in an explicit path (official docs: paths of length 5 or shorter). */
 const MAX_PATH_ASSETS = 5;
 
@@ -1203,6 +1265,12 @@ function preparePath(
 /** Shared across batch preparation and decoded-envelope policy checks. */
 export function isOfferOperationType(kind: string): kind is OfferOperationInput["kind"] {
   return kind === "manageSellOffer" || kind === "manageBuyOffer" || kind === "createPassiveSellOffer";
+}
+
+/** Operations that move or burn value require explicit authorization. */
+export function requiresValueMovementOptIn(kind: string): boolean {
+  return isOfferOperationType(kind) || kind === "payment" || kind === "pathPaymentStrictSend" ||
+    kind === "pathPaymentStrictReceive" || kind === "clawback" || kind === "clawbackClaimableBalance";
 }
 
 // Buy price is selling units per unit bought. Sell and passive price is
@@ -1693,6 +1761,10 @@ function prepareClassicOperation(
 } {
   assertRuntimeObject(op, `Operation at index ${String(index)} must be a non-null object.`);
   switch (op.kind) {
+    case "clawback":
+    case "clawbackClaimableBalance":
+      if (txSourceAccountId === undefined) throw new InvalidInputError("Transaction source is required.");
+      return { kind: op.kind, prepared: prepareClawbackOperation(op, txSourceAccountId) };
     case "createAccount":
       return { kind: "createAccount", prepared: prepareCreateAccountOperation(op) };
     case "setOptions":
@@ -1790,12 +1862,7 @@ export async function buildClassicOperationsTransaction(
       index,
       input.sourceAccount.accountId,
     );
-    if (
-      isOfferOperationType(kind) ||
-      kind === "payment" ||
-      kind === "pathPaymentStrictSend" ||
-      kind === "pathPaymentStrictReceive"
-    ) {
+    if (requiresValueMovementOptIn(kind)) {
       hasPayment = true;
     }
     operationTypes.push(kind);

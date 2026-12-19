@@ -9,6 +9,7 @@ import {
   type RpcSourceAccountProvider,
   type SupportedNetwork,
 } from "../src/index.js";
+import { decodeClassicTransactionEnvelopeInternal } from "../src/signing.js";
 
 // Test-only ephemeral accounts (never funded or committed).
 const SOURCE_ID = Keypair.random().publicKey();
@@ -167,6 +168,17 @@ describe("path payment mainnet refusal (ADR-0011 T2)", () => {
 });
 
 describe("path payment multi-operation gating (ADR-0011 D3)", () => {
+  it("requires payment opt-in when validating a path payment for signing or submission", async () => {
+    const built = await buildPathPaymentStrictSendTransaction({
+      network: "quickstart", sourceAccount: snapshotSource, sendAsset: { type: "native" },
+      sendAmount: "10", destination: DEST_ID, destAsset: USDC, destMin: "1",
+    });
+    for (const operationContext of ["sign", "submit"] as const) {
+      const envelope = { network: "quickstart" as const, envelopeBase64: built.transactionXdr, label: "test", requireSigned: false, operationContext };
+      expect(() => decodeClassicTransactionEnvelopeInternal({ ...envelope, allowPayments: undefined })).toThrow();
+      expect(() => decodeClassicTransactionEnvelopeInternal({ ...envelope, allowPayments: true })).not.toThrow();
+    }
+  });
   it("requires allowPayments for batches containing path payments", async () => {
     const operations = [
       {
