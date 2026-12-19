@@ -1,4 +1,5 @@
 import { Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
+import { isOfferOperationType } from "./transactions.js";
 import { withDerivedEd25519KeypairInternal } from "./derivation.js";
 import {
   ExternalSignerUnsupportedError,
@@ -67,7 +68,7 @@ export interface SignTransactionInput {
   readonly transactionXdr: string;
   /** Non-empty signer list (`"external"` signers fail fast before signing). */
   readonly signers: readonly TransactionSignerInput[];
-  /** Explicit opt-in required per ADR-0007 D3 when decoded operations include `"payment"`. */
+  /** Explicit opt-in required per ADR-0007 D3 when decoded operations include a payment or offer. */
   readonly allowPayments?: boolean;
 }
 
@@ -106,7 +107,7 @@ export interface SubmitSignedTransactionInput {
   /** Base64-encoded signed classic `TransactionEnvelope` XDR string. */
   readonly signedTransactionXdr: string;
   /**
-   * Explicit opt-in required per ADR-0007 D3 when decoded operations include `"payment"`.
+   * Explicit opt-in required per ADR-0007 D3 when decoded operations include a payment or offer.
    * Independently enforced before `sendTransaction` even when signed externally.
    */
   readonly allowPayments?: boolean;
@@ -350,7 +351,7 @@ export function decodeClassicTransactionEnvelopeInternal(params: {
   }
 
   const operationTypes = decoded.operations.map((op) => op.type);
-  const hasPayment = operationTypes.includes("payment");
+  const hasPayment = operationTypes.some((kind) => kind === "payment" || isOfferOperationType(kind));
   if (hasPayment && params.allowPayments !== true) {
     throw new PaymentOptInRequiredError(params.operationContext);
   }
@@ -463,7 +464,7 @@ export function extractEnvelopeBase64Internal(envelope: unknown): string | undef
  *
  * Security & correctness invariants:
  * - Refuses mainnet and unsupported networks before key derivation or decoding.
- * - Requires `allowPayments: true` whenever the decoded transaction includes a `payment`.
+ * - Requires `allowPayments: true` whenever the decoded transaction includes a payment or offer.
  * - Rejects `"external"` signers with {@link ExternalSignerUnsupportedError} (ADR-0006 D2).
  * - Zeroes mutable `ikm` and `derivedBytes` buffers via `.fill(0)` (best-effort only
  *   under JavaScript/V8 string & GC semantics; never claims full process memory erasure).

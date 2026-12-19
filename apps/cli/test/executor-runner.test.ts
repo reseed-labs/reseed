@@ -141,6 +141,7 @@ function reconciledView(plan: ExecutionPlan): readonly ReconciledPlanStep[] {
       case "bumpSequence":
       case "trustlineFlags":
         return reconciled(step, "present", "none");
+      case "offer":
       case "pathPayment":
         return reconciled(step, "unknown", "none");
     }

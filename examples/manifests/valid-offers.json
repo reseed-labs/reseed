@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "network": "quickstart",
+  "seed": { "mode": "env", "envVar": "RESEED_TEST_SEED", "testOnly": true },
+  "accounts": [
+    { "alias": "issuer", "source": "derived", "funding": { "method": "friendbot" } }
+  ],
+  "assets": [{ "alias": "sale", "code": "SALE", "issuer": "issuer" }],
+  "offers": [
+    {
+      "alias": "initial-sale",
+      "type": "manageSellOffer",
+      "seller": "issuer",
+      "selling": "sale",
+      "buying": "native",
+      "amount": "10",
+      "price": { "numerator": "1", "denominator": "2" },
+      "offerId": "0"
+    }
+  ]
+}

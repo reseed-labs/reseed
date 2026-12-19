@@ -28,6 +28,7 @@ function loadJson(relativePath: string): Obj {
 }
 
 const schema = loadJson("schemas/reseed.manifest.v1.schema.json");
+const schemaV2 = loadJson("schemas/reseed.manifest.v2.schema.json");
 const defs = asObj(schema["$defs"]);
 const rootProperties = asObj(schema["properties"]);
 
@@ -78,7 +79,7 @@ describe("published JSON Schema structure", () => {
   });
 
   it("pins version and the exact supported network enum", () => {
-    expect(asObj(rootProperties["version"])["const"]).toBe(RESEED_MANIFEST_VERSION);
+    expect(asObj(rootProperties["version"])["const"]).toBe(1);
     const networks = asArray(asObj(rootProperties["network"])["enum"]);
     expect(networks).toEqual([...SUPPORTED_NETWORKS]);
     for (const entry of networks) {
@@ -149,6 +150,70 @@ describe("published JSON Schema structure", () => {
   });
 });
 
+describe("manifest v2 JSON Schema", () => {
+  it("keeps the v1 root closed and reuses each shared definition offline", () => {
+    const properties = asObj(schemaV2["properties"]);
+    expect(RESEED_MANIFEST_VERSION).toBe(2);
+    expect(schemaV2["$schema"]).toBe(schema["$schema"]);
+    expect(schemaV2["required"]).toEqual(schema["required"]);
+    expect(schemaV2["additionalProperties"]).toBe(false);
+    expect(rootProperties).not.toHaveProperty("offers");
+    expect(Object.keys(properties).sort()).toEqual([...Object.keys(rootProperties), "offers"].sort());
+    expect(properties["version"]).toEqual({ const: RESEED_MANIFEST_VERSION });
+    for (const key of Object.keys(rootProperties)) {
+      if (key === "version") continue;
+      expect(properties[key]).toEqual({ $ref: `reseed.manifest.v1.schema.json#/properties/${key}` });
+    }
+    expect(properties["offers"]).toMatchObject({ type: "array", items: { $ref: "#/$defs/offer" } });
+    expect(validateManifestSchema(loadJson("examples/manifests/valid-offers.json")).ok).toBe(true);
+  });
+
+  it("requires exact price strings and a strict set of fields for each offer kind", () => {
+    const definitions = asObj(schemaV2["$defs"]);
+    const priceRef = { $ref: "#/$defs/priceComponent" };
+    expect(definitions["price"]).toMatchObject({
+      type: "object",
+      required: ["numerator", "denominator"],
+      additionalProperties: false,
+      properties: { numerator: priceRef, denominator: priceRef },
+    });
+    const id = new RegExp(String(asObj(definitions["offerId"])["pattern"]));
+    const price = new RegExp(String(asObj(definitions["priceComponent"])["pattern"]));
+    expect(id.test("0")).toBe(true);
+    expect(id.test("9223372036854775807")).toBe(true);
+    expect(price.test("0")).toBe(false);
+    expect(price.test("2147483647")).toBe(true);
+    for (const value of ["01", "-1", "0.5", "1e4", "1".repeat(20)]) {
+      expect(id.test(value)).toBe(false);
+      expect(price.test(value)).toBe(false);
+    }
+
+    const variants = asArray(asObj(definitions["offer"])["oneOf"]).map(asObj);
+    const fields = ["alias", "type", "seller", "selling", "buying", "price"];
+    const types = ["manageBuyOffer", "manageSellOffer", "createPassiveSellOffer"];
+    expect(variants.map((v) => asObj(asObj(v["properties"])["type"])["const"])).toEqual(types);
+    for (const variant of variants) {
+      const props = asObj(variant["properties"]);
+      const type = asObj(props["type"])["const"];
+      const key = type === "manageBuyOffer" ? "buyAmount" : "amount";
+      const passive = type === "createPassiveSellOffer";
+      const keys = [...fields, ...(passive ? [] : ["offerId"]), key].sort();
+      expect(variant["additionalProperties"]).toBe(false);
+      expect(Object.keys(props).sort()).toEqual(keys);
+      expect([...asArray(variant["required"])].sort()).toEqual(keys);
+      const positive = { $ref: "reseed.manifest.v1.schema.json#/$defs/amountPositive" };
+      if (passive) {
+        expect(props[key]).toEqual(positive);
+      } else {
+        expect(props["offerId"]).toEqual({ $ref: "#/$defs/offerId" });
+        expect(props[key]).toEqual({ $ref: "reseed.manifest.v1.schema.json#/$defs/amountNonNegative" });
+        expect(variant["if"]).toEqual({ properties: { offerId: { const: "0" } } });
+        expect(variant["then"]).toEqual({ properties: { [key]: positive } });
+      }
+    }
+  });
+});
+
 describe("valid-full example parity", () => {
   it("passes runtime schema validation and demonstrates every section", () => {
     const example = loadJson("examples/manifests/valid-full.json");
@@ -185,7 +250,7 @@ describe("invalid-manifest parity between schema and runtime", () => {
   });
 
   it("rejects unsupported versions in both", () => {
-    expectRuntimeReject(baseManifest({ version: 2 }), "UNSUPPORTED_VERSION");
+    expectRuntimeReject(baseManifest({ version: 3 }), "UNSUPPORTED_VERSION");
     expect(asObj(rootProperties["version"])["const"]).toBe(1);
   });
 

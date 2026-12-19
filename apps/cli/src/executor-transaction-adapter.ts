@@ -56,6 +56,7 @@ import {
   type UnmatchedPaymentHistoryAuthorization,
 } from "@reseed/core";
 import {
+  buildOfferTransaction,
   assertNotMainnetPassphrase,
   assertSupportedNetworkName,
   buildBumpSequenceTransaction,
@@ -85,6 +86,7 @@ import {
 } from "@reseed/stellar";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
+import { fingerprintOfferTerms, type OfferExecutionEvidence } from "./offer-evidence.js";
 import {
   applySetOptionsPayload,
   evaluateLedgerAuthorization,
@@ -192,9 +194,12 @@ type LocatedDecision =
       readonly found: true;
       readonly attemptId: string;
       readonly stage: TransactionAttemptEvidence["stage"];
+      readonly stepKind: TransactionAttemptEvidence["stepKind"];
+      readonly claimableBalanceIdHex?: string;
     };
 
 export interface ExecutorTransactionAdapterDeps {
+  readonly offerEvidence?: OfferExecutionEvidence;
   /** MUST match `plan.network`; cross-checked at construction. */
   readonly network: SupportedNetwork;
   /** Full execution plan (required by the mapper for payment identity binding). */
@@ -340,13 +345,31 @@ export function deriveNonPaymentAttemptIdentity(input: {
   ]);
   const occurrenceId = sha256Hex("reseed-nonpayment-occurrence-v2", [
     logicalIntentId,
-    input.step.path,
-    String(input.step.declarationIndex),
+    ...(input.step.kind === "offer" ? ["offer-alias"] : [
+      input.step.path, String(input.step.declarationIndex),
+    ]),
   ]);
   const effectiveOperationSource =
     input.built.operationSourceAccount ??
     request.request.operationSource ??
     input.built.sourceAccount;
+  if (request.kind === "offer") {
+    if (input.step.kind !== "offer" || effectiveOperationSource !== input.built.sourceAccount) {
+      return adapterFail("UNSUPPORTED_OPERATION", "Offer source must match the recorded seller.");
+    }
+    const offer = request.request;
+    return {
+      logicalIntentId,
+      occurrenceId,
+      payloadFingerprint: fingerprintOfferTerms({
+        network: input.network, alias: input.step.offer.alias, type: offer.kind,
+        seller: input.built.sourceAccount, selling: offer.selling, buying: offer.buying,
+        price: { numerator: String(offer.price.n), denominator: String(offer.price.d) },
+        offerId: offer.kind === "createPassiveSellOffer" ? "0" : offer.offerId,
+        amount: offer.kind === "manageBuyOffer" ? offer.buyAmount : offer.amount,
+      }),
+    };
+  }
   const payloadFields: string[] = [
     input.network,
     request.kind,
@@ -823,6 +846,8 @@ async function buildMappedRequest(
       return buildPathPaymentStrictSendTransaction(request.request);
     case "pathPaymentStrictReceive":
       return buildPathPaymentStrictReceiveTransaction(request.request);
+    case "offer":
+      return buildOfferTransaction(request.request);
     case "setTrustLineFlags":
       return buildSetTrustlineFlagsTransaction(request.request);
     case "deploySac":
@@ -962,6 +987,10 @@ export function createExecutorTransactionPortAdapter(
         ? { rpcSourceAccountProvider: deps.rpcSourceAccountProvider }
         : {}),
       allowPayments: input.allowPayments,
+      ...(deps.offerEvidence !== undefined ? {
+        authorizedOfferCreates: deps.offerEvidence.authorizedOfferCreates,
+        verifiedOfferResults: deps.offerEvidence.verifiedOfferTargets,
+      } : {}),
       ...(deps.paymentIdentities !== undefined
         ? { paymentIdentities: deps.paymentIdentities }
         : {}),
@@ -1026,13 +1055,12 @@ export function createExecutorTransactionPortAdapter(
     readonly paymentDetails?: PaymentEvidenceDetails;
     /**
      * Builder-predicted BalanceID for `createClaimableBalance` preparations
-     * (ADR-0009 D3/D5). Kept only in this in-process record; `observe()`
-     * cross-checks it against the result-derived BalanceID in the same
-     * process run. Durable evidence does not yet carry BalanceIDs.
+     * (ADR-0009 D3/D5). Persisted with intent and checked during observation.
      */
     readonly predictedBalanceIdHex?: string;
     /** True for path payments: value-moving, opt-in gated at submission. */
     readonly pathPayment?: true;
+    readonly offer?: { readonly targetId?: string };
   }
   const signedTransactionByPrepared = new WeakMap<
     ExecutorPreparedTransaction,
@@ -1437,6 +1465,10 @@ export function createExecutorTransactionPortAdapter(
         request.kind === "pathPaymentStrictReceive"
           ? { pathPayment: true as const }
           : {}),
+        ...(request.kind === "offer" ? { offer: {
+          ...(request.request.kind !== "createPassiveSellOffer" && request.request.offerId !== "0"
+            ? { targetId: request.request.offerId } : {}),
+        } } : {}),
       };
       signedTransactionByPrepared.set(prepared, signedRecord);
       signedTransactionByTxHash.set(signed.txHash.toLowerCase(), signedRecord);
@@ -1479,7 +1511,7 @@ export function createExecutorTransactionPortAdapter(
       try {
         await assertLiveNetwork(rpcClient);
         if (
-          (record.paymentDetails !== undefined || record.pathPayment === true) &&
+          (record.paymentDetails !== undefined || record.pathPayment === true || record.offer !== undefined) &&
           !input.allowPayments
         ) {
           adapterFail(
@@ -1487,6 +1519,13 @@ export function createExecutorTransactionPortAdapter(
             "Payment submission requires explicit allowPayments.",
             { blockedBasis: "payment_opt_in_required" },
           );
+        }
+        if (record.offer?.targetId !== undefined) {
+          const target = await rpcClient.getOffer?.(record.sourceAccount, record.offer.targetId);
+          if (target === undefined || target === null || target.sellerId !== record.sourceAccount ||
+              target.offerId !== record.offer.targetId) {
+            adapterFail("SUBMISSION_BLOCKED", "Verified offer target is no longer standing.");
+          }
         }
         // Ledger authorization reads happen outside the evidence lock.
         await evaluateAuthorization(record, rpcClient);
@@ -1501,6 +1540,22 @@ export function createExecutorTransactionPortAdapter(
                 attempt.logicalIntentId === identity.logicalIntentId &&
                 attempt.occurrenceId === identity.occurrenceId,
             );
+            if (record.offer !== undefined && (
+              !deps.offerEvidence?.authorizedOfferSteps.has(input.prepared.stepId) ||
+              sameIdentity.some((attempt) => attempt.stage === "terminal_failure") &&
+                deps.deliberatePaymentReauthorization !== true ||
+              deps.offerEvidence.authorizedOfferCreates.has(input.prepared.stepId) &&
+                history.attempts.some((attempt) => attempt.stepKind === "offer" &&
+                  attempt.sourceAccount === record.sourceAccount && deps.plan.stepById[attempt.stepId] === undefined)
+            )) {
+              return {
+                result: {
+                  ok: false as const,
+                  blockedBasis: "prior_attempt_blocking",
+                  message: "Offer submission requires current attempt-history authorization.",
+                },
+              };
+            }
             if (sameIdentity.some((attempt) => attempt.payloadFingerprint !== identity.payloadFingerprint)) {
               return {
                 result: {
@@ -1608,6 +1663,8 @@ export function createExecutorTransactionPortAdapter(
               stage: "intent_recorded",
               txHash: record.txHash,
               sourceAccount: record.sourceAccount,
+              ...(record.predictedBalanceIdHex !== undefined
+                ? { claimableBalanceIdHex: record.predictedBalanceIdHex } : {}),
               transactionSequence: record.transactionSequence,
               operationTypes: [...record.operationTypes],
               pollAttempts: 0,
@@ -1748,6 +1805,9 @@ export function createExecutorTransactionPortAdapter(
                     found: true as const,
                     attemptId: attempt.attemptId,
                     stage: attempt.stage,
+                    stepKind: attempt.stepKind,
+                    ...(attempt.claimableBalanceIdHex !== undefined
+                      ? { claimableBalanceIdHex: attempt.claimableBalanceIdHex } : {}),
                   },
           };
         })
@@ -1828,32 +1888,18 @@ export function createExecutorTransactionPortAdapter(
           );
         }
 
-        // ADR-0009 D5 double anchor: a successful createClaimableBalance
-        // observed in this process must carry the builder-predicted
-        // BalanceID in its result. Any mismatch (including a missing
-        // create result) downgrades the observation to a terminal failure
-        // instead of silently adopting a different entry identity.
-        const predictedForTx = signedTransactionByTxHash.get(normalizedHash)
-          ?.predictedBalanceIdHex;
-        if (
-          predictedForTx !== undefined &&
-          observation.outcome === "success" &&
-          observation.resultXdr !== undefined
-        ) {
-          const resultBalanceIdHex = decodeClaimableBalanceResultIdHex(
-            observation.resultXdr,
-          );
-          if (resultBalanceIdHex !== predictedForTx) {
+        // Compare the result with the ID persisted before submission. An
+        // unreadable or mismatched result remains ambiguous and cannot be retried.
+        const predictedForTx = located.claimableBalanceIdHex ??
+          signedTransactionByTxHash.get(normalizedHash)?.predictedBalanceIdHex;
+        if ((predictedForTx !== undefined || located.stepKind === "claimableBalance") && observation.outcome === "success") {
+          const resultId = observation.resultXdr !== undefined
+            ? decodeClaimableBalanceResultIdHex(observation.resultXdr) : undefined;
+          if (resultId !== predictedForTx) {
             observation = {
-              ...observation,
-              outcome: "failed",
-              ambiguous: false,
-              // Encode the adapter's terminal classification in the
-              // status/result fields so the evidence transition accepts it
-              // as a terminal failure; the diagnostic carries the detail.
-              getStatus: "FAILED",
-              resultCode: "txClaimableBalanceIdMismatch",
-              diagnostic: `Claimable balance ID mismatch: predicted ${predictedForTx}, result ${resultBalanceIdHex ?? "none"}.`,
+              network: observation.network, txHash: observation.txHash,
+              outcome: "unknown", ambiguous: true,
+              diagnostic: "Claimable balance result identity could not be established.",
             };
           }
         }
@@ -1896,6 +1942,8 @@ export function createExecutorTransactionPortAdapter(
             const transitioned = transitionAttempt(current, {
               stage: effectiveStage,
               outcome: effectiveOutcome,
+              ...(current.stepKind === "claimableBalance" && effectiveStage === "success" && observation.createdAt !== undefined
+                ? { claimableCreatedAt: observation.createdAt } : {}),
               ...(observation.getStatus !== undefined ? { getStatus: observation.getStatus } : {}),
               ...(observation.resultCode !== undefined
                 ? { resultCode: observation.resultCode }

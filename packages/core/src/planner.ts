@@ -22,6 +22,7 @@ import {
   type ResolvedClaimableClaim,
   type ResolvedIssuedAsset,
   type ResolvedManifest,
+  type ResolvedOffer,
   type ResolvedPathPayment,
   type ResolvedPayment,
   type ResolvedSacDeclaration,
@@ -40,6 +41,7 @@ export type ExecutionPlanStepKind =
   | "sac"
   | "payment"
   | "pathPayment"
+  | "offer"
   | "claimableBalance"
   | "claimableClaim";
 
@@ -54,6 +56,7 @@ const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
   sac: 7,
   payment: 8,
   pathPayment: 9,
+  offer: 12,
   claimableBalance: 10,
   claimableClaim: 11,
 };
@@ -140,6 +143,16 @@ export interface PathPaymentPlanStep {
   readonly pathPayment: ResolvedPathPayment;
 }
 
+export interface OfferPlanStep {
+  readonly id: string;
+  readonly kind: "offer";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly offer: ResolvedOffer;
+}
+
 export interface ClaimableBalancePlanStep {
   readonly id: string;
   readonly kind: "claimableBalance";
@@ -189,6 +202,7 @@ export type ExecutionPlanStep =
   | SacPlanStep
   | PaymentPlanStep
   | PathPaymentPlanStep
+  | OfferPlanStep
   | ClaimableBalancePlanStep
   | ClaimableClaimPlanStep
   | BumpSequencePlanStep
@@ -230,6 +244,7 @@ type DraftStep = (
   | Omit<SacPlanStep, "wave" | "dependsOn">
   | Omit<PaymentPlanStep, "wave" | "dependsOn">
   | Omit<PathPaymentPlanStep, "wave" | "dependsOn">
+  | Omit<OfferPlanStep, "wave" | "dependsOn">
 ) & {
   readonly rawDeps: readonly string[];
 };
@@ -240,6 +255,11 @@ function finalizePlanStep(
   wave: number,
 ): ExecutionPlanStep {
   switch (draft.kind) {
+    case "offer":
+      return {
+        id: draft.id, kind: draft.kind, path: draft.path,
+        declarationIndex: draft.declarationIndex, dependsOn, wave, offer: draft.offer,
+      };
     case "account":
       return {
         id: draft.id,
@@ -393,6 +413,10 @@ export function pathPaymentNodeId(index: number): string {
   return `path-payment:${String(index)}`;
 }
 
+export function offerNodeId(alias: string): string {
+  return `offer:${alias}`;
+}
+
 export function dataEntryNodeId(index: number): string {
   return `data:${String(index)}`;
 }
@@ -498,6 +522,7 @@ function operationSource(
     case "dataEntry": return [step.entry.account, "medium"];
     case "payment": return [step.payment.from, "medium"];
     case "pathPayment": return [step.pathPayment.from, "medium"];
+    case "offer": return [step.offer.seller, "medium"];
     case "sac": return [step.sac.source ?? firstAccount, "medium"];
     case "claimableBalance": return [firstAccount, "medium"];
   }
@@ -827,6 +852,32 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
     });
   }
 
+  // Offer assets and seller trustlines must exist before the operation can execute.
+  for (const offer of canonical.offers) {
+    const path = `offers[${String(offer.index)}]`;
+    const deps = [accountNodeId(offer.seller)];
+    for (const field of ["selling", "buying"] as const) {
+      const ref = field === "selling" ? offer.resolvedSelling : offer.resolvedBuying;
+      if (ref.kind !== "issued") continue;
+      const asset = ref.asset;
+      deps.push(assetNodeId(asset.alias));
+      if (offer.seller === asset.issuer) continue;
+      const trustline = activeTrustlineIdByHolderAsset.get(`${offer.seller}->${asset.canonicalIdentity}`);
+      if (trustline === undefined) {
+        prerequisiteDiagnostics.push(createPlanDiagnostic(
+          "PLAN_MISSING_DEPENDENCY", `${path}.${field}`,
+          `Offer seller "${offer.seller}" must declare an active trustline for "${asset.alias}".`,
+        ));
+      } else {
+        deps.push(trustline);
+      }
+    }
+    draftSteps.push({
+      id: offerNodeId(offer.alias), kind: "offer", path,
+      declarationIndex: offer.index, rawDeps: deps, offer,
+    });
+  }
+
   // 6. Data entries depend on their target account (creation/funding first).
   for (const entry of canonical.dataEntries) {
     draftSteps.push({
@@ -1031,7 +1082,7 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
 /**
  * Validates, resolves, and builds a deterministic {@link ExecutionPlan} from a
  * raw manifest payload, throwing {@link ManifestValidationError} on schema/reference
- * errors or {@link PlanBuildError} on DAG dependency errors.
+ * errors or {@link PlanBuildError} on unsupported resources or DAG dependency errors.
  */
 export function validateAndBuildExecutionPlan(rawManifest: unknown): ExecutionPlan {
   const resolved = validateAndResolveManifest(rawManifest);

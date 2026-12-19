@@ -78,6 +78,8 @@ import {
   type BuildPathPaymentStrictReceiveTxInput,
   type BuildPathPaymentStrictSendTxInput,
   type BuildPaymentTxInput,
+  type BuildOfferTxInput,
+  type DecodedOfferResult,
   type BuildSetTrustlineFlagsTxInput,
   type ClassicAssetRef,
   type IssuedAssetRef,
@@ -115,7 +117,7 @@ export type ExecutionRequestMappingErrorCode =
  */
 const SAFE_STEP_ID_PATTERN = /^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$/;
 const SAFE_STEP_PATH_PATTERN =
-  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags|pathPayments)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
+  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags|pathPayments|offers)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
 
 function safeStepId(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 128 && SAFE_STEP_ID_PATTERN.test(value)
@@ -186,6 +188,10 @@ export interface ExecutionRequestMappingContext {
    * transactions (ADR-0009 D5). Required to map alias-reference claims.
    */
   readonly predictedClaimableBalanceIds?: ReadonlyMap<string, string>;
+  /** Verified result for an existing offer, bound to this exact step. */
+  readonly verifiedOfferResults?: ReadonlyMap<string, DecodedOfferResult>;
+  /** Create steps approved by the attempt-history scheduler. */
+  readonly authorizedOfferCreates?: ReadonlySet<string>;
   readonly feeStroops?: string | number;
   readonly timeoutSeconds?: number;
 }
@@ -241,6 +247,12 @@ export interface SetOptionsConvergenceRequestInput {
 }
 
 export type ExecutionRequest =
+  | (BaseExecutionRequest & {
+      readonly kind: "offer";
+      readonly actionKind: "offer";
+      readonly allowPayments: true;
+      readonly request: BuildOfferTxInput;
+    })
   | (BaseExecutionRequest & {
       readonly kind: "createAccount";
       readonly actionKind: "create";
@@ -681,6 +693,10 @@ function assertRecognizedStatusAction(
     case "pathPayment":
       allowed = status === "unknown" && action === "none";
       break;
+    case "offer":
+      allowed = (status === "missing" || status === "drifted") && action === "offer" ||
+        (status === "present" || status === "unknown") && action === "none";
+      break;
     case "dataEntry":
       allowed =
         ((status === "missing" || status === "drifted") &&
@@ -1077,6 +1093,40 @@ function mapStep(
   assertRecognizedStatusAction(step, reconciled);
 
   switch (step.kind) {
+    case "offer": {
+      if (context.allowPayments !== true) {
+        return fail("PAYMENT_OPT_IN_REQUIRED", "Offers require explicit payment authorization.", step);
+      }
+      assertConsistentAction(step, reconciled, "offer");
+      const offer = step.offer;
+      if (offer.type === "createPassiveSellOffer" || offer.offerId === "0") {
+        if (!context.authorizedOfferCreates?.has(step.id)) {
+          return fail("NOT_EXECUTABLE", "Offer creation requires attempt-history authorization.", step);
+        }
+      } else {
+        const proof = context.verifiedOfferResults?.get(step.id);
+        const seller = resolveAddress(context, step, offer.seller, "offer seller");
+        if (proof === undefined || proof.effect === "deleted" || proof.offer.sellerId !== seller ||
+            proof.offer.offerId !== offer.offerId) {
+          return fail("NOT_EXECUTABLE", "Offer target requires verified standing identity.", step);
+        }
+      }
+      const common = {
+        network: context.network,
+        sourceAccount: resolveSourceAccount(context, step, offer.seller, "offer seller", allocation),
+        selling: resolveClassicAsset(context, step, offer.resolvedSelling),
+        buying: resolveClassicAsset(context, step, offer.resolvedBuying),
+        price: { n: Number(offer.price.numerator), d: Number(offer.price.denominator) },
+        ...options,
+      };
+      const request: BuildOfferTxInput = offer.type === "manageBuyOffer"
+        ? { ...common, kind: offer.type, offerId: offer.offerId, buyAmount: offer.buyAmount }
+        : offer.type === "manageSellOffer"
+          ? { ...common, kind: offer.type, offerId: offer.offerId, amount: offer.amount }
+          : { ...common, kind: offer.type, amount: offer.amount };
+      return withStepMetadata([{ stepId: step.id, path: step.path, kind: "offer",
+        actionKind: "offer", allowPayments: true, request }]);
+    }
     case "dataEntry": {
       const expectedAction =
         step.entry.value === null

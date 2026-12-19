@@ -2,9 +2,9 @@
 
 Pure manifest schema, validation, cross-resource reference resolution, deterministic DAG planning, Ledger-as-Truth reconciliation, and network reset detection layer for **Reseed** (`zero @stellar/stellar-sdk` imports).
 
-## Manifest Format (`version: 1`)
+## Manifest Format
 
-- **Version:** `version: 1` (`RESEED_MANIFEST_VERSION`).
+- **Versions** — The parser preserves integer versions `1` and `2`. `RESEED_MANIFEST_VERSION` identifies the latest version (`2`).
 - **Supported networks:** `quickstart`, `testnet`, and `futurenet` exclusively (refuses `mainnet` / `pubnet` / `public`).
 - **Schema entrypoint:** `validateManifestSchema(raw)` / `parseManifestSchema(raw)`.
 - **Reference resolver entrypoint:** `resolveManifestReferences(manifest)` / `validateAndResolveManifest(raw)`.
@@ -37,6 +37,7 @@ The returned `SetOptionsSafetyAssessment` includes `activeSignerCount` (excludin
    - `{ alias?, from: "<account-alias>", to: "<account-alias>", asset: "native" | "<asset-alias>", amount: "<positive-decimal>" }`.
 6. **`sacs[]`:**
    - `{ alias?, asset: "native" | "<asset-alias>", source?: "<account-alias>" }` (protocol-native Stellar Asset Contracts only).
+7. **[`offers[]`](../../docs/manifest-specification.md#413-offers-v2-only) (v2 only)** — Validates, resolves and plans managed buy, managed sell and passive sell declarations. Read-only reconciliation accepts results bound to recorded attempts through `verifiedOfferResults` and reads the exact standing entry. Missing, changed or filled offers remain unknown and produce no action. The CLI blocks execution of manifests containing offers.
 
 ## Validation & Reference Resolution Rules
 
@@ -62,7 +63,7 @@ The returned `SetOptionsSafetyAssessment` includes `activeSignerCount` (excludin
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "network": "mainnet",
   "accounts": [{ "alias": "BadAlias", "source": "derived" }]
 }

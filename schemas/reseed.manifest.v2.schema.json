@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Reseed Manifest v2",
+  "description": "Keep the v1 schema beside this file. The runtime validator checks exact numeric limits, distinct assets, cross-resource references and uniqueness. Offers support validation only.",
+  "type": "object",
+  "required": ["version", "network", "accounts"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 2 },
+    "network": { "$ref": "reseed.manifest.v1.schema.json#/properties/network" },
+    "seed": { "$ref": "reseed.manifest.v1.schema.json#/properties/seed" },
+    "accounts": { "$ref": "reseed.manifest.v1.schema.json#/properties/accounts" },
+    "assets": { "$ref": "reseed.manifest.v1.schema.json#/properties/assets" },
+    "trustlines": { "$ref": "reseed.manifest.v1.schema.json#/properties/trustlines" },
+    "payments": { "$ref": "reseed.manifest.v1.schema.json#/properties/payments" },
+    "sacs": { "$ref": "reseed.manifest.v1.schema.json#/properties/sacs" },
+    "dataEntries": { "$ref": "reseed.manifest.v1.schema.json#/properties/dataEntries" },
+    "claimableBalances": { "$ref": "reseed.manifest.v1.schema.json#/properties/claimableBalances" },
+    "claimableClaims": { "$ref": "reseed.manifest.v1.schema.json#/properties/claimableClaims" },
+    "bumpSequences": { "$ref": "reseed.manifest.v1.schema.json#/properties/bumpSequences" },
+    "trustlineFlags": { "$ref": "reseed.manifest.v1.schema.json#/properties/trustlineFlags" },
+    "pathPayments": { "$ref": "reseed.manifest.v1.schema.json#/properties/pathPayments" },
+    "offers": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/offer" },
+      "description": "Any nonempty list blocks planning and execution for the entire manifest."
+    }
+  },
+  "$defs": {
+    "offerId": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]{0,18})$",
+      "description": "Use 0 to create. Positive IDs up to 9223372036854775807 identify an update or cancellation target."
+    },
+    "priceComponent": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,9}$",
+      "description": "Positive integer up to 2147483647, written without leading zeros."
+    },
+    "price": {
+      "type": "object",
+      "required": ["numerator", "denominator"],
+      "additionalProperties": false,
+      "properties": {
+        "numerator": { "$ref": "#/$defs/priceComponent" },
+        "denominator": { "$ref": "#/$defs/priceComponent" }
+      }
+    },
+    "offer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["alias", "type", "seller", "selling", "buying", "price", "offerId", "buyAmount"],
+          "additionalProperties": false,
+          "properties": {
+            "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+            "type": { "const": "manageBuyOffer" },
+            "seller": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+            "selling": { "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative" },
+            "buying": { "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative" },
+            "price": { "$ref": "#/$defs/price", "description": "Selling units per unit bought." },
+            "offerId": { "$ref": "#/$defs/offerId" },
+            "buyAmount": { "$ref": "reseed.manifest.v1.schema.json#/$defs/amountNonNegative" }
+          },
+          "if": { "properties": { "offerId": { "const": "0" } } },
+          "then": { "properties": { "buyAmount": { "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive" } } }
+        },
+        {
+          "type": "object",
+          "required": ["alias", "type", "seller", "selling", "buying", "price", "offerId", "amount"],
+          "additionalProperties": false,
+          "properties": {
+            "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+            "type": { "const": "manageSellOffer" },
+            "seller": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+            "selling": { "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative" },
+            "buying": { "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative" },
+            "price": { "$ref": "#/$defs/price", "description": "Buying units per unit sold." },
+            "offerId": { "$ref": "#/$defs/offerId" },
+            "amount": { "$ref": "reseed.manifest.v1.schema.json#/$defs/amountNonNegative" }
+          },
+          "if": { "properties": { "offerId": { "const": "0" } } },
+          "then": { "properties": { "amount": { "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive" } } }
+        },
+        {
+          "type": "object",
+          "required": ["alias", "type", "seller", "selling", "buying", "price", "amount"],
+          "additionalProperties": false,
+          "properties": {
+            "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+            "type": { "const": "createPassiveSellOffer" },
+            "seller": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+            "selling": { "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative" },
+            "buying": { "$ref": "reseed.manifest.v1.schema.json#/$defs/assetRefOrNative" },
+            "price": { "$ref": "#/$defs/price", "description": "Buying units per unit sold." },
+            "amount": { "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive" }
+          }
+        }
+      ]
+    }
+  }
+}

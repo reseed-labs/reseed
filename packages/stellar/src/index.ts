@@ -8,6 +8,7 @@
  */
 export const STELLAR_PACKAGE_BOUNDARY = "@reseed/stellar" as const;
 
+export { bindHistoricalOfferIdentity, bindOfferEvidence, type OfferEvidenceInput } from "./offer-evidence.js";
 export {
   ExternalSignerUnsupportedError,
   FriendbotRequestError,
@@ -56,6 +57,7 @@ export {
   buildContractDataLedgerKeyBase64,
   buildContractInstanceLedgerKeyBase64,
   buildDataLedgerKeyBase64,
+  buildOfferLedgerKeyBase64,
   buildTrustlineLedgerKeyBase64,
   decodeAccountEntryBase64,
   decodeClaimableBalanceEntryBase64,
@@ -63,6 +65,8 @@ export {
   decodeDataEntryBase64,
   decodeLedgerEntryDataBase64,
   decodeLedgerKeyBase64,
+  decodeOfferEntryBase64,
+  decodeOfferResultBase64,
   decodeTrustlineEntryBase64,
   type ClassicAssetRef,
   type ContractDataDurability,
@@ -79,6 +83,8 @@ export {
   type DecodedDataEntry,
   type DecodedLedgerEntryData,
   type DecodedLedgerKey,
+  type DecodedOfferEntry,
+  type DecodedOfferResult,
   type DecodedSignerType,
   type DecodedTrustlineEntry,
   type IssuedAssetRef,
@@ -130,6 +136,7 @@ export {
   buildCreateAccountTransaction,
   buildDeploySacTransaction,
   buildManageDataTransaction,
+  buildOfferTransaction,
   buildPathPaymentStrictReceiveTransaction,
   buildPathPaymentStrictSendTransaction,
   buildPaymentTransaction,
@@ -147,6 +154,8 @@ export {
   type BuildDeploySacTxInput,
   type BuildManageDataTxInput,
   type BuildMultiOperationTxInput,
+  type BuildOfferTxInput,
+  type OfferOperationInput,
   type BuildPathPaymentStrictReceiveTxInput,
   type BuildPathPaymentStrictSendTxInput,
   type BuildPaymentTxInput,

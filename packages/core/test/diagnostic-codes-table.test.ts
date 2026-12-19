@@ -59,6 +59,7 @@ const MANIFEST_SCHEMA_CODES: Record<ManifestSchemaDiagnosticCode, true> = {
   INVALID_BUMP_SEQUENCE: true,
   INVALID_TRUSTLINE_FLAGS: true,
   INVALID_PATH_PAYMENT: true,
+  INVALID_OFFER: true,
 };
 
 const MANIFEST_RESOLVER_CODES: Record<ManifestResolverDiagnosticCode, true> = {
@@ -71,6 +72,7 @@ const MANIFEST_RESOLVER_CODES: Record<ManifestResolverDiagnosticCode, true> = {
   DUPLICATE_DATA_ENTRY: true,
   DUPLICATE_CLAIMABLE_CLAIM: true,
   DUPLICATE_TRUSTLINE_FLAGS: true,
+  DUPLICATE_OFFER_TARGET: true,
   DUPLICATE_SIGNER: true,
   MISSING_REFERENCE: true,
   WRONG_RESOURCE_TYPE: true,
@@ -82,6 +84,7 @@ const PLAN_CODES: Record<PlanDiagnosticCode, true> = {
   PLAN_DEPENDENCY_CYCLE: true,
   PLAN_MISSING_DEPENDENCY: true,
   PLAN_INVALID_INPUT: true,
+  PLAN_UNSUPPORTED_RESOURCE: true,
 };
 
 const RECONCILER_CODES: Record<ReconcilerDiagnosticCode, true> = {
@@ -145,9 +148,9 @@ function expectSanitizedMessage(message: string): void {
 
 describe("packages/core diagnostic code tables", () => {
   it("enumerates every code in all five diagnostic unions", () => {
-    expect(codesOf(MANIFEST_SCHEMA_CODES)).toHaveLength(28);
-    expect(codesOf(MANIFEST_RESOLVER_CODES)).toHaveLength(14);
-    expect(codesOf(PLAN_CODES)).toHaveLength(3);
+    expect(codesOf(MANIFEST_SCHEMA_CODES)).toHaveLength(29);
+    expect(codesOf(MANIFEST_RESOLVER_CODES)).toHaveLength(15);
+    expect(codesOf(PLAN_CODES)).toHaveLength(4);
     expect(codesOf(RECONCILER_CODES)).toHaveLength(12);
     expect(codesOf(RESET_CODES)).toHaveLength(11);
   });

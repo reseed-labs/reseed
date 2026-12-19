@@ -1,7 +1,7 @@
 import type { SupportedNetwork } from "@reseed/stellar";
 
-/** Supported declarative Reseed manifest schema version. */
-export const RESEED_MANIFEST_VERSION = 1 as const;
+/** Latest schema version. Existing v1 inputs retain their declared version. */
+export const RESEED_MANIFEST_VERSION = 2 as const;
 
 /** Stellar account authorization flag names permitted in manifests. */
 export const MANIFEST_ACCOUNT_FLAG_NAMES = [
@@ -227,12 +227,21 @@ export type ManifestPathPayment =
       readonly destAmount: string;
     });
 
-/**
- * Validated, typed Phase 1 MVP Reseed manifest representing classic Stellar
- * resources and protocol-native Stellar Asset Contracts (no custom WASM).
- */
-export interface ReseedManifest {
-  readonly version: typeof RESEED_MANIFEST_VERSION;
+/** Manifest prices preserve the exact decimal integer strings (ADR-0011 D4). */
+export type ManifestOffer = {
+  readonly alias: string;
+  readonly seller: string;
+  readonly selling: string;
+  readonly buying: string;
+  readonly price: { readonly numerator: string; readonly denominator: string };
+} & (
+  | { readonly type: "manageBuyOffer"; readonly offerId: string; readonly buyAmount: string }
+  | { readonly type: "manageSellOffer"; readonly offerId: string; readonly amount: string }
+  | { readonly type: "createPassiveSellOffer"; readonly amount: string }
+);
+
+/** Shared v1 resources. The v1 parser never emits a v2-only field. */
+interface ManifestResources {
   readonly network: SupportedNetwork;
   readonly seed?: ManifestTestSeedConfig;
   readonly accounts: readonly ManifestAccount[];
@@ -247,3 +256,8 @@ export interface ReseedManifest {
   readonly trustlineFlags: readonly ManifestTrustlineFlagChange[];
   readonly pathPayments: readonly ManifestPathPayment[];
 }
+
+export type ReseedManifest = ManifestResources & (
+  | { readonly version: 1; readonly offers?: never }
+  | { readonly version: typeof RESEED_MANIFEST_VERSION; readonly offers: readonly ManifestOffer[] }
+);

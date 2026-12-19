@@ -14,7 +14,7 @@ Phases 1–8 (`main@e02551f`) shipped createAccount, setOptions (incl. atomic mu
 Official semantics verified against the [List of Operations](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations) and [Signatures and Multisig](https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-multisig):
 
 - **Path payments** (strict send/receive): Medium threshold; explicit intermediate asset path in the operation (no pathfinding service); payment-family value movement.
-- **Offers** (manage buy/sell, passive sell): Medium; `offerId = 0` creates, existing ID updates/deletes (`amount = 0` deletes); offer IDs are ledger-assigned from the account's `nextOfferId` sequence — **not predictable** before execution (unlike claimable BalanceIDs).
+- **Offers** (manage buy/sell, passive sell): Medium; `offerId = 0` creates, existing ID updates/deletes (`amount = 0` deletes); Reseed takes standing offer IDs from successful transaction results. A create need not leave an offer on the ledger.
 - **AllowTrust** is **deprecated since Protocol 17** in favor of **SetTrustlineFlags** (Low; operates on trustline authorization/clawback flags 1/2/4). Issuer-only.
 - **BumpSequence**: Low; absolute `bumpTo` sequence (0..int64 max); stateless.
 - **Sponsored reserves**: begin (Medium) must be paired with end (Medium) in the **same transaction**; revoke (Medium) targets a ledger key or signer of an existing entry.
@@ -57,9 +57,12 @@ Path payment steps get their own step kinds but inherit payment policy: Medium t
 
 ### D4: Offer identity is evidence-derived, never predicted
 
-Offer IDs cannot be predicted (sequential `nextOfferId` assignment). Therefore:
+Use [transaction result XDR](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getTransaction) to identify a standing offer. Decode the exact operation index in a successful classic transaction and bind it to the recorded attempt. A created or updated effect supplies the seller and ID for an [exact ledger read](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries). A deleted effect supplies no standing entry. It can also follow an immediate fill. Never infer a new ID, assume a cancellation, or retry creation based on absence alone. Malformed, failed or mismatched results cannot establish identity.
 
-- Create steps reconcile `unknown` until transaction evidence supplies the result-derived offer ID (extracted from `ManageSellOfferResult`/`ManageBuyOfferResult` in result XDR, mirroring claimable result extraction).
+- A pending create stays `unknown` until there is matching transaction evidence. A confirmed deletion effect has no standing ID. Keep that outcome distinct from missing evidence.
+- The package builder requires an explicit ID for managed offers. Only `"0"` requests creation. Existing positive IDs accept zero amount for cancellation. Passive creation rejects any ID. The application must bind updates and cancellations to evidence before using this low-level builder.
+- Offers can move value immediately. Apply the existing `allowPayments` policy to batches containing offers and independently to signing and submission, including cancellation. This introduces no CLI flag or manifest support.
+- The signed operation determines intent. A passive create can return a `manageSellOffer` result arm on Quickstart. Check the passive flag on any resulting standing entry and verify the seller. The result arm alone cannot establish the originating operation.
 - Reconciliation after execution consumes an evidence-derived ID map (step id → result offer ID) supplied by the CLI, inspecting the exact `LedgerKeyOffer` entry Horizon-free — the same caller-supplied-map pattern as claimable predicted IDs, but anchored in *result* evidence rather than prediction.
 - Duplicate creation is prevented by attempt-identity fingerprints (changed-payload protection), not by ledger inspection; updates/deletes require a recorded offer ID and fail closed without one.
 - Prices are manifest `{numerator, denominator}` decimal strings (lossless rational representation; no float or decimal-string conversion invention).

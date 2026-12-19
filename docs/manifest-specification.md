@@ -1,4 +1,4 @@
-# Reseed Manifest Specification (`version: 1`)
+# Reseed Manifest Specification (v1 and v2)
 
 This document specifies the declarative JSON manifest format implemented by `@reseed/core` ([manifest.ts](../packages/core/src/manifest.ts), [schema.ts](../packages/core/src/schema.ts), [resolver.ts](../packages/core/src/resolver.ts), and [planner.ts](../packages/core/src/planner.ts)).
 
@@ -6,7 +6,7 @@ This document specifies the declarative JSON manifest format implemented by `@re
 
 ## 1. Overview & Supported Networks
 
-Reseed manifests are strict JSON documents (`version: 1`) describing classic Stellar fixtures and protocol-native Stellar Asset Contracts (SACs). Schema parsing never reads environment variables (`process.env`), files, or network endpoints, never coerces invalid types, and rejects unknown properties at every level.
+Reseed manifests are strict JSON documents describing classic Stellar fixtures and protocol-native Stellar Asset Contracts (SACs). Existing v1 manifests remain valid. Version 2 adds [offer declarations](#413-offers-v2-only) for offline validation. Schema parsing never reads environment variables (`process.env`), files, or network endpoints, never coerces invalid types, and rejects unknown properties at every level.
 
 - **Supported networks (`network`):**
   - `quickstart` — Local Docker Stellar Quickstart (`Networks.STANDALONE`)
@@ -22,7 +22,7 @@ Root JSON value must be a plain object containing only the following keys:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `version` | integer literal `1` | Yes | Schema version (`RESEED_MANIFEST_VERSION`). See §8 for evolution rules. |
+| `version` | integer `1` or `2` | Yes | Declared schema version. See §8 for migration. |
 | `network` | `"quickstart" \| "testnet" \| "futurenet"` | Yes | Target non-mainnet Stellar network. |
 | `seed` | `ManifestTestSeedConfig` | Conditional | Test-only root entropy (`reseed-kdf-v1`). Required when any account uses `source: "derived"`. |
 | `accounts` | `ManifestAccount[]` | Yes | Non-empty array (`>= 1`) of declared Stellar accounts (`G...`). |
@@ -36,10 +36,11 @@ Root JSON value must be a plain object containing only the following keys:
 | `bumpSequences` | `ManifestBumpSequence[]` | No | Declared bump-sequence operations (defaults to `[]`). See §4.10. |
 | `trustlineFlags` | `ManifestTrustlineFlagChange[]` | No | Declared trustline flag changes (defaults to `[]`). See §4.11. |
 | `pathPayments` | `ManifestPathPayment[]` | No | Declared path payments (defaults to `[]`). See §4.12. |
+| `offers` | `ManifestOffer[]` | No | v2 only, defaults to `[]`. CLI execution remains unavailable. See §4.13. |
 
 Unknown top-level or nested keys produce `[schema:UNKNOWN_FIELD]`.
 
-**Version compatibility:** Only integer `1` is supported. A missing `version` fails with `MISSING_REQUIRED_FIELD`; non-integer values (including `"1"`, `1.5`, and `null`) fail with `INVALID_TYPE` — values are never coerced. Any other integer, including future versions such as `2`, fails closed with `UNSUPPORTED_VERSION`; a newer manifest is never partially accepted by this build. Supporting a new version requires updating the runtime validator, the published JSON Schema, and this specification together.
+The parser preserves the declared version. Version 1 rejects the `offers` key with `UNKNOWN_FIELD` even when its value is an empty array. A missing `version` produces `MISSING_REQUIRED_FIELD`. Non-integers such as `"2"`, `1.5` and `null` produce `INVALID_TYPE`. Other integers produce `UNSUPPORTED_VERSION`.
 
 ---
 
@@ -48,8 +49,8 @@ Unknown top-level or nested keys produce `[schema:UNKNOWN_FIELD]`.
 All resource `alias` fields (and resource references) must satisfy:
 
 - **Pattern:** `^[a-z][a-z0-9-]{0,63}$` (`RESEED_KDF_ALIAS_PATTERN`; lowercase ASCII letter followed by up to 63 lowercase letters, digits, or hyphens — `:` is disallowed so `reseed-kdf-v1` HKDF domain boundaries remain unambiguous).
-- **Reserved alias:** `"native"` cannot be declared as any account, asset, trustline, payment, SAC, or claimable balance alias (`INVALID_ALIAS`); `"native"` is reserved exclusively for native XLM references in `payments[].asset`, `sacs[].asset`, and `claimableBalances[].asset`.
-- **Global uniqueness:** Every declared alias (`accounts[].alias`, `assets[].alias`, optional `trustlines[].alias`, `payments[].alias`, `sacs[].alias`, optional `claimableBalances[].alias`) shares a single manifest symbol table. Reusing an alias across the same or different resource kinds emits `DUPLICATE_ALIAS` and causes references to that alias to fail with `AMBIGUOUS_REFERENCE` instead of silently resolving to another resource type. Referencing a valid unambiguous alias of the wrong kind (for example, an asset alias where an account alias is expected) emits `WRONG_RESOURCE_TYPE`.
+- **Reserved alias.** `"native"` means XLM wherever a field permits a native asset. Declaring it as a resource alias produces `INVALID_ALIAS`.
+- **Global uniqueness.** All resource aliases, including offer aliases, share one symbol table. Reusing an alias produces `DUPLICATE_ALIAS`. References to that alias produce `AMBIGUOUS_REFERENCE`. Using an asset alias where a seller account is required, for instance, produces `WRONG_RESOURCE_TYPE`.
 
 ---
 
@@ -212,6 +213,24 @@ Planner step IDs are index-based (`path-payment:<index>`) and are payment-family
 
 ---
 
+### 4.13 `offers[]` (v2 only)
+
+Run `reseed validate examples/manifests/valid-offers.json --json` to check the [example](../examples/manifests/valid-offers.json) offline. The planner produces offer steps with account, asset and trustline dependencies. Live execution requires `--evidence-store <path>` and `--allow-payments`. Use the same evidence store when verifying an offer. A targeted update or cancellation requires a seller-bound historical result and an exact standing ledger entry. Missing evidence blocks execution before provisioning.
+
+Each offer requires a globally unique `alias`, a `type`, a `seller` account alias, distinct `selling` and `buying` assets, and a `price`. Each asset is either `"native"` or an issued asset alias. Write the price as an object such as `{ "numerator": "1", "denominator": "2" }`. Both components are decimal integer strings from `"1"` through `"2147483647"` with no leading zeros. Reseed preserves the exact ratio.
+
+| `type` | Required amount | Price direction | `offerId` |
+|---|---|---|---|
+| [`manageBuyOffer`](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#manage-buy-offer) | `buyAmount` in the buying asset | Selling units per unit bought | Required |
+| [`manageSellOffer`](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#manage-sell-offer) | `amount` in the selling asset | Buying units per unit sold | Required |
+| [`createPassiveSellOffer`](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#create-passive-sell-offer) | `amount` in the selling asset | Buying units per unit sold | Forbidden |
+
+Amounts are decimal strings with at most seven fractional digits and a maximum of `"922337203685.4775807"`. Creation requires a positive amount. For a managed offer, use the string `"0"` to create or a positive decimal ID through `"9223372036854775807"` without leading zeros to target an existing offer. For a positive ID, zero amount requests cancellation and positive amount requests an update. Two declarations targeting the same seller and positive ID produce `DUPLICATE_OFFER_TARGET`. Independent creates can share terms if their aliases differ.
+
+Validation checks the declared references. It cannot establish ownership or prove a standing offer exists. See [ADR-0012](./adr/0012-manifest-v2-offers.md) for the evidence required before execution.
+
+---
+
 ## 5. Dependency Resolution & Deterministic Planning
 
 `buildExecutionPlan(resolved)` constructs a directed acyclic graph (DAG) with stable Kahn topological ordering (`(stageOrder, declarationIndex, id)`):
@@ -275,7 +294,7 @@ Planner step IDs are index-based (`path-payment:<index>`) and are payment-family
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "network": "mainnet",
   "seed": {
     "mode": "inlineTestSeed",
@@ -307,9 +326,11 @@ Produces deterministic schema diagnostics (`UNSUPPORTED_VERSION`, `MAINNET_REFUS
 
 ### Versioning rules
 
-- `version` is the integer manifest contract version (`RESEED_MANIFEST_VERSION` in `packages/core/src/manifest.ts`). Only `1` exists and is supported.
-- **v1 is frozen.** Validation is strict — unknown properties are rejected at every level in both the runtime validator and the published JSON Schema — so no new field can be added inside v1. Every contract addition or change, additive or breaking, is a new version integer.
-- **Fail-closed compatibility.** A missing `version` fails with `MISSING_REQUIRED_FIELD`; non-integer values (including `"1"`, `1.5`, and `null`) fail with `INVALID_TYPE` and are never coerced (JSON `1.0` parses to the integer `1` and is accepted); any other integer — past or future — fails with `UNSUPPORTED_VERSION`. A newer manifest is never partially accepted, and no automatic migration is performed.
+`RESEED_MANIFEST_VERSION` in `packages/core/src/manifest.ts` identifies the latest contract (`2`). Published versions are frozen. Any contract change, including a new field, requires a new integer version. The parser rejects unknown versions and never migrates a file implicitly.
+
+### Moving from v1 to v2
+
+Existing v1 files need no changes. To opt in, set `version` to `2` and run `reseed validate` before adding offers. With `offers` omitted or empty, v2 produces the same plan steps as v1. Seed derivation, checkpoint and attempt history formats are unchanged. Older tools reject version 2. Never discard offer declarations to run a partial manifest.
 
 ### Introducing a new version
 
@@ -320,7 +341,7 @@ Produces deterministic schema diagnostics (`UNSUPPORTED_VERSION`, `MAINNET_REFUS
 5. Update schema-parity, version-compatibility, and diagnostic-contract tests to cover the new version.
 6. Update the error-code registry if any diagnostic code or severity changes.
 
-Older versions remain unsupported (`UNSUPPORTED_VERSION`) unless the new version explicitly documents and tests a migration path; silent coercion between versions is never acceptable.
+Document and test compatibility with each older version that remains supported.
 
 ### Deprecation
 
@@ -334,17 +355,33 @@ Editors with JSON Schema support (for example VS Code's JSON language service) c
 {
   "json.schemas": [
     {
-      "fileMatch": ["manifest.json", "*/manifests/*.json"],
+      "fileMatch": ["manifest.json", "*.v1.manifest.json"],
       "url": "./schemas/reseed.manifest.v1.schema.json"
+    },
+    {
+      "fileMatch": ["*.v2.manifest.json", "*/manifests/valid-offers.json"],
+      "url": "./schemas/reseed.manifest.v2.schema.json"
     }
   ]
 }
 ```
 
-Adjust `fileMatch` to your manifest filenames and `url` relative to your settings/workspace root.
+Adjust `fileMatch` to your manifest filenames and `url` relative to your settings/workspace root. Keep both schemas together for offline use. The v2 schema references shared definitions in v1. Run `reseed validate` for exact numeric bounds, distinct assets and cross-resource checks.
 
 ### Changelog
 
 | Manifest version | Status | Notes |
 |---|---|---|
-| `1` | Current | Initial contract. Formal JSON Schema published at `schemas/reseed.manifest.v1.schema.json`; version-compatibility behavior (missing/non-integer/future versions fail closed) pinned by tests. |
+| `2` | Current | [Schema v2](../schemas/reseed.manifest.v2.schema.json) adds optional offer declarations. |
+| `1` | Supported | [Schema v1](../schemas/reseed.manifest.v1.schema.json) keeps its existing resource set through path payments. |
+
+## Project profiles
+
+A [project](../examples/projects/basic/reseed.json) selects a manifest base and an explicit network per profile. The [project schema](../schemas/reseed.project.v1.schema.json) describes the configuration. See [ADR-0013](adr/0013-project-profiles.md) for merge and security rules.
+
+```bash
+reseed resolve examples/projects/basic/reseed.json --profile local --json
+reseed plan examples/projects/basic/reseed.json --profile test --json
+```
+
+The same `--profile` selection works with `validate`, `verify` and `apply`. Imports concatenate resource arrays in order. An overlay replaces each root field it supplies, including entire arrays. Conflicting imports, duplicate identities, cycles and paths escaping the project directory fail. Public string variables use `${NAME}` and profile values override project values. Seed configuration cannot use substitutions. Keep secrets in the existing execution-time environment variable, outside project files.

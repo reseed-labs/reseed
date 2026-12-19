@@ -23,6 +23,7 @@ function expectedCases(root) {
   const cases = [
     { file: "examples/manifests/valid-minimal.json", expectExit: 0 },
     { file: "examples/manifests/valid-full.json", expectExit: 0 },
+    { file: "examples/manifests/valid-offers.json", expectExit: 0 },
     {
       file: "examples/manifests/invalid-network.json",
       expectExit: 3,

@@ -30,7 +30,8 @@ export type ManifestSchemaDiagnosticCode =
   | "INVALID_CLAIMABLE_BALANCE"
   | "INVALID_BUMP_SEQUENCE"
   | "INVALID_TRUSTLINE_FLAGS"
-  | "INVALID_PATH_PAYMENT";
+  | "INVALID_PATH_PAYMENT"
+  | "INVALID_OFFER";
 
 export type ManifestResolverDiagnosticCode =
   | "MISSING_SEED_CONFIG"
@@ -42,6 +43,7 @@ export type ManifestResolverDiagnosticCode =
   | "DUPLICATE_DATA_ENTRY"
   | "DUPLICATE_CLAIMABLE_CLAIM"
   | "DUPLICATE_TRUSTLINE_FLAGS"
+  | "DUPLICATE_OFFER_TARGET"
   | "DUPLICATE_SIGNER"
   | "MISSING_REFERENCE"
   | "WRONG_RESOURCE_TYPE"
@@ -101,7 +103,8 @@ export class ManifestValidationError extends Error {
 export type PlanDiagnosticCode =
   | "PLAN_DEPENDENCY_CYCLE"
   | "PLAN_MISSING_DEPENDENCY"
-  | "PLAN_INVALID_INPUT";
+  | "PLAN_INVALID_INPUT"
+  | "PLAN_UNSUPPORTED_RESOURCE";
 
 export interface PlanDiagnostic {
   readonly severity: "error";
@@ -130,7 +133,7 @@ export function createPlanDiagnostic(
 
 /**
  * Thrown when DAG planning fails due to dependency cycles, missing dependencies,
- * or malformed runtime input.
+ * unsupported resources, or malformed runtime input.
  */
 export class PlanBuildError extends Error {
   readonly diagnostics: readonly PlanDiagnostic[];

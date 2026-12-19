@@ -36,6 +36,7 @@ export {
   type ManifestAccountOptions,
   type ManifestAccountThresholds,
   type ManifestIssuedAsset,
+  type ManifestOffer,
   type ManifestPayment,
   type ManifestSacDeclaration,
   type ManifestSigner,
@@ -55,6 +56,7 @@ export {
   type ManifestResolutionResult,
   type ManifestResourceKind,
   type ResolvedIssuedAsset,
+  type ResolvedOffer,
   type ResolvedManifest,
   type ResolvedPathAssetRef,
   type ResolvedPathPayment,
@@ -74,6 +76,7 @@ export {
   downstreamAuthorizationRequirements,
   trustlineFlagsNodeId,
   paymentNodeId,
+  offerNodeId,
   sacNodeId,
   trustlineNodeId,
   validateAndBuildExecutionPlan,
@@ -88,6 +91,7 @@ export {
   type ClaimableClaimPlanStep,
   type DataEntryPlanStep,
   type PaymentPlanStep,
+  type OfferPlanStep,
   type PlanBuildResult,
   type SacPlanStep,
   type TrustlineFlagsPlanStep,
@@ -188,3 +192,23 @@ export {
   type UnmatchedPaymentHistoryAuthorization,
   type UnmatchedPriorPaymentHistory,
 } from "./executor.js";
+
+export {
+  ProjectResolutionError,
+  resolveProjectProfile,
+  resolveProjectReference,
+  type ProjectDocumentReader,
+  type ResolvedProject,
+} from "./project.js";
+
+export {
+  buildExecutionPlanPreview,
+  type ExecutionPlanPreview,
+  type PreviewDisposition,
+  type PreviewRisk,
+  type PreviewStep,
+} from "./plan-preview.js";
+
+export * from "./plan-comparison.js";
+export * from "./evidence-recovery.js";
+export { buildExecutionReport, type ExecutionReport, type ExecutionReportStep } from "./execution-report.js";

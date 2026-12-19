@@ -171,7 +171,7 @@ describe("packages/core manifest schema & validation", () => {
   });
 
   it("rejects unsupported manifest versions and preserves strict typing", () => {
-    for (const badVersion of [0, 2, "1", 1.5, null]) {
+    for (const badVersion of [0, 3, "1", "2", 1.5, null]) {
       const result = validateManifestSchema({
         version: badVersion,
         network: "quickstart",

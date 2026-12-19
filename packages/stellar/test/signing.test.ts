@@ -16,6 +16,7 @@ import {
   UnsupportedNetworkError,
   buildClassicOperationsTransaction,
   buildCreateAccountTransaction,
+  buildOfferTransaction,
   buildPaymentTransaction,
   buildSetOptionsTransaction,
   deriveAccountPublicKey,
@@ -223,6 +224,34 @@ describe("packages/stellar in-memory signing and bounded RPC submission (P2-2)",
       expect(extErr.message).toContain(externalPk);
       expect(extErr.message).toContain("treasury");
     }
+  });
+
+  it("requires offer opt-in separately at signing and both submission entry points", async () => {
+    const signer = { kind: "derived", alias: "seller", rootSeed: TEST_ONLY_ROOT_SEED, network: "testnet" } as const;
+    const accountId = deriveAccountPublicKey(signer).publicKey;
+    const send = vi.fn<NonNullable<RpcServerAdapter["sendTransaction"]>>();
+    const client = createRpcClientWithAdapter("testnet", makeBaseRpcAdapter("testnet", { sendTransaction: send }));
+    const variants = [
+      { kind: "manageSellOffer", amount: "1", offerId: "0" },
+      { kind: "manageBuyOffer", buyAmount: "0", offerId: "23" },
+      { kind: "createPassiveSellOffer", amount: "2" },
+    ] as const;
+    for (const variant of variants) {
+      const built = await buildOfferTransaction({
+        ...variant, network: "testnet", sourceAccount: { kind: "snapshot", accountId, sequence: "1" },
+        price: { n: 1, d: 2 }, selling: { type: "issued", code: "SALE", issuer: accountId },
+        buying: { type: "native" },
+      });
+      const input = { network: signer.network, transactionXdr: built.transactionXdr, signers: [signer] };
+      expect(() => signTransactionInMemory(input)).toThrow(PaymentOptInRequiredError);
+      const signed = signTransactionInMemory({ ...input, allowPayments: true });
+      expect(signed.operationTypes).toEqual([variant.kind]);
+      const submission = { signedTransactionXdr: signed.transactionXdr };
+      await expect(client.sendSignedTransaction(submission)).rejects.toThrow(PaymentOptInRequiredError);
+      await expect(client.submitAndPollTransaction({ ...submission, allowPayments: false }))
+        .rejects.toThrow(PaymentOptInRequiredError);
+    }
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("scrubs secrets from errors and refuses payment signing/submission without explicit allowPayments: true", async () => {

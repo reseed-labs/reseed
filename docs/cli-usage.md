@@ -31,7 +31,7 @@ reseed <command> [options] <manifest.json>
 reseed <command> --manifest <manifest.json> [options]
 ```
 
-Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print `0.1.0`.
+Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print the installed CLI version.
 
 ### Flag Matrix
 
@@ -60,9 +60,12 @@ Incompatible flags (for example `--dry-run` on `validate`/`verify`, or `--rpc-ur
 
 Performs offline JSON parsing, schema validation, mainnet refusal, and cross-resource reference resolution without touching environment secrets or RPC.
 
+Both manifest versions are supported. Version 2 adds [offer declarations](./manifest-specification.md#413-offers-v2-only) for offline validation. The v2 JSON result includes `summary.offers`. If the list contains any offers, `plan`, `verify`, `apply` and `seed` stop with `PLAN_UNSUPPORTED_RESOURCE` (exit `3`) before any RPC call or provisioning, even with `--dry-run` or `--allow-payments`.
+
 ```bash
 node apps/cli/dist/bin.js validate manifest.json
 node apps/cli/dist/bin.js validate --manifest manifest.json --json
+node apps/cli/dist/bin.js validate examples/manifests/valid-offers.json --json
 ```
 
 ### 3.2 `reseed plan`
@@ -152,7 +155,7 @@ node apps/cli/dist/bin.js apply manifest.json \
 | `0` | `SUCCESS` | Validation, plan, clean dry-run, converged verification, or converged Friendbot seed succeeded. |
 | `1` | `INTERNAL_ERROR` | Unexpected internal error (sanitized). |
 | `2` | `USAGE_ERROR` | Invalid CLI syntax, unknown command/flag, incompatible flag combination, or missing manifest path. |
-| `3` | `VALIDATION_ERROR` | Invalid manifest JSON syntax, schema error, mainnet refusal, reference error, DAG cycle/prerequisite error, or unsigned builder `VALIDATION_ERROR`. |
+| `3` | `VALIDATION_ERROR` | Invalid manifest JSON syntax, schema error, mainnet refusal, reference error, unsupported plan resource, DAG cycle/prerequisite error, or unsigned builder `VALIDATION_ERROR`. |
 | `4` | `RPC_OR_IO_ERROR` | Manifest/checkpoint file I/O failure, invalid checkpoint JSON/schema, RPC or Friendbot failure, network mismatch, missing/invalid `env` root seed, or builder `RPC_ERROR`. |
 | `5` | `RECONCILIATION_MISMATCH` | `verify` (or `apply`/`seed`) encountered `missing`, `drifted`, or `unknown` resources (including `PAYMENT_UNVERIFIABLE` and unactionable external accounts). |
 | `6` | `RESET_DETECTED` | `conflicting_history_detected` or `suspected_reset` detected against `--checkpoint`. |
@@ -179,3 +182,88 @@ node apps/cli/dist/bin.js apply manifest.json \
   - **Exit `4` with `MISSING_ROOT_SEED`:** Export your manifest's declared `seed.envVar` (for example `export RESEED_TEST_SEED="..."` with >= 16 UTF-8 bytes, never an `S...` key) before `verify` or `seed`.
   - **Exit `4` on `getHealth` / `getLatestLedger` / unreachable RPC:** Ensure Quickstart/RPC is running (`--rpc-url` uses HTTP only for loopback `quickstart`, HTTPS required for `testnet` / `futurenet`).
   - **Exit `7` (`UNSUPPORTED_OPERATION` / `MULTI_REQUEST_STEP`):** Expected in live `apply`/`seed` when a scheduled step needs SAC deployment or maps to multiple transactions; supported steps before it may already have executed and been recorded in the evidence store. In `--dry-run`, inspect `unsignedTransactions[].transactions[].transactionXdr` for the generated unsigned Base64 envelopes.
+
+# Offer evidence
+
+For v2 manifests with offers, use the same `--evidence-store <path>` for
+`apply` and `verify`. Live offer operations require `--allow-payments`.
+The store binds each intent to its transaction result and exact seller/offer ID.
+An update or cancellation requires a new offer alias and a previously recorded
+standing offer. Replace the original declaration with the targeted change after
+creation. If an outcome is pending, rerun `apply` with the same store to
+observe it before any further submission. A missing or partially filled offer
+cannot be recreated automatically. Retain the evidence store across runs.
+
+## Project profiles
+
+Pass a [project file](../examples/projects/basic/reseed.json) and select a profile explicitly:
+
+```bash
+reseed resolve examples/projects/basic/reseed.json --profile local --json
+reseed plan examples/projects/basic/reseed.json --profile test
+```
+
+`resolve` validates the selected profile offline and prints the resulting manifest. The same selection is available to `validate`, `plan`, `verify` and `apply`. See [ADR-0013](adr/0013-project-profiles.md) for import, overlay and variable rules.
+
+## Execution previews
+
+`plan --json` includes a `preview` with step descriptions, dependencies, risk reasons, grouping, funding and transaction upper bounds. Terminal output renders the same information. Plain planning is offline. `apply --dry-run --json` includes the reconciled preview alongside unsigned transactions.
+
+The preview distinguishes intended work from observed state. Payment settlement requires evidence and SAC deployment is unsupported in live execution. Counts exclude Friendbot and may change after reconciliation. An atomic account-options transaction has a ledger-dependent operation count. Funding totals cover declared starting balances only, excluding fees, reserves, liabilities and existing balances. See [ADR-0014](./adr/0014-execution-preview.md).
+
+Use `plan manifest.json --compare other-manifest.json` to compare two validated standalone manifests on the same network. The comparison reports added, removed and changed step identities, dependencies and execution waves. Repeated value-moving intents are reported for review and remain distinct actions. Manifest validation rejects conflicting resource declarations.
+
+The preview includes a partial base-fee estimate for known classic operations. Atomic account options and SAC deployment are excluded when their costs cannot be determined. Actual fees depend on network conditions. See the [Stellar fee documentation](https://developers.stellar.org/docs/learn/fundamentals/fees-resource-limits-metering).
+
+A profile can inherit another profile on the same network with `"extends": "local"`. Child variables and overlays override inherited values. Try `--profile local-dev` with the example project. Cycles, missing parents and network changes are rejected.
+
+## Recovery and evidence
+
+Use the original evidence store for each run. Inspection never submits transactions.
+
+```bash
+reseed inspect --network testnet --evidence-store evidence.json --export --json
+reseed recover --network testnet --evidence-store evidence.json --dry-run --json
+reseed recover --network testnet --evidence-store evidence.json --migrate --json
+reseed recover --network testnet --evidence-store evidence.json --resolve --rpc-url "$RPC_URL" --json
+```
+
+The default recovery mode and `--dry-run` only inspect. `--migrate` atomically upgrades the local store to v2. `--resolve` queries RPC and records only matching terminal outcomes. It can also confirm the existence of a previously requested Friendbot account. Neither operation submits transactions. The commands return 0 on a successful inspection or update, 2 for invalid arguments, and 4 for file, integrity or RPC errors. An unresolved attempt can remain after a successful inspection. Inspect the report before resuming with `apply` and the same store.
+
+A checksum detects accidental corruption and does not authenticate the store. Keep backups and protect exported public metadata. If RPC retention has expired or evidence is contradictory, investigate manually. Do not delete the journal to force a replay. A confirmed claimable balance that is no longer present is not recreated. Predicate checks use the latest observed ledger close time, which may advance before transaction inclusion. See [ADR-0015](adr/0015-recovery-evidence.md).
+
+## Project tooling
+
+```bash
+reseed init my-project --network quickstart
+reseed validate my-project/reseed.json --profile default
+reseed export my-project/reseed.json --profile default
+reseed diff my-project/reseed.json --profile default --compare other-manifest.json
+reseed diff examples/projects/basic/reseed.json --profile local --compare-profile local-dev --json
+reseed status my-project/reseed.json --profile default --rpc-url "$RPC_URL" --json
+reseed doctor
+reseed doctor --network quickstart --rpc-url "$RPC_URL" --json
+```
+
+| Command | Input and output | Exit behavior |
+|---|---|---|
+| `init` | A new directory and supported `--network`. Creates a manifest and project file with an explicit `default` profile and an environment seed reference. | 0 on creation, 2 for invalid arguments, 4 for filesystem failure. Existing directories are never overwritten. |
+| `diff` | A manifest or selected project profile and exactly one of `--compare <manifest>` or `--compare-profile <name>`. Reports added, removed and changed steps on the same network. | 0 on comparison, 2 for invalid flags, 3 for invalid or incompatible plans, 4 for file errors. |
+| `status` | A manifest or selected profile and optional RPC URL. Reads live ledger state and reports step status and reasons. | Uses the same codes as `verify`, including 5 for nonconvergence, 6 for detected reset and 4 for RPC errors. |
+| `export` | A manifest or selected profile. Prints the validated resolved manifest; `--json` wraps it in a result object. Inline test seeds are refused. | 0 on success, 2 for invalid flags, 3 for validation errors, 4 for file errors. |
+| `doctor` | Checks the Node runtime. With `--network` and `--rpc-url`, also checks RPC network identity. | 0 when checks pass, 2 for invalid arguments, 4 when a check fails. |
+
+Project files require explicit profile selection. Comparisons never submit transactions. `status` is read-only and cannot write a checkpoint. For evidence export, use `inspect --export --json` as described in the recovery section. A failed initialization can leave a partially created directory for inspection.
+
+## Execution reports
+
+```bash
+reseed apply manifest.json --evidence-store evidence.json --report run-001.json --json
+reseed apply manifest.json --dry-run --report preview-001.json --json
+```
+
+`--report` creates a new file with owner-only permissions where supported. Existing files and paths that conflict with the manifest, evidence store or checkpoints are refused before execution. The JSON response includes the same `executionReport` object. Human output includes elapsed time and the exit code. Reports are written for failed runs as well. The command retains its normal exit code when report writing succeeds.
+
+The report records elapsed wall duration, network and observed ledger metadata when available, operation statuses, public transaction hashes, funding and recovery observations, and diagnostic codes. It omits raw messages, seeds, endpoints and transaction envelopes. A hash alone does not prove submission or success. See the [report schema](../schemas/execution-report-v1.schema.json).
+
+If writing fails after execution, exit 4 is returned. Inspect the evidence store before resuming. A process interruption can leave a partial report file. Reports can contain public transaction metadata and should be retained with appropriate access controls.

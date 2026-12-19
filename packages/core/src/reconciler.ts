@@ -14,6 +14,8 @@ import {
   type DecodedAccountEntry,
   type DecodedContractDataEntry,
   type DecodedTrustlineEntry,
+  type DecodedOfferEntry,
+  type DecodedOfferResult,
   type IssuedAssetRef,
   type RpcHealth,
   type RpcLatestLedger,
@@ -89,6 +91,8 @@ export interface LedgerStateReader {
   getClaimableBalance?(
     balanceIdHex: string,
   ): Promise<LedgerClaimableBalanceObservation | null>;
+  /** Exact-key lookup only. */
+  getOffer?(sellerId: string, offerId: string): Promise<DecodedOfferEntry | null>;
 }
 
 /**
@@ -112,7 +116,14 @@ export interface LedgerClaimableBalanceObservation {
 function claimPredicateEquals(
   a: ManifestClaimPredicate,
   b: ManifestClaimPredicate,
+  createdAt?: number,
 ): boolean {
+  // https://developers.stellar.org/docs/build/guides/transactions/claimable-balances
+  // The ledger converts relative deadlines using the creation ledger close time.
+  if (a.type === "beforeRelativeTime" && b.type === "beforeAbsoluteTime" && createdAt !== undefined) {
+    const deadline = BigInt(createdAt) + BigInt(a.seconds);
+    return deadline <= 9223372036854775807n && deadline === BigInt(b.timeSeconds);
+  }
   if (a.type !== b.type) {
     return false;
   }
@@ -130,17 +141,35 @@ function claimPredicateEquals(
       }
       return a.predicates.every((nested, index) => {
         const other = b.predicates[index];
-        return other !== undefined && claimPredicateEquals(nested, other);
+        return other !== undefined && claimPredicateEquals(nested, other, createdAt);
       });
     }
     case "not":
-      return b.type === "not" && claimPredicateEquals(a.predicate, b.predicate);
+      return b.type === "not" && claimPredicateEquals(a.predicate, b.predicate, createdAt);
   }
+}
+
+/** Evaluate against an observed ledger close time. A later inclusion may differ. */
+export function evaluateClaimPredicate(predicate: ManifestClaimPredicate, closeTime: string | undefined): boolean | undefined {
+  if (predicate.type === "unconditional") return true;
+  if (predicate.type === "not") {
+    const value = evaluateClaimPredicate(predicate.predicate, closeTime);
+    return value === undefined ? undefined : !value;
+  }
+  if (predicate.type === "and" || predicate.type === "or") {
+    const values = predicate.predicates.map((nested) => evaluateClaimPredicate(nested, closeTime));
+    if (predicate.type === "and" && values.includes(false)) return false;
+    if (predicate.type === "or" && values.includes(true)) return true;
+    return values.includes(undefined) ? undefined : predicate.type === "and";
+  }
+  if (predicate.type !== "beforeAbsoluteTime" || closeTime === undefined || !/^\d+$/.test(closeTime)) return undefined;
+  return BigInt(closeTime) < BigInt(predicate.timeSeconds);
 }
 
 export type ResourceReconciliationStatus = "present" | "missing" | "drifted" | "unknown";
 
 export type PlannedActionKind =
+  | "offer"
   | "none"
   | "create"
   | "fund"
@@ -194,6 +223,17 @@ export interface ReconcileExecutionPlanOptions {
    * reconciles as `unknown`.
    */
   readonly predictedClaimableBalanceIds?: ReadonlyMap<string, string>;
+  /** Successful creation attempts bound to the current declaration and source sequence. */
+  readonly confirmedClaimableBalanceSteps?: ReadonlySet<string>;
+  readonly claimableCreationTimes?: ReadonlyMap<string, number>;
+  /** Results bound to recorded attempts by the caller using bindOfferEvidence.
+   * Missing evidence never authorizes creation or replay.
+   */
+  readonly verifiedOfferResults?: ReadonlyMap<string, DecodedOfferResult>;
+  /** First attempts authorized from validated history by the execution boundary. */
+  readonly authorizedOfferSteps?: ReadonlySet<string>;
+  /** Historical, seller-bound identity for a targeted offer operation. */
+  readonly verifiedOfferTargets?: ReadonlyMap<string, DecodedOfferResult>;
   /** Optional prior ledger checkpoint for integrated reset detection. */
   readonly previousCheckpoint?: LedgerCheckpoint;
 }
@@ -1090,6 +1130,110 @@ export async function reconcileExecutionPlan(
     let resolvedTargetAddress: string | undefined;
 
     switch (step.kind) {
+      case "offer":
+      {
+        const evidence = options.verifiedOfferResults?.get(step.id);
+        const seller = accountAddressByAlias.get(step.offer.seller);
+        const intent = step.offer;
+        if (evidence?.effect === "deleted" && intent.type !== "createPassiveSellOffer" &&
+            intent.offerId !== "0" && decimalAmountToStroops(
+              intent.type === "manageBuyOffer" ? intent.buyAmount : intent.amount,
+            ) === 0n) {
+          status = "present";
+          resolvedTargetAddress = intent.offerId;
+          reasons.push("Recorded cancellation completed with a deleted offer effect.");
+          break;
+        }
+        if (evidence === undefined && seller !== undefined && options.authorizedOfferSteps?.has(step.id)) {
+          const creating = intent.type === "createPassiveSellOffer" || intent.offerId === "0";
+          const target = options.verifiedOfferTargets?.get(step.id);
+          if (creating) {
+            status = "missing";
+            action = stepAction(step, "offer", "Create the authorized offer.");
+            reasons.push("Validated history permits the first offer attempt.");
+          } else if (target !== undefined && target.effect !== "deleted" &&
+              target.offer.sellerId === seller && target.offer.offerId === intent.offerId && reader.getOffer !== undefined) {
+            try {
+              const observed = await reader.getOffer(seller, intent.offerId);
+              if (observed !== null && observed.sellerId === seller && observed.offerId === intent.offerId) {
+                status = "drifted";
+                resolvedTargetAddress = intent.offerId;
+                action = stepAction(step, "offer", "Update the verified standing offer.");
+                reasons.push("Historical identity and exact standing entry match.");
+              } else {
+                reasons.push("Verified offer is no longer standing.");
+              }
+            } catch {
+              reasons.push("Exact offer lookup failed.");
+              diagnostics.push(createReconciliationDiagnostic(
+                "error", "RPC_OBSERVATION_FAILED", step.id, step.path, "Exact offer lookup failed.",
+              ));
+            }
+          } else {
+            reasons.push("Target has no verified historical identity.");
+          }
+          break;
+        }
+        if (evidence === undefined || seller === undefined || reader.getOffer === undefined) {
+          reasons.push("Verified offer result, seller address or exact ledger reader unavailable.");
+          break;
+        }
+        const armMatches = evidence.operationType === intent.type ||
+          (intent.type === "createPassiveSellOffer" && evidence.operationType === "manageSellOffer");
+        if (!armMatches || evidence.effect === "deleted") {
+          reasons.push("Offer result has no standing identity for this intent.");
+          break;
+        }
+        const recorded = evidence.offer;
+        const creating = intent.type === "createPassiveSellOffer" || intent.offerId === "0";
+        if (evidence.effect !== (creating ? "created" : "updated")) {
+          reasons.push("Offer result effect differs from the declared operation.");
+          break;
+        }
+        if (recorded.sellerId !== seller ||
+            (intent.type !== "createPassiveSellOffer" && intent.offerId !== "0" && recorded.offerId !== intent.offerId)) {
+          reasons.push("Offer result identity differs from the declared seller or target.");
+          break;
+        }
+        try {
+          const observed = await reader.getOffer(seller, recorded.offerId);
+          if (observed === null || observed.sellerId !== seller || observed.offerId !== recorded.offerId) {
+            reasons.push("Standing offer is absent or its identity does not match. Replay is unsafe.");
+            break;
+          }
+          const matchesAsset = (
+            ref: typeof intent.resolvedSelling,
+            actual: DecodedOfferEntry["selling"],
+          ): boolean => ref.kind === "native" ? actual.type === "native" :
+            actual.type === "issued" && actual.code === ref.asset.code &&
+              actual.issuer === accountAddressByAlias.get(ref.asset.issuer);
+          const n = BigInt(intent.price.numerator);
+          const d = BigInt(intent.price.denominator);
+          const buy = intent.type === "manageBuyOffer";
+          const priceMatches = buy
+            ? BigInt(observed.price.n) * n === BigInt(observed.price.d) * d
+            : BigInt(observed.price.n) * d === BigInt(observed.price.d) * n;
+          const amount = decimalAmountToStroops(buy ? intent.buyAmount : intent.amount);
+          const amountMatches = buy
+            ? BigInt(observed.amountStroops) * BigInt(observed.price.n) === amount * BigInt(observed.price.d)
+            : BigInt(observed.amountStroops) === amount;
+          if (matchesAsset(intent.resolvedSelling, observed.selling) &&
+              matchesAsset(intent.resolvedBuying, observed.buying) && priceMatches && amountMatches &&
+              (intent.type !== "createPassiveSellOffer" || (observed.flags & 1) !== 0)) {
+            status = "present";
+            resolvedTargetAddress = recorded.offerId;
+            reasons.push("Verified offer identity and exact standing terms match.");
+          } else {
+            reasons.push("Standing terms differ or the offer partially filled. Automatic replay is unsafe.");
+          }
+        } catch (error) {
+          reasons.push(`Offer observation failed: ${sanitizeErrorMessage(error instanceof Error ? error.message : "RPC error")}.`);
+          diagnostics.push(createReconciliationDiagnostic(
+            "error", "RPC_OBSERVATION_FAILED", step.id, step.path, "Exact offer lookup failed.",
+          ));
+        }
+        break;
+      }
       case "account": {
         const accountId = accountAddressByAlias.get(step.account.alias);
         resolvedTargetAddress = accountId;
@@ -1652,6 +1796,11 @@ export async function reconcileExecutionPlan(
           break;
         }
         if (lookup.value === null) {
+          if (options.confirmedClaimableBalanceSteps?.has(step.id) === true) {
+            status = "present";
+            reasons.push(`Claimable balance ${balanceIdHex} was created successfully and is no longer on the ledger. Its consumption is not attributed.`);
+            break;
+          }
           status = "missing";
           action = stepAction(
             step,
@@ -1714,7 +1863,7 @@ export async function reconcileExecutionPlan(
             return (
               observedClaimant !== undefined &&
               observedClaimant.destination === desiredClaimantIds[claimantIndex] &&
-              claimPredicateEquals(claimant.predicate, observedClaimant.predicate)
+              claimPredicateEquals(claimant.predicate, observedClaimant.predicate, options.claimableCreationTimes?.get(step.id))
             );
           });
         if (!claimantsMatch) {
@@ -1826,7 +1975,8 @@ export async function reconcileExecutionPlan(
             );
             break;
           }
-          if (!claimPredicateEquals(desiredPredicate, observedClaimant.predicate)) {
+          if (!claimPredicateEquals(desiredPredicate, observedClaimant.predicate,
+            options.claimableCreationTimes?.get(claimableBalanceNodeId(step.claim.resolvedBalance.index)))) {
             status = "drifted";
             reasons.push(
               `Observed predicate for claimant "${step.claim.claimant}" on claimable balance ${balanceIdHex} differs from the desired create declaration; the claim is blocked and no action is taken.`,
@@ -1835,6 +1985,14 @@ export async function reconcileExecutionPlan(
           }
         }
 
+        const claimableNow = evaluateClaimPredicate(observedClaimant.predicate, currentCheckpoint?.closeTime);
+        if (claimableNow !== true) {
+          status = claimableNow === undefined ? "unknown" : "drifted";
+          reasons.push(claimableNow === undefined
+            ? "The claim predicate cannot be evaluated from the observed ledger."
+            : "The claim predicate is false at the latest observed ledger close time.");
+          break;
+        }
         status = "drifted";
         action = stepAction(
           step,
