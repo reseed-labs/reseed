@@ -26,21 +26,24 @@
  * remains the final arbiter.
  *
  * Excluded by scope: `deploySac` preparation fails closed before any builder
- * or signing call. Steps mapping to multiple transactions (e.g. multi-signer
- * setOptions) cannot be represented as a single `ExecutorPreparedTransaction`
- * and fail closed distinctly (`MULTI_REQUEST_STEP`).
+ * or signing call. Steps mapping to multiple transactions cannot be
+ * represented as a single `ExecutorPreparedTransaction` and fail closed
+ * distinctly (`MULTI_REQUEST_STEP`).
  *
  * Trust boundary: the plan, reconciled view, and address/identity maps in
  * `deps` are retained by reference and bound at construction. Callers must
  * not mutate them afterwards; the trusted composition root owns them.
  */
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   deriveAttemptId,
+  assessSetOptionsSafety,
   evaluateNewPaymentAttempt,
   isUnresolvedAttemptStage,
   normalizePaymentAmountToStroops,
   transitionAttempt,
+  type DifferentialSetOptionsOperation,
   type ExecutionPlan,
   type ExecutionPlanStep,
   type ExecutorPreparedTransaction,
@@ -53,21 +56,27 @@ import {
   type UnmatchedPaymentHistoryAuthorization,
 } from "@reseed/core";
 import {
+  buildOfferTransaction,
   assertNotMainnetPassphrase,
   assertSupportedNetworkName,
+  buildBumpSequenceTransaction,
   buildChangeTrustTransaction,
   buildClaimClaimableBalanceTransaction,
+  buildClassicOperationsTransaction,
   buildCreateAccountTransaction,
   buildCreateClaimableBalanceTransaction,
   buildManageDataTransaction,
+  buildPathPaymentStrictReceiveTransaction,
+  buildPathPaymentStrictSendTransaction,
   buildPaymentTransaction,
-  buildSetOptionsTransaction,
+  buildSetTrustlineFlagsTransaction,
   decodeClaimableBalanceResultIdHex,
   deriveAccountPublicKey,
   getExpectedPassphrase,
   parseStellarAmountString,
   sanitizeErrorMessage,
   signTransactionInMemory,
+  type DecodedAccountEntry,
   type RpcSourceAccountProvider,
   type SupportedNetwork,
   type TransactionExecutionResult,
@@ -77,7 +86,17 @@ import {
 } from "@reseed/stellar";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
-import { evaluateLedgerAuthorization } from "./ledger-authorization.js";
+import { fingerprintOfferTerms, type OfferExecutionEvidence } from "./offer-evidence.js";
+import {
+  applySetOptionsPayload,
+  evaluateLedgerAuthorization,
+  type SimulatedAccountEntryState,
+} from "./ledger-authorization.js";
+import {
+  adaptMultiOperationResult,
+  checkedSetOptionsDifferential,
+  differentialSetOptionsToClassicInputs,
+} from "./seed-helpers.js";
 import {
   mapExecutionStepsToRequests,
   type ExecutionRequest,
@@ -175,9 +194,12 @@ type LocatedDecision =
       readonly found: true;
       readonly attemptId: string;
       readonly stage: TransactionAttemptEvidence["stage"];
+      readonly stepKind: TransactionAttemptEvidence["stepKind"];
+      readonly claimableBalanceIdHex?: string;
     };
 
 export interface ExecutorTransactionAdapterDeps {
+  readonly offerEvidence?: OfferExecutionEvidence;
   /** MUST match `plan.network`; cross-checked at construction. */
   readonly network: SupportedNetwork;
   /** Full execution plan (required by the mapper for payment identity binding). */
@@ -323,13 +345,31 @@ export function deriveNonPaymentAttemptIdentity(input: {
   ]);
   const occurrenceId = sha256Hex("reseed-nonpayment-occurrence-v2", [
     logicalIntentId,
-    input.step.path,
-    String(input.step.declarationIndex),
+    ...(input.step.kind === "offer" ? ["offer-alias"] : [
+      input.step.path, String(input.step.declarationIndex),
+    ]),
   ]);
   const effectiveOperationSource =
     input.built.operationSourceAccount ??
     request.request.operationSource ??
     input.built.sourceAccount;
+  if (request.kind === "offer") {
+    if (input.step.kind !== "offer" || effectiveOperationSource !== input.built.sourceAccount) {
+      return adapterFail("UNSUPPORTED_OPERATION", "Offer source must match the recorded seller.");
+    }
+    const offer = request.request;
+    return {
+      logicalIntentId,
+      occurrenceId,
+      payloadFingerprint: fingerprintOfferTerms({
+        network: input.network, alias: input.step.offer.alias, type: offer.kind,
+        seller: input.built.sourceAccount, selling: offer.selling, buying: offer.buying,
+        price: { numerator: String(offer.price.n), denominator: String(offer.price.d) },
+        offerId: offer.kind === "createPassiveSellOffer" ? "0" : offer.offerId,
+        amount: offer.kind === "manageBuyOffer" ? offer.buyAmount : offer.amount,
+      }),
+    };
+  }
   const payloadFields: string[] = [
     input.network,
     request.kind,
@@ -343,28 +383,14 @@ export function deriveNonPaymentAttemptIdentity(input: {
         stroopNormalize(request.request.startingBalance, false),
       );
       break;
-    case "setOptions": {
-      const dto = request.request;
+    case "setOptionsConvergence": {
+      // Fingerprint covers the desired options (stable across observed
+      // states); the effective differential is observed-dependent but the
+      // atomic transaction either lands whole or not at all.
       payloadFields.push(
-        dto.inflationDest ?? "",
-        dto.clearFlags !== undefined ? String(dto.clearFlags) : "",
-        dto.setFlags !== undefined ? String(dto.setFlags) : "",
-        dto.masterWeight !== undefined ? String(dto.masterWeight) : "",
-        dto.lowThreshold !== undefined ? String(dto.lowThreshold) : "",
-        dto.medThreshold !== undefined ? String(dto.medThreshold) : "",
-        dto.highThreshold !== undefined ? String(dto.highThreshold) : "",
-        dto.homeDomain ?? "",
+        request.request.accountId,
+        JSON.stringify(request.request.options),
       );
-      if (dto.signer !== undefined) {
-        const signer = dto.signer;
-        const keyMaterial =
-          signer.type === "ed25519PublicKey"
-            ? signer.publicKey
-            : signer.type === "signedPayload"
-              ? signer.payloadStrKey
-              : signer.hashHex.toLowerCase();
-        payloadFields.push(`${signer.type}:${keyMaterial}:${String(signer.weight)}`);
-      }
       break;
     }
     case "changeTrust":
@@ -401,6 +427,48 @@ export function deriveNonPaymentAttemptIdentity(input: {
     case "claimClaimableBalance":
       payloadFields.push(request.request.balanceIdHex);
       break;
+    case "bumpSequence":
+      payloadFields.push(request.request.bumpTo);
+      break;
+    case "pathPaymentStrictSend":
+      payloadFields.push(
+        request.request.sendAsset.type === "native"
+          ? "native"
+          : `${request.request.sendAsset.code}:${request.request.sendAsset.issuer}`,
+        stroopNormalize(request.request.sendAmount, false),
+        request.request.destination,
+        request.request.destAsset.type === "native"
+          ? "native"
+          : `${request.request.destAsset.code}:${request.request.destAsset.issuer}`,
+        stroopNormalize(request.request.destMin, false),
+        ...(request.request.path ?? []).map((asset) =>
+          asset.type === "native" ? "native" : `${asset.code}:${asset.issuer}`,
+        ),
+      );
+      break;
+    case "pathPaymentStrictReceive":
+      payloadFields.push(
+        request.request.sendAsset.type === "native"
+          ? "native"
+          : `${request.request.sendAsset.code}:${request.request.sendAsset.issuer}`,
+        stroopNormalize(request.request.sendMax, false),
+        request.request.destination,
+        request.request.destAsset.type === "native"
+          ? "native"
+          : `${request.request.destAsset.code}:${request.request.destAsset.issuer}`,
+        stroopNormalize(request.request.destAmount, false),
+        ...(request.request.path ?? []).map((asset) =>
+          asset.type === "native" ? "native" : `${asset.code}:${asset.issuer}`,
+        ),
+      );
+      break;
+    case "setTrustLineFlags":
+      payloadFields.push(
+        request.request.trustor,
+        `${request.request.asset.code}:${request.request.asset.issuer}`,
+        JSON.stringify(request.request.flags),
+      );
+      break;
   }
   return {
     logicalIntentId,
@@ -409,14 +477,359 @@ export function deriveNonPaymentAttemptIdentity(input: {
   };
 }
 
+function differentialOpRequiresHigh(
+  op: DifferentialSetOptionsOperation,
+): boolean {
+  return (
+    op.signer !== undefined ||
+    op.masterWeight !== undefined ||
+    op.lowThreshold !== undefined ||
+    op.medThreshold !== undefined ||
+    op.highThreshold !== undefined
+  );
+}
+
+/**
+ * Minimal sufficient derived signer selection for a differential
+ * `setOptions` convergence transaction (ADR-0010 D5). Candidates, in
+ * deterministic order: the derived master key, then derived co-signers in
+ * manifest declaration order. Signers are added only while the simulated
+ * sequential state falls short of each operation's threshold, so the
+ * envelope never carries surplus signatures (`txBadAuthExtra`). Fails
+ * closed when derived weight cannot reach a required threshold.
+ */
+function selectConvergenceSigners(
+  deps: ExecutorTransactionAdapterDeps,
+  accountId: string,
+  observed: DecodedAccountEntry,
+  differential: readonly DifferentialSetOptionsOperation[],
+): string[] {
+  const derivedByAlias = new Map<string, string>();
+  for (const account of deps.plan.manifest.accounts) {
+    if (account.source === "derived") {
+      const publicKey = deps.addresses.get(account.alias);
+      if (publicKey !== undefined) {
+        derivedByAlias.set(account.alias, publicKey);
+      }
+    }
+  }
+  const derivedKeys = new Set(derivedByAlias.values());
+  // Deterministic candidate order (ADR-0010 D5 review fix): derived master
+  // first, then every derived manifest account in declaration order. This
+  // covers both signers the differential is about to add/update AND existing
+  // observed ed25519 signers belonging to derived accounts that the desired
+  // options do not redeclare — they remain eligible to authorize. Zero
+  // simulated-weight candidates are skipped at selection time below, so
+  // including the full derived universe cannot add surplus signatures.
+  const candidates: string[] = [];
+  if (derivedKeys.has(accountId)) {
+    candidates.push(accountId);
+  }
+  for (const account of deps.plan.manifest.accounts) {
+    if (account.source !== "derived") {
+      continue;
+    }
+    const key = derivedByAlias.get(account.alias);
+    if (key !== undefined && !candidates.includes(key)) {
+      candidates.push(key);
+    }
+  }
+
+  // Envelope signer selection must satisfy Stellar's exact-consumption
+  // rule at EVERY operation stage: signatures are consumed in signer-hint
+  // order against the state left by previous ops, and any matched signature
+  // beyond the crossing point fails the transaction (txBadAuthExtra). A
+  // greedy accumulate-until-threshold set can therefore be invalid mid-
+  // transaction (e.g. a signer added in stage 1 whose signature is surplus
+  // at a later threshold-0 stage). Search for the smallest candidate subset
+  // (candidate order = master, then declaration order) satisfying the
+  // per-stage consumption condition under sequential simulation; fail
+  // closed when none exists.
+  const weightInState = (key: string, state: SimulatedAccountEntryState): number => {
+    if (key === accountId) {
+      return state.thresholds.masterWeight;
+    }
+    return (
+      state.signers.find((signer) => signer.type === "ed25519" && signer.key === key)
+        ?.weight ?? 0
+    );
+  };
+  const compareByHint = compareSignerHints;
+  const matchesStage = (
+    subset: readonly string[],
+    required: number,
+    state: SimulatedAccountEntryState,
+  ): boolean => {
+    const matched = subset
+      .map((key) => ({ key, weight: weightInState(key, state) }))
+      .filter((entry) => entry.weight > 0)
+      .sort((a, b) => compareByHint(a.key, b.key));
+    if (matched.length === 0) {
+      return required === 0;
+    }
+    const total = matched.reduce((sum, entry) => sum + entry.weight, 0);
+    if (total < required) {
+      return false;
+    }
+    if (required === 0) {
+      return matched.length <= 1;
+    }
+    const beforeLast = total - (matched[matched.length - 1]?.weight ?? 0);
+    return beforeLast < required;
+  };
+  const satisfiesAllStages = (subset: readonly string[]): boolean => {
+    const state: SimulatedAccountEntryState = {
+      thresholds: { ...observed.thresholds },
+      signers: observed.signers.map((signer) => ({ ...signer })),
+    };
+    // The envelope must carry at least one positive-weight signature from
+    // the source account's signers at the initial state (a zero-weight
+    // master key alone never authorizes, even at threshold 0).
+    if (!subset.some((key) => weightInState(key, state) > 0)) {
+      return false;
+    }
+    if (!matchesStage(subset, state.thresholds.low, state)) {
+      return false;
+    }
+    for (const op of differential) {
+      const required = differentialOpRequiresHigh(op)
+        ? state.thresholds.high
+        : state.thresholds.medium;
+      if (!matchesStage(subset, required, state)) {
+        return false;
+      }
+      applySetOptionsPayload(state, op);
+    }
+    return true;
+  };
+
+  const insufficient = (): never =>
+    adapterFail(
+      "SIGNING_FAILED",
+      "Insufficient derived signer weight to authorize SetOptions convergence.",
+    );
+
+  if (candidates.length <= 12) {
+    for (let size = 1; size <= candidates.length; size++) {
+      for (const subset of combinations(candidates, size)) {
+        if (satisfiesAllStages(subset)) {
+          return [...subset];
+        }
+      }
+    }
+    return insufficient();
+  }
+  // Large derived-account universes: greedy accumulation in candidate order
+  // (skipping zero-weight candidates), verified against every stage;
+  // fail closed when the greedy set does not satisfy exact consumption.
+  const greedy: string[] = [];
+  {
+    const state: SimulatedAccountEntryState = {
+      thresholds: { ...observed.thresholds },
+      signers: observed.signers.map((signer) => ({ ...signer })),
+    };
+    const greedyWeight = (): number =>
+      greedy.reduce((total, key) => total + weightInState(key, state), 0);
+    const ensure = (required: number) => {
+      while (greedyWeight() <= 0 || greedyWeight() < required) {
+        const next = candidates.find(
+          (candidate) => !greedy.includes(candidate) && weightInState(candidate, state) > 0,
+        );
+        if (next === undefined) {
+          return insufficient();
+        }
+        greedy.push(next);
+      }
+    };
+    ensure(state.thresholds.low);
+    for (const op of differential) {
+      ensure(
+        differentialOpRequiresHigh(op) ? state.thresholds.high : state.thresholds.medium,
+      );
+      applySetOptionsPayload(state, op);
+    }
+  }
+  if (!satisfiesAllStages(greedy)) {
+    return insufficient();
+  }
+  return greedy;
+}
+
+function combinations(
+  items: readonly string[],
+  size: number,
+): readonly (readonly string[])[] {
+  const result: string[][] = [];
+  const indices = Array.from({ length: size }, (_, i) => i);
+  for (;;) {
+    result.push(indices.map((i) => items[i] as string));
+    let pivot = size - 1;
+    while (pivot >= 0 && indices[pivot] === items.length - size + pivot) {
+      pivot -= 1;
+    }
+    if (pivot < 0) {
+      return result;
+    }
+    indices[pivot] = (indices[pivot] as number) + 1;
+    for (let j = pivot + 1; j < size; j++) {
+      indices[j] = (indices[j - 1] as number) + 1;
+    }
+  }
+}
+
+/**
+ * Stellar signer hint for an ed25519 public key: the last four bytes of the
+ * decoded key. Falls back to the key's character codes for non-StrKey input
+ * (defensive; validated account keys always decode).
+ */
+export function signerHintBytes(key: string): readonly number[] {
+  const bytes = decodeStrKeyBytes(key);
+  return bytes === undefined
+    ? Array.from(key).map((ch) => ch.charCodeAt(0))
+    : bytes.slice(29, 33);
+}
+
+/**
+ * Signer-hint ordering matching Stellar's decorated-signature consumption
+ * order: numeric byte-by-byte comparison of the four hint bytes (NOT
+ * lexicographic comparison of decimal-string renderings, whose digit-count
+ * differences reorder values such as 9 vs 10), with the full key as a
+ * deterministic tie-break.
+ */
+export function compareSignerHints(a: string, b: string): number {
+  const ha = signerHintBytes(a);
+  const hb = signerHintBytes(b);
+  const len = Math.min(ha.length, hb.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (ha[i] ?? 0) - (hb[i] ?? 0);
+    if (diff !== 0) {
+      return diff;
+    }
+  }
+  if (ha.length !== hb.length) {
+    return ha.length - hb.length;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function decodeStrKeyBytes(strKey: string): number[] | undefined {
+  if (!/^[A-Z2-7]{56}$/.test(strKey)) {
+    return undefined;
+  }
+  const bytes: number[] = [];
+  let bitBuffer = 0;
+  let bitCount = 0;
+  for (let i = 0; i < strKey.length; i++) {
+    const val = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(strKey.charAt(i));
+    if (val < 0) {
+      return undefined;
+    }
+    bitBuffer = (bitBuffer << 5) | val;
+    bitCount += 5;
+    if (bitCount >= 8) {
+      bitCount -= 8;
+      bytes.push((bitBuffer >>> bitCount) & 0xff);
+    }
+  }
+  return bytes.length === 35 ? bytes : undefined;
+}
+
+// Keep the preparation snapshot private and independent of the RPC object's
+// lifetime. Only sequence and SetOptions fields govern this comparison.
+function setOptionsState(entry: DecodedAccountEntry) {
+  return {
+    accountId: entry.accountId,
+    sequence: entry.sequence,
+    thresholds: { ...entry.thresholds },
+    signers: entry.signers.map((signer) => ({ ...signer })),
+    flags: entry.flags,
+    homeDomain: entry.homeDomain,
+    inflationDest: entry.inflationDest,
+  };
+}
+
+interface PreparedSetOptions {
+  readonly state: ReturnType<typeof setOptionsState>;
+  readonly operations: readonly DifferentialSetOptionsOperation[];
+}
+
+async function buildSetOptionsConvergence(
+  request: Extract<ExecutionRequest, { readonly kind: "setOptionsConvergence" }>,
+  deps: ExecutorTransactionAdapterDeps,
+): Promise<{
+  readonly built: UnsignedTransactionResult;
+  readonly setOptions: PreparedSetOptions;
+  readonly signerPublicKeys: readonly string[];
+}> {
+  const { accountId, options } = request.request;
+  const rpcClient = deps.rpcClient;
+  if (rpcClient === undefined) {
+    adapterFail(
+      "BUILD_FAILED",
+      "Observed account entry unavailable for SetOptions convergence.",
+    );
+  }
+  let entry: DecodedAccountEntry | null;
+  try {
+    entry = await rpcClient.getAccountEntry(accountId);
+  } catch (error) {
+    adapterFail("BUILD_FAILED", "Failed to fetch observed account entry for SetOptions convergence.", {
+      causeCode: stellarCauseCode(error),
+    });
+  }
+  if (entry === null || entry.accountId !== accountId) {
+    adapterFail(
+      "BUILD_FAILED",
+      "Observed account entry unavailable for SetOptions convergence.",
+    );
+  }
+  const source = request.request.sourceAccount;
+  if (source.accountId !== accountId || (source.kind === "snapshot" && source.sequence !== entry.sequence)) {
+    adapterFail("BUILD_FAILED", "SetOptions source or sequence differs from the observed account.");
+  }
+  const checked = checkedSetOptionsDifferential(
+    entry, options, deps.addresses, deps.plan, deps.reconciledSteps, request.stepId,
+  );
+  if ("reason" in checked) adapterFail("BUILD_FAILED", checked.reason, { accountId });
+  const { operations } = checked;
+  const state = setOptionsState(entry);
+  const signerPublicKeys = selectConvergenceSigners(deps, accountId, entry, operations);
+  let built: UnsignedTransactionResult;
+  try {
+    built = adaptMultiOperationResult(
+      await buildClassicOperationsTransaction({
+        network: deps.network,
+        sourceAccount: { kind: "snapshot", accountId, sequence: state.sequence },
+        operations: differentialSetOptionsToClassicInputs(operations),
+        ...(request.request.feeStroops !== undefined
+          ? { feeStroops: request.request.feeStroops }
+          : {}),
+        ...(request.request.timeoutSeconds !== undefined
+          ? { timeoutSeconds: request.request.timeoutSeconds }
+          : {}),
+      }),
+    );
+  } catch (error) {
+    adapterFail("BUILD_FAILED", "Transaction build failed.", {
+      causeCode: stellarCauseCode(error),
+    });
+  }
+  return { built, setOptions: { state, operations }, signerPublicKeys };
+}
+
 async function buildMappedRequest(
   request: ExecutionRequest,
 ): Promise<UnsignedTransactionResult> {
   switch (request.kind) {
     case "createAccount":
       return buildCreateAccountTransaction(request.request);
-    case "setOptions":
-      return buildSetOptionsTransaction(request.request);
+    case "setOptionsConvergence":
+      // Defense in depth: prepare() builds convergence requests through the
+      // observed-entry differential path, never this generic switch.
+      return adapterFail(
+        "UNSUPPORTED_OPERATION",
+        "SetOptions convergence must be built via the differential prepare path.",
+      );
     case "changeTrust":
       return buildChangeTrustTransaction(request.request);
     case "payment":
@@ -427,6 +840,16 @@ async function buildMappedRequest(
       return buildCreateClaimableBalanceTransaction(request.request);
     case "claimClaimableBalance":
       return buildClaimClaimableBalanceTransaction(request.request);
+    case "bumpSequence":
+      return buildBumpSequenceTransaction(request.request);
+    case "pathPaymentStrictSend":
+      return buildPathPaymentStrictSendTransaction(request.request);
+    case "pathPaymentStrictReceive":
+      return buildPathPaymentStrictReceiveTransaction(request.request);
+    case "offer":
+      return buildOfferTransaction(request.request);
+    case "setTrustLineFlags":
+      return buildSetTrustlineFlagsTransaction(request.request);
     case "deploySac":
       // Defense in depth: prepare() rejects deploySac before building.
       adapterFail(
@@ -564,6 +987,10 @@ export function createExecutorTransactionPortAdapter(
         ? { rpcSourceAccountProvider: deps.rpcSourceAccountProvider }
         : {}),
       allowPayments: input.allowPayments,
+      ...(deps.offerEvidence !== undefined ? {
+        authorizedOfferCreates: deps.offerEvidence.authorizedOfferCreates,
+        verifiedOfferResults: deps.offerEvidence.verifiedOfferTargets,
+      } : {}),
       ...(deps.paymentIdentities !== undefined
         ? { paymentIdentities: deps.paymentIdentities }
         : {}),
@@ -623,16 +1050,17 @@ export function createExecutorTransactionPortAdapter(
     readonly timeoutSeconds?: number;
     readonly operationSourceAccount?: string;
     readonly signerPublicKeys: readonly string[];
-    readonly requiresHighThreshold?: boolean;
+    readonly setOptions?: PreparedSetOptions;
     readonly identity: NonPaymentAttemptIdentity;
     readonly paymentDetails?: PaymentEvidenceDetails;
     /**
      * Builder-predicted BalanceID for `createClaimableBalance` preparations
-     * (ADR-0009 D3/D5). Kept only in this in-process record; `observe()`
-     * cross-checks it against the result-derived BalanceID in the same
-     * process run. Durable evidence does not yet carry BalanceIDs.
+     * (ADR-0009 D3/D5). Persisted with intent and checked during observation.
      */
     readonly predictedBalanceIdHex?: string;
+    /** True for path payments: value-moving, opt-in gated at submission. */
+    readonly pathPayment?: true;
+    readonly offer?: { readonly targetId?: string };
   }
   const signedTransactionByPrepared = new WeakMap<
     ExecutorPreparedTransaction,
@@ -802,17 +1230,22 @@ export function createExecutorTransactionPortAdapter(
       }
       entriesByAccountId.set(accountId, entry);
     }
+    const prepared = record.setOptions;
     const decision = evaluateLedgerAuthorization({
       transactionSourceAccountId: record.sourceAccount,
-      operations: [
-        {
-          operationType: record.operationTypes[0] ?? "",
-          sourceAccountId: record.operationSourceAccount ?? record.sourceAccount,
-          ...(record.requiresHighThreshold !== undefined
-            ? { requiresHighThreshold: record.requiresHighThreshold }
-            : {}),
-        },
-      ],
+      operations:
+        prepared?.operations.map((op) => ({
+          operationType: "setOptions",
+          sourceAccountId: prepared.state.accountId,
+          requiresHighThreshold: differentialOpRequiresHigh(op),
+          setOptions: op,
+        })) ??
+        [
+          {
+            operationType: record.operationTypes[0] ?? "",
+            sourceAccountId: record.operationSourceAccount ?? record.sourceAccount,
+          },
+        ],
       entriesByAccountId,
       signerPublicKeys: record.signerPublicKeys,
     });
@@ -821,6 +1254,27 @@ export function createExecutorTransactionPortAdapter(
         authorizationReason: decision.reason,
         accountId: decision.accountId,
       });
+    }
+    if (prepared !== undefined) {
+      // Reuse the authorization read before the evidence lock. Project the
+      // exact signed changes, never a new differential for a different hash.
+      // https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries
+      const accountId = prepared.state.accountId;
+      const entry = entriesByAccountId.get(accountId);
+      if (entry === undefined || entry === null || entry.accountId !== accountId || accountId !== record.sourceAccount) {
+        adapterFail("SUBMISSION_BLOCKED", "SetOptions source account unavailable.", { accountId });
+      }
+      const safety = assessSetOptionsSafety(entry, prepared.operations);
+      if (!safety.safe) {
+        adapterFail("SUBMISSION_BLOCKED", safety.reason, {
+          authorizationReason: safety.code, accountId,
+        });
+      }
+      if (!isDeepStrictEqual(setOptionsState(entry), prepared.state)) {
+        adapterFail("SUBMISSION_BLOCKED", "Account options or sequence changed after signing. Reconcile again.", {
+          accountId,
+        });
+      }
     }
   }
 
@@ -872,7 +1326,8 @@ export function createExecutorTransactionPortAdapter(
       // Full mapping/validation first (opt-in, identity, status/action,
       // addressing, sequencing), so authorization failures surface typed
       // mapping errors rather than generic build/signing errors.
-      const canonicalStep = lookupReconciled(input.step).step;
+      const reconciled = lookupReconciled(input.step);
+      const canonicalStep = reconciled.step;
       const requests = prepareRequestsSync(
         { steps: [input.step], allowPayments: input.allowPayments },
         sequenceOverrides,
@@ -891,6 +1346,13 @@ export function createExecutorTransactionPortAdapter(
         );
       }
       const sourceAccountId = request.request.sourceAccount.accountId;
+      if (
+        request.kind === "setOptionsConvergence" &&
+        reconciled.resolvedTargetAddress !== undefined &&
+        reconciled.resolvedTargetAddress !== sourceAccountId
+      ) {
+        adapterFail("BUILD_FAILED", "SetOptions source does not match the reconciled account.");
+      }
       if (sourceReservations.has(sourceAccountId)) {
         adapterFail(
           "SEQUENCE_CONFLICT",
@@ -905,18 +1367,26 @@ export function createExecutorTransactionPortAdapter(
       sourceReservations.set(sourceAccountId, { token: reservationToken });
       try {
       let built: UnsignedTransactionResult;
-      try {
-        built = await buildMappedRequest(request);
-      } catch (error) {
-        adapterFail("BUILD_FAILED", "Transaction build failed.", {
-          causeCode: stellarCauseCode(error),
-        });
+      let setOptions: PreparedSetOptions | undefined;
+      let signerPublicKeysOverride: readonly string[] | undefined;
+      if (request.kind === "setOptionsConvergence") {
+        const convergence = await buildSetOptionsConvergence(request, deps);
+        built = convergence.built;
+        setOptions = convergence.setOptions;
+        signerPublicKeysOverride = convergence.signerPublicKeys;
+      } else {
+        try {
+          built = await buildMappedRequest(request);
+        } catch (error) {
+          adapterFail("BUILD_FAILED", "Transaction build failed.", {
+            causeCode: stellarCauseCode(error),
+          });
+        }
       }
 
-      const requiredPublicKeys = collectRequiredSignerPublicKeys(
-        built,
-        request.request.operationSource,
-      );
+      const requiredPublicKeys =
+        signerPublicKeysOverride ??
+        collectRequiredSignerPublicKeys(built, request.request.operationSource);
       const signers = resolveRequiredSigners(requiredPublicKeys);
 
       let signed;
@@ -976,14 +1446,6 @@ export function createExecutorTransactionPortAdapter(
         typeof built.predictedBalanceIdHex === "string"
           ? built.predictedBalanceIdHex
           : undefined;
-      const requiresHighThreshold =
-        request.kind === "setOptions"
-          ? request.request.signer !== undefined ||
-            request.request.masterWeight !== undefined ||
-            request.request.lowThreshold !== undefined ||
-            request.request.medThreshold !== undefined ||
-            request.request.highThreshold !== undefined
-          : undefined;
       const signedRecord: SignedTransactionRecordInternal = {
         signedTransactionXdr: signed.transactionXdr,
         txHash: signed.txHash,
@@ -995,10 +1457,18 @@ export function createExecutorTransactionPortAdapter(
           ? { operationSourceAccount: built.operationSourceAccount }
           : {}),
         signerPublicKeys: Object.freeze([...signed.signerPublicKeys]),
-        ...(requiresHighThreshold !== undefined ? { requiresHighThreshold } : {}),
+        ...(setOptions !== undefined ? { setOptions } : {}),
         identity,
         ...(paymentDetails !== undefined ? { paymentDetails } : {}),
         ...(predictedBalanceIdHex !== undefined ? { predictedBalanceIdHex } : {}),
+        ...(request.kind === "pathPaymentStrictSend" ||
+        request.kind === "pathPaymentStrictReceive"
+          ? { pathPayment: true as const }
+          : {}),
+        ...(request.kind === "offer" ? { offer: {
+          ...(request.request.kind !== "createPassiveSellOffer" && request.request.offerId !== "0"
+            ? { targetId: request.request.offerId } : {}),
+        } } : {}),
       };
       signedTransactionByPrepared.set(prepared, signedRecord);
       signedTransactionByTxHash.set(signed.txHash.toLowerCase(), signedRecord);
@@ -1040,12 +1510,22 @@ export function createExecutorTransactionPortAdapter(
       let sendInvoked = false;
       try {
         await assertLiveNetwork(rpcClient);
-        if (record.paymentDetails !== undefined && !input.allowPayments) {
+        if (
+          (record.paymentDetails !== undefined || record.pathPayment === true || record.offer !== undefined) &&
+          !input.allowPayments
+        ) {
           adapterFail(
             "SUBMISSION_BLOCKED",
             "Payment submission requires explicit allowPayments.",
             { blockedBasis: "payment_opt_in_required" },
           );
+        }
+        if (record.offer?.targetId !== undefined) {
+          const target = await rpcClient.getOffer?.(record.sourceAccount, record.offer.targetId);
+          if (target === undefined || target === null || target.sellerId !== record.sourceAccount ||
+              target.offerId !== record.offer.targetId) {
+            adapterFail("SUBMISSION_BLOCKED", "Verified offer target is no longer standing.");
+          }
         }
         // Ledger authorization reads happen outside the evidence lock.
         await evaluateAuthorization(record, rpcClient);
@@ -1060,6 +1540,22 @@ export function createExecutorTransactionPortAdapter(
                 attempt.logicalIntentId === identity.logicalIntentId &&
                 attempt.occurrenceId === identity.occurrenceId,
             );
+            if (record.offer !== undefined && (
+              !deps.offerEvidence?.authorizedOfferSteps.has(input.prepared.stepId) ||
+              sameIdentity.some((attempt) => attempt.stage === "terminal_failure") &&
+                deps.deliberatePaymentReauthorization !== true ||
+              deps.offerEvidence.authorizedOfferCreates.has(input.prepared.stepId) &&
+                history.attempts.some((attempt) => attempt.stepKind === "offer" &&
+                  attempt.sourceAccount === record.sourceAccount && deps.plan.stepById[attempt.stepId] === undefined)
+            )) {
+              return {
+                result: {
+                  ok: false as const,
+                  blockedBasis: "prior_attempt_blocking",
+                  message: "Offer submission requires current attempt-history authorization.",
+                },
+              };
+            }
             if (sameIdentity.some((attempt) => attempt.payloadFingerprint !== identity.payloadFingerprint)) {
               return {
                 result: {
@@ -1167,6 +1663,8 @@ export function createExecutorTransactionPortAdapter(
               stage: "intent_recorded",
               txHash: record.txHash,
               sourceAccount: record.sourceAccount,
+              ...(record.predictedBalanceIdHex !== undefined
+                ? { claimableBalanceIdHex: record.predictedBalanceIdHex } : {}),
               transactionSequence: record.transactionSequence,
               operationTypes: [...record.operationTypes],
               pollAttempts: 0,
@@ -1307,6 +1805,9 @@ export function createExecutorTransactionPortAdapter(
                     found: true as const,
                     attemptId: attempt.attemptId,
                     stage: attempt.stage,
+                    stepKind: attempt.stepKind,
+                    ...(attempt.claimableBalanceIdHex !== undefined
+                      ? { claimableBalanceIdHex: attempt.claimableBalanceIdHex } : {}),
                   },
           };
         })
@@ -1387,32 +1888,18 @@ export function createExecutorTransactionPortAdapter(
           );
         }
 
-        // ADR-0009 D5 double anchor: a successful createClaimableBalance
-        // observed in this process must carry the builder-predicted
-        // BalanceID in its result. Any mismatch (including a missing
-        // create result) downgrades the observation to a terminal failure
-        // instead of silently adopting a different entry identity.
-        const predictedForTx = signedTransactionByTxHash.get(normalizedHash)
-          ?.predictedBalanceIdHex;
-        if (
-          predictedForTx !== undefined &&
-          observation.outcome === "success" &&
-          observation.resultXdr !== undefined
-        ) {
-          const resultBalanceIdHex = decodeClaimableBalanceResultIdHex(
-            observation.resultXdr,
-          );
-          if (resultBalanceIdHex !== predictedForTx) {
+        // Compare the result with the ID persisted before submission. An
+        // unreadable or mismatched result remains ambiguous and cannot be retried.
+        const predictedForTx = located.claimableBalanceIdHex ??
+          signedTransactionByTxHash.get(normalizedHash)?.predictedBalanceIdHex;
+        if ((predictedForTx !== undefined || located.stepKind === "claimableBalance") && observation.outcome === "success") {
+          const resultId = observation.resultXdr !== undefined
+            ? decodeClaimableBalanceResultIdHex(observation.resultXdr) : undefined;
+          if (resultId !== predictedForTx) {
             observation = {
-              ...observation,
-              outcome: "failed",
-              ambiguous: false,
-              // Encode the adapter's terminal classification in the
-              // status/result fields so the evidence transition accepts it
-              // as a terminal failure; the diagnostic carries the detail.
-              getStatus: "FAILED",
-              resultCode: "txClaimableBalanceIdMismatch",
-              diagnostic: `Claimable balance ID mismatch: predicted ${predictedForTx}, result ${resultBalanceIdHex ?? "none"}.`,
+              network: observation.network, txHash: observation.txHash,
+              outcome: "unknown", ambiguous: true,
+              diagnostic: "Claimable balance result identity could not be established.",
             };
           }
         }
@@ -1455,6 +1942,8 @@ export function createExecutorTransactionPortAdapter(
             const transitioned = transitionAttempt(current, {
               stage: effectiveStage,
               outcome: effectiveOutcome,
+              ...(current.stepKind === "claimableBalance" && effectiveStage === "success" && observation.createdAt !== undefined
+                ? { claimableCreatedAt: observation.createdAt } : {}),
               ...(observation.getStatus !== undefined ? { getStatus: observation.getStatus } : {}),
               ...(observation.resultCode !== undefined
                 ? { resultCode: observation.resultCode }

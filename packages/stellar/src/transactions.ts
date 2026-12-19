@@ -33,6 +33,7 @@ import {
   assertRuntimeObject,
   assertValidPublicKey,
   parseClaimableBalanceIdHex,
+  standingOfferId,
   toSdkAsset,
   type ClassicAssetRef,
   type DecodedClaimPredicate,
@@ -96,9 +97,14 @@ const MAX_DATA_VALUE_BYTES = 64;
 const UTF8_ENCODER = new TextEncoder();
 
 export type ClassicOperationType =
+  | OfferOperationInput["kind"]
   | "createAccount"
   | "setOptions"
   | "changeTrust"
+  | "bumpSequence"
+  | "setTrustLineFlags"
+  | "pathPaymentStrictSend"
+  | "pathPaymentStrictReceive"
   | "payment"
   | "createClaimableBalance"
   | "claimClaimableBalance"
@@ -200,6 +206,33 @@ export interface BuildChangeTrustTxInput extends BaseTransactionBuildOptions {
   readonly operationSource?: string;
 }
 
+export interface BuildBumpSequenceTxInput extends BaseTransactionBuildOptions {
+  /** Absolute sequence number to bump to (unsigned decimal string, `0..9223372036854775807`). */
+  readonly bumpTo: string;
+  /** Optional operation-level source account (`G...`); omitted when unset. */
+  readonly operationSource?: string;
+}
+
+export interface TrustLineFlagsInput {
+  /** Authorize trustor to transact with the asset (flag 1). */
+  readonly authorized?: boolean;
+  /** Authorize trustor to maintain liabilities only (flag 2; mutually exclusive with `authorized`). */
+  readonly authorizedToMaintainLiabilities?: boolean;
+  /** Enable clawback on this trustline (flag 4). */
+  readonly clawbackEnabled?: boolean;
+}
+
+export interface BuildSetTrustlineFlagsTxInput extends BaseTransactionBuildOptions {
+  /** Trustor account (`G...`) whose trustline flags change; must differ from the effective source. */
+  readonly trustor: string;
+  /** Issued trustline asset (native and pool-share assets are rejected at this layer). */
+  readonly asset: IssuedAssetRef;
+  /** Non-empty flag map; each present flag sets (true) or clears (false) its bit. */
+  readonly flags: TrustLineFlagsInput;
+  /** Optional operation-level source account (`G...`); omitted when unset. */
+  readonly operationSource?: string;
+}
+
 export interface BuildPaymentTxInput extends BaseTransactionBuildOptions {
   readonly destination: string;
   readonly asset: ClassicAssetRef;
@@ -244,6 +277,55 @@ export interface BuildManageDataTxInput extends BaseTransactionBuildOptions {
   readonly operationSource?: string;
 }
 
+/**
+ * "0" explicitly creates a new managed offer. A positive ID updates it,
+ * or cancels it when the corresponding amount is zero. Prices stay exact.
+ */
+export type OfferOperationInput = {
+  readonly selling: ClassicAssetRef;
+  readonly buying: ClassicAssetRef;
+  readonly price: { readonly n: number; readonly d: number };
+  readonly operationSource?: string;
+} & (
+  | { readonly kind: "manageSellOffer"; readonly offerId: string; readonly amount: string }
+  | { readonly kind: "manageBuyOffer"; readonly offerId: string; readonly buyAmount: string }
+  | { readonly kind: "createPassiveSellOffer"; readonly amount: string }
+);
+
+export type BuildOfferTxInput = BaseTransactionBuildOptions & OfferOperationInput;
+
+export interface BuildPathPaymentStrictSendTxInput extends BaseTransactionBuildOptions {
+  /** Asset deducted from the sender. */
+  readonly sendAsset: ClassicAssetRef;
+  /** Positive decimal amount of `sendAsset` to deduct (excluding fees). */
+  readonly sendAmount: string;
+  readonly destination: string;
+  /** Asset the destination receives. */
+  readonly destAsset: ClassicAssetRef;
+  /** Non-negative minimum amount of `destAsset` the destination must receive. */
+  readonly destMin: string;
+  /** Explicit intermediate assets (0..5); Reseed performs no pathfinding. */
+  readonly path?: readonly ClassicAssetRef[];
+  /** Optional operation-level source account (`G...`); omitted when unset. */
+  readonly operationSource?: string;
+}
+
+export interface BuildPathPaymentStrictReceiveTxInput extends BaseTransactionBuildOptions {
+  /** Asset deducted from the sender. */
+  readonly sendAsset: ClassicAssetRef;
+  /** Positive decimal maximum amount of `sendAsset` to deduct. */
+  readonly sendMax: string;
+  readonly destination: string;
+  /** Asset the destination receives. */
+  readonly destAsset: ClassicAssetRef;
+  /** Positive decimal amount of `destAsset` the destination receives. */
+  readonly destAmount: string;
+  /** Explicit intermediate assets (0..5); Reseed performs no pathfinding. */
+  readonly path?: readonly ClassicAssetRef[];
+  /** Optional operation-level source account (`G...`); omitted when unset. */
+  readonly operationSource?: string;
+}
+
 export interface BuildDeploySacTxInput extends BaseTransactionBuildOptions {
   readonly asset: ClassicAssetRef;
   /** Optional operation-level source account (`G...`); omitted when unset. */
@@ -283,19 +365,24 @@ export interface CreateClaimableBalanceTransactionResult extends UnsignedTransac
  * Soroban operations (`createStellarAssetContract`) are excluded per Stellar's 1-op Soroban rule.
  */
 export type ClassicOperationInput =
+  | OfferOperationInput
   | ({ readonly kind: "createAccount" } & Omit<BuildCreateAccountTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "setOptions" } & Omit<BuildSetOptionsTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "changeTrust" } & Omit<BuildChangeTrustTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "payment" } & Omit<BuildPaymentTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "createClaimableBalance" } & Omit<BuildCreateClaimableBalanceTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "claimClaimableBalance" } & Omit<BuildClaimClaimableBalanceTxInput, keyof BaseTransactionBuildOptions>)
-  | ({ readonly kind: "manageData" } & Omit<BuildManageDataTxInput, keyof BaseTransactionBuildOptions>);
+  | ({ readonly kind: "manageData" } & Omit<BuildManageDataTxInput, keyof BaseTransactionBuildOptions>)
+  | ({ readonly kind: "bumpSequence" } & Omit<BuildBumpSequenceTxInput, keyof BaseTransactionBuildOptions>)
+  | ({ readonly kind: "setTrustLineFlags" } & Omit<BuildSetTrustlineFlagsTxInput, keyof BaseTransactionBuildOptions>)
+  | ({ readonly kind: "pathPaymentStrictSend" } & Omit<BuildPathPaymentStrictSendTxInput, keyof BaseTransactionBuildOptions>)
+  | ({ readonly kind: "pathPaymentStrictReceive" } & Omit<BuildPathPaymentStrictReceiveTxInput, keyof BaseTransactionBuildOptions>);
 
 export interface BuildMultiOperationTxInput extends BaseTransactionBuildOptions {
   /** Ordered list of 1..100 classic operations to include in a single unsigned transaction. */
   readonly operations: readonly ClassicOperationInput[];
   /**
-   * Explicit opt-in required per ADR-0007 whenever `operations` contains a `"payment"` operation.
+   * Explicit opt-in required per ADR-0007 for batches containing payments, path payments or offers.
    * Building remains unsigned and unsubmitted.
    */
   readonly allowPayments?: boolean;
@@ -865,6 +952,178 @@ function prepareChangeTrustOperation(
   };
 }
 
+function prepareBumpSequenceOperation(
+  input: Omit<BuildBumpSequenceTxInput, keyof BaseTransactionBuildOptions>,
+): PreparedOperation {
+  if (typeof input.bumpTo !== "string" || !UNSIGNED_INTEGER_PATTERN.test(input.bumpTo)) {
+    throw new InvalidInputError(
+      "bumpTo must be a non-negative integer decimal string.",
+    );
+  }
+  const bumpTo = BigInt(input.bumpTo);
+  if (bumpTo > MAX_INT64_STROOPS) {
+    throw new InvalidInputError(
+      `bumpTo must be between 0 and ${MAX_INT64_STROOPS.toString()}.`,
+    );
+  }
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+  const operation = Operation.bumpSequence({
+    bumpTo: bumpTo.toString(),
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}),
+  });
+  return {
+    operation,
+    ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}),
+  };
+}
+
+const TRUSTLINE_FLAG_NAMES: readonly (keyof TrustLineFlagsInput)[] = [
+  "authorized",
+  "authorizedToMaintainLiabilities",
+  "clawbackEnabled",
+];
+
+function prepareSetTrustlineFlagsOperation(
+  input: Omit<BuildSetTrustlineFlagsTxInput, keyof BaseTransactionBuildOptions>,
+  effectiveSourceAccountId?: string,
+): PreparedOperation {
+  assertValidPublicKey(input.trustor, "Trustor account");
+  if ((input.asset as { readonly type?: unknown } | undefined)?.type !== "issued") {
+    throw new InvalidInputError(
+      "SetTrustlineFlags requires an issued asset; native and pool-share assets are not supported at this layer.",
+    );
+  }
+  const { sdkAsset } = toSdkClassicAsset(input.asset);
+  assertRuntimeObject(input.flags, "Trustline flags must be a non-null object.");
+  const flagKeys = Object.keys(input.flags);
+  if (flagKeys.length === 0) {
+    throw new InvalidInputError(
+      "Trustline flags must specify at least one flag to set or clear.",
+    );
+  }
+  for (const key of flagKeys) {
+    if (!(TRUSTLINE_FLAG_NAMES as readonly string[]).includes(key)) {
+      throw new InvalidInputError(
+        "Trustline flags may only include authorized, authorizedToMaintainLiabilities, or clawbackEnabled.",
+      );
+    }
+    const value: unknown = input.flags[key as keyof TrustLineFlagsInput];
+    if (value !== undefined && typeof value !== "boolean") {
+      throw new InvalidInputError("Trustline flag values must be booleans.");
+    }
+  }
+  if (
+    input.flags.authorized === true &&
+    input.flags.authorizedToMaintainLiabilities === true
+  ) {
+    throw new InvalidInputError(
+      "Trustline flags authorized and authorizedToMaintainLiabilities are mutually exclusive.",
+    );
+  }
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+  const effectiveSource = operationSourceAccount ?? effectiveSourceAccountId;
+  if (effectiveSource !== undefined && effectiveSource === input.trustor) {
+    throw new InvalidInputError(
+      "SetTrustlineFlags trustor must differ from the operation source.",
+    );
+  }
+  // Protocol: only the asset issuer itself may set trustline flags
+  // (SET_TRUST_LINE_FLAGS_MALFORMED otherwise).
+  if (effectiveSource !== undefined && input.asset.issuer !== effectiveSource) {
+    throw new InvalidInputError(
+      "SetTrustlineFlags asset issuer must equal the operation source.",
+    );
+  }
+  const operation = Operation.setTrustLineFlags({
+    trustor: input.trustor,
+    asset: sdkAsset,
+    flags: {
+      ...(input.flags.authorized !== undefined ? { authorized: input.flags.authorized } : {}),
+      ...(input.flags.authorizedToMaintainLiabilities !== undefined
+        ? { authorizedToMaintainLiabilities: input.flags.authorizedToMaintainLiabilities }
+        : {}),
+      ...(input.flags.clawbackEnabled !== undefined
+        ? { clawbackEnabled: input.flags.clawbackEnabled }
+        : {}),
+    },
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}),
+  });
+  return {
+    operation,
+    ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}),
+  };
+}
+
+/**
+ * Builds an unsigned Stellar `bumpSequence` transaction. Does not sign or submit.
+ *
+ * @see https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#bump-sequence
+ */
+export async function buildBumpSequenceTransaction(
+  input: BuildBumpSequenceTxInput,
+): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "bumpSequence input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = prepareBumpSequenceOperation(input);
+  const resolvedSource = await resolveSourceAccount(network, input.sourceAccount);
+
+  return buildUnsignedSingleOpTransaction({
+    network,
+    passphrase,
+    sourceAccount: resolvedSource,
+    operationType: "bumpSequence",
+    operation: prepared.operation,
+    ...(prepared.operationSourceAccount !== undefined
+      ? { operationSourceAccount: prepared.operationSourceAccount }
+      : {}),
+    feeStroops,
+    timeoutSeconds,
+  });
+}
+
+/**
+ * Builds an unsigned Stellar `setTrustlineFlags` transaction for an issued
+ * asset (issuer-only; supersedes deprecated `allowTrust`). Does not sign or submit.
+ *
+ * @see https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-trustline-flags
+ */
+export async function buildSetTrustlineFlagsTransaction(
+  input: BuildSetTrustlineFlagsTxInput,
+): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "setTrustlineFlags input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = prepareSetTrustlineFlagsOperation(input);
+  const resolvedSource = await resolveSourceAccount(network, input.sourceAccount);
+  const effectiveSource = prepared.operationSourceAccount ?? resolvedSource.accountId;
+  if (effectiveSource === input.trustor) {
+    throw new InvalidInputError(
+      "SetTrustlineFlags trustor must differ from the operation source.",
+    );
+  }
+  if (effectiveSource !== input.asset.issuer) {
+    throw new InvalidInputError(
+      "SetTrustlineFlags asset issuer must equal the operation source.",
+    );
+  }
+
+  return buildUnsignedSingleOpTransaction({
+    network,
+    passphrase,
+    sourceAccount: resolvedSource,
+    operationType: "setTrustLineFlags",
+    operation: prepared.operation,
+    ...(prepared.operationSourceAccount !== undefined
+      ? { operationSourceAccount: prepared.operationSourceAccount }
+      : {}),
+    feeStroops,
+    timeoutSeconds,
+  });
+}
+
 /**
  * Builds an unsigned Stellar `changeTrust` transaction for an issued asset.
  * Passing `limit: "0"` removes an existing trustline when the asset balance is zero.
@@ -917,6 +1176,210 @@ function preparePaymentOperation(
     operation,
     ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}),
   };
+}
+
+/** Maximum intermediate assets in an explicit path (official docs: paths of length 5 or shorter). */
+const MAX_PATH_ASSETS = 5;
+
+function preparePath(
+  path: readonly ClassicAssetRef[] | undefined,
+): ReturnType<typeof toSdkClassicAsset>["sdkAsset"][] {
+  if (path === undefined) {
+    return [];
+  }
+  if (!Array.isArray(path)) {
+    throw new InvalidInputError("Path must be an array of assets.");
+  }
+  // Re-annotate: Array.isArray narrowing widens readonly arrays to any[].
+  const entries: readonly ClassicAssetRef[] = path;
+  if (entries.length > MAX_PATH_ASSETS) {
+    throw new InvalidInputError(
+      `Path must contain at most ${String(MAX_PATH_ASSETS)} intermediate assets.`,
+    );
+  }
+  return entries.map((asset) => toSdkClassicAsset(asset).sdkAsset);
+}
+
+/** Shared across batch preparation and decoded-envelope policy checks. */
+export function isOfferOperationType(kind: string): kind is OfferOperationInput["kind"] {
+  return kind === "manageSellOffer" || kind === "manageBuyOffer" || kind === "createPassiveSellOffer";
+}
+
+// Buy price is selling units per unit bought. Sell and passive price is
+// buying units per unit sold. Neither side goes through floating point.
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#manage-buy-offer
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#manage-sell-offer
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#create-passive-sell-offer
+function prepareOfferOperation(input: OfferOperationInput): PreparedOperation {
+  if (!isOfferOperationType(input.kind)) throw new InvalidInputError("Expected an offer operation.");
+  const selling = toSdkClassicAsset(input.selling).sdkAsset;
+  const buying = toSdkClassicAsset(input.buying).sdkAsset;
+  if (selling.equals(buying)) throw new InvalidInputError("Offer assets must differ.");
+  assertRuntimeObject(input.price, "An offer requires an exact rational price.");
+  const { n, d } = input.price;
+  if (![n, d].every((value) => Number.isInteger(value) && value > 0 && value <= 2_147_483_647)) {
+    throw new InvalidInputError("Offer price numerator and denominator must be positive int32 integers.");
+  }
+  if (input.kind === "manageBuyOffer" ? "amount" in input : "buyAmount" in input) {
+    throw new InvalidInputError("Use buyAmount for buy offers and amount for sell offers.");
+  }
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+  const common = {
+    selling, buying, price: { n, d },
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}),
+  };
+  let operation: xdr.Operation;
+  if (input.kind === "createPassiveSellOffer") {
+    if ("offerId" in input) throw new InvalidInputError("Passive offer creation cannot take an offer ID.");
+    const amount = parseStellarAmountString(input.amount, { allowZero: false, label: "passive sell amount" });
+    operation = Operation.createPassiveSellOffer({ ...common, amount });
+  } else {
+    const offerId = input.offerId === "0" ? 0n : standingOfferId(input.offerId);
+    const amount = parseStellarAmountString(input.kind === "manageBuyOffer" ? input.buyAmount : input.amount, {
+      allowZero: offerId > 0n, label: "managed offer amount",
+    });
+    operation = input.kind === "manageBuyOffer"
+      ? Operation.manageBuyOffer({ ...common, offerId, buyAmount: amount })
+      : Operation.manageSellOffer({ ...common, offerId, amount });
+  }
+  return { operation, ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}) };
+}
+
+/** Builds one unsigned offer transaction. No standing offer ID is predicted. */
+export async function buildOfferTransaction(input: BuildOfferTxInput): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "Expected an offer transaction input.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = prepareOfferOperation(input);
+  const sourceAccount = await resolveSourceAccount(network, input.sourceAccount);
+  return buildUnsignedSingleOpTransaction({
+    network, passphrase, sourceAccount, operationType: input.kind, ...prepared, feeStroops, timeoutSeconds,
+  });
+}
+
+function preparePathPaymentStrictSendOperation(
+  input: Omit<BuildPathPaymentStrictSendTxInput, keyof BaseTransactionBuildOptions>,
+): PreparedOperation {
+  assertValidPublicKey(input.destination, "Destination account");
+  const sendAsset = toSdkClassicAsset(input.sendAsset).sdkAsset;
+  const destAsset = toSdkClassicAsset(input.destAsset).sdkAsset;
+  const sendAmount = parseStellarAmountString(input.sendAmount, {
+    allowZero: false,
+    label: "path payment send amount",
+  });
+  const destMin = parseStellarAmountString(input.destMin, {
+    allowZero: false,
+    label: "path payment destination minimum",
+  });
+  const path = preparePath(input.path);
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+
+  const operation = Operation.pathPaymentStrictSend({
+    sendAsset,
+    sendAmount,
+    destination: input.destination,
+    destAsset,
+    destMin,
+    path,
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}),
+  });
+  return {
+    operation,
+    ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}),
+  };
+}
+
+function preparePathPaymentStrictReceiveOperation(
+  input: Omit<BuildPathPaymentStrictReceiveTxInput, keyof BaseTransactionBuildOptions>,
+): PreparedOperation {
+  assertValidPublicKey(input.destination, "Destination account");
+  const sendAsset = toSdkClassicAsset(input.sendAsset).sdkAsset;
+  const destAsset = toSdkClassicAsset(input.destAsset).sdkAsset;
+  const sendMax = parseStellarAmountString(input.sendMax, {
+    allowZero: false,
+    label: "path payment send maximum",
+  });
+  const destAmount = parseStellarAmountString(input.destAmount, {
+    allowZero: false,
+    label: "path payment destination amount",
+  });
+  const path = preparePath(input.path);
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+
+  const operation = Operation.pathPaymentStrictReceive({
+    sendAsset,
+    sendMax,
+    destination: input.destination,
+    destAsset,
+    destAmount,
+    path,
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}),
+  });
+  return {
+    operation,
+    ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}),
+  };
+}
+
+/**
+ * Builds an unsigned Stellar `pathPaymentStrictSend` transaction (explicit
+ * path, no pathfinding). Does not sign or submit.
+ *
+ * @see https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#path-payment-strict-send
+ */
+export async function buildPathPaymentStrictSendTransaction(
+  input: BuildPathPaymentStrictSendTxInput,
+): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "pathPaymentStrictSend input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = preparePathPaymentStrictSendOperation(input);
+  const resolvedSource = await resolveSourceAccount(network, input.sourceAccount);
+
+  return buildUnsignedSingleOpTransaction({
+    network,
+    passphrase,
+    sourceAccount: resolvedSource,
+    operationType: "pathPaymentStrictSend",
+    operation: prepared.operation,
+    ...(prepared.operationSourceAccount !== undefined
+      ? { operationSourceAccount: prepared.operationSourceAccount }
+      : {}),
+    feeStroops,
+    timeoutSeconds,
+  });
+}
+
+/**
+ * Builds an unsigned Stellar `pathPaymentStrictReceive` transaction
+ * (explicit path, no pathfinding). Does not sign or submit.
+ *
+ * @see https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#path-payment-strict-receive
+ */
+export async function buildPathPaymentStrictReceiveTransaction(
+  input: BuildPathPaymentStrictReceiveTxInput,
+): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "pathPaymentStrictReceive input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const feeStroops = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const prepared = preparePathPaymentStrictReceiveOperation(input);
+  const resolvedSource = await resolveSourceAccount(network, input.sourceAccount);
+
+  return buildUnsignedSingleOpTransaction({
+    network,
+    passphrase,
+    sourceAccount: resolvedSource,
+    operationType: "pathPaymentStrictReceive",
+    operation: prepared.operation,
+    ...(prepared.operationSourceAccount !== undefined
+      ? { operationSourceAccount: prepared.operationSourceAccount }
+      : {}),
+    feeStroops,
+    timeoutSeconds,
+  });
 }
 
 /**
@@ -1220,7 +1683,11 @@ export async function buildManageDataTransaction(
   });
 }
 
-function prepareClassicOperation(op: ClassicOperationInput, index: number): {
+function prepareClassicOperation(
+  op: ClassicOperationInput,
+  index: number,
+  txSourceAccountId?: string,
+): {
   kind: ClassicOperationType;
   prepared: PreparedOperation;
 } {
@@ -1246,9 +1713,30 @@ function prepareClassicOperation(op: ClassicOperationInput, index: number): {
       };
     case "manageData":
       return { kind: "manageData", prepared: prepareManageDataOperation(op) };
+    case "bumpSequence":
+      return { kind: "bumpSequence", prepared: prepareBumpSequenceOperation(op) };
+    case "setTrustLineFlags":
+      return {
+        kind: "setTrustLineFlags",
+        prepared: prepareSetTrustlineFlagsOperation(op, txSourceAccountId),
+      };
+    case "manageBuyOffer":
+    case "manageSellOffer":
+    case "createPassiveSellOffer":
+      return { kind: op.kind, prepared: prepareOfferOperation(op) };
+    case "pathPaymentStrictSend":
+      return {
+        kind: "pathPaymentStrictSend",
+        prepared: preparePathPaymentStrictSendOperation(op),
+      };
+    case "pathPaymentStrictReceive":
+      return {
+        kind: "pathPaymentStrictReceive",
+        prepared: preparePathPaymentStrictReceiveOperation(op),
+      };
     default:
       throw new InvalidInputError(
-        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", "payment", "manageData", "createClaimableBalance", or "claimClaimableBalance".`,
+        `Operation at index ${String(index)} must have kind "createAccount", "setOptions", "changeTrust", "payment", "manageData", "createClaimableBalance", "claimClaimableBalance", "bumpSequence", "setTrustLineFlags", "manageBuyOffer", "manageSellOffer", "createPassiveSellOffer", "pathPaymentStrictSend", or "pathPaymentStrictReceive".`,
       );
   }
 }
@@ -1297,8 +1785,17 @@ export async function buildClassicOperationsTransaction(
   let hasPayment = false;
 
   for (const [index, rawOp] of operations.entries()) {
-    const { kind, prepared } = prepareClassicOperation(rawOp, index);
-    if (kind === "payment") {
+    const { kind, prepared } = prepareClassicOperation(
+      rawOp,
+      index,
+      input.sourceAccount.accountId,
+    );
+    if (
+      isOfferOperationType(kind) ||
+      kind === "payment" ||
+      kind === "pathPaymentStrictSend" ||
+      kind === "pathPaymentStrictReceive"
+    ) {
       hasPayment = true;
     }
     operationTypes.push(kind);

@@ -51,6 +51,25 @@ export interface LedgerAuthorizationOperation {
    * Required for `setOptions`; omit for other operation types.
    */
   readonly requiresHighThreshold?: boolean;
+  /**
+   * `setOptions` only (ADR-0010 D5): the differential operation payload used
+   * for sequential simulation within one transaction envelope. When any
+   * operation for an account carries this payload, that account's
+   * operations are evaluated in order against an evolving clone of its
+   * ledger entry (each op checked at the state left by previous ops, then
+   * applied). Omit for non-setOptions operations.
+   */
+  readonly setOptions?: {
+    readonly signer?: {
+      readonly type: DecodedAccountEntry["signers"][number]["type"];
+      readonly key: string;
+      readonly weight: number;
+    };
+    readonly masterWeight?: number;
+    readonly lowThreshold?: number;
+    readonly medThreshold?: number;
+    readonly highThreshold?: number;
+  };
 }
 
 export type LedgerAuthorizationFailureReason =
@@ -94,8 +113,15 @@ function requiredWeightFor(
     case "changeTrust":
     case "manageData":
     case "createClaimableBalance":
+    case "pathPaymentStrictSend":
+    case "pathPaymentStrictReceive":
+    case "manageBuyOffer":
+    case "manageSellOffer":
+    case "createPassiveSellOffer":
       return entry.thresholds.medium;
     case "claimClaimableBalance":
+    case "bumpSequence":
+    case "setTrustLineFlags":
       return entry.thresholds.low;
     case "setOptions":
       if (operation.requiresHighThreshold === undefined) {
@@ -104,6 +130,98 @@ function requiredWeightFor(
       return operation.requiresHighThreshold ? entry.thresholds.high : entry.thresholds.medium;
     default:
       return undefined;
+  }
+}
+
+const RFC4648_BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+function decodeStrKeyHashHex(strKey: string): string | undefined {
+  if (!/^[A-Z2-7]{56}$/.test(strKey)) {
+    return undefined;
+  }
+  const bytes = new Uint8Array(35);
+  let bitBuffer = 0;
+  let bitCount = 0;
+  let outIndex = 0;
+  for (let i = 0; i < strKey.length; i++) {
+    const val = RFC4648_BASE32_ALPHABET.indexOf(strKey.charAt(i));
+    if (val < 0) {
+      return undefined;
+    }
+    bitBuffer = (bitBuffer << 5) | val;
+    bitCount += 5;
+    if (bitCount >= 8) {
+      bitCount -= 8;
+      bytes[outIndex++] = (bitBuffer >>> bitCount) & 0xff;
+    }
+  }
+  if (outIndex !== 35) {
+    return undefined;
+  }
+  let hex = "";
+  for (let i = 1; i < 33; i++) {
+    hex += (bytes[i] ?? 0).toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function simulatedSignerMatches(
+  observed: DecodedAccountEntry["signers"][number],
+  expectedType: DecodedAccountEntry["signers"][number]["type"],
+  expectedKey: string,
+): boolean {
+  if (observed.type !== expectedType) {
+    return false;
+  }
+  if (expectedType === "sha256Hash" || expectedType === "preAuthTx") {
+    const decodedHex = decodeStrKeyHashHex(observed.key);
+    return decodedHex !== undefined && decodedHex === expectedKey;
+  }
+  return observed.key === expectedKey;
+}
+
+/** Mutable simulation state for sequential setOptions evaluation (ADR-0010 D5). */
+export interface SimulatedAccountEntryState {
+  readonly thresholds: {
+    masterWeight: number;
+    low: number;
+    medium: number;
+    high: number;
+  };
+  readonly signers: DecodedAccountEntry["signers"][number][];
+}
+
+/** Applies one differential setOptions payload to a simulated entry clone. */
+export function applySetOptionsPayload(
+  simulated: SimulatedAccountEntryState,
+  payload: NonNullable<LedgerAuthorizationOperation["setOptions"]>,
+): void {
+  const signerChange = payload.signer;
+  if (signerChange !== undefined) {
+    const index = simulated.signers.findIndex((signer) =>
+      simulatedSignerMatches(signer, signerChange.type, signerChange.key),
+    );
+    if (signerChange.weight === 0) {
+      if (index >= 0) {
+        simulated.signers.splice(index, 1);
+      }
+    } else if (index >= 0) {
+      simulated.signers[index] = { ...signerChange };
+    } else {
+      simulated.signers.push({ ...signerChange });
+    }
+  }
+  if (payload.masterWeight !== undefined) {
+    simulated.thresholds.masterWeight = payload.masterWeight;
+  }
+  if (payload.lowThreshold !== undefined) {
+    simulated.thresholds.low = payload.lowThreshold;
+  }
+  if (payload.medThreshold !== undefined) {
+    simulated.thresholds.medium = payload.medThreshold;
+  }
+  if (payload.highThreshold !== undefined) {
+    simulated.thresholds.high = payload.highThreshold;
   }
 }
 
@@ -175,6 +293,61 @@ export function evaluateLedgerAuthorization(
         accountId,
       });
     }
+    const accountOperations = operationsByAccount.get(accountId) ?? [];
+    if (accountOperations.some((operation) => operation.setOptions !== undefined)) {
+      // Sequential simulation (ADR-0010 D5): operations execute in array
+      // order against an evolving clone of the entry; each op must be
+      // authorized by the state left by previous ops.
+      let requiredWeight = 0;
+      if (accountId === input.transactionSourceAccountId) {
+        requiredWeight = Math.max(requiredWeight, entry.thresholds.low);
+        const initialAvailable = availableWeight(entry, signedKeys);
+        if (initialAvailable <= 0 || initialAvailable < requiredWeight) {
+          return Object.freeze({
+            authorized: false as const,
+            reason: "INSUFFICIENT_WEIGHT" as const,
+            accountId,
+          });
+        }
+      }
+      const simulated: SimulatedAccountEntryState = {
+        thresholds: { ...entry.thresholds },
+        signers: entry.signers.map((signer) => ({ ...signer })),
+      };
+      const simulatedView = (): DecodedAccountEntry => ({
+        ...entry,
+        thresholds: simulated.thresholds,
+        signers: simulated.signers,
+      });
+      for (const operation of accountOperations) {
+        const required = requiredWeightFor(simulatedView(), operation);
+        if (required === undefined) {
+          return Object.freeze({
+            authorized: false as const,
+            reason: "UNSUPPORTED_OPERATION_TYPE" as const,
+            accountId,
+          });
+        }
+        requiredWeight = Math.max(requiredWeight, required);
+        const available = availableWeight(simulatedView(), signedKeys);
+        if (available <= 0 || available < required) {
+          return Object.freeze({
+            authorized: false as const,
+            reason: "INSUFFICIENT_WEIGHT" as const,
+            accountId,
+          });
+        }
+        if (operation.setOptions !== undefined) {
+          applySetOptionsPayload(simulated, operation.setOptions);
+        }
+      }
+      accounts[accountId] = {
+        availableWeight: availableWeight(simulatedView(), signedKeys),
+        requiredWeight,
+      };
+      continue;
+    }
+
     let requiredWeight = 0;
     if (accountId === input.transactionSourceAccountId) {
       requiredWeight = Math.max(requiredWeight, entry.thresholds.low);

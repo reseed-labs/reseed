@@ -294,7 +294,9 @@ describe("packages/core Ledger-as-Truth reconciler", () => {
           funding: { method: "createAccount", from: "deployer", startingBalance: "25" },
           options: {
             setFlags: ["required"],
-            thresholds: { high: 5 },
+            // ADR-0010 D4: the target must remain satisfiable by the
+            // resulting signer set (master weight 1, no additional signers).
+            thresholds: { high: 0 },
             homeDomain: "expected.example",
           },
         },
@@ -459,7 +461,7 @@ describe("packages/core Ledger-as-Truth reconciler", () => {
     expect(serializedDiagnostics).not.toContain(TEST_ONLY_ROOT_SEED);
   });
 
-  it("marks options with matching observed fields and inflationDest as unknown with informational diagnostic", async () => {
+  it("marks mismatched inflationDest as drifted against the decoded entry (ADR-0010 D1)", async () => {
     const pkA = buildTestnetDeployer();
     const pkB = buildTestnetCosigner();
     const plan = validateAndBuildExecutionPlan({
@@ -496,11 +498,14 @@ describe("packages/core Ledger-as-Truth reconciler", () => {
     );
 
     const optStep = report.steps.find((s) => s.step.id === accountOptionsNodeId("alice"));
-    expect(optStep?.status).toBe("unknown");
-    expect(optStep?.action.kind).toBe("none");
+    // bob is external (resolvable) and the decoded entry exposes
+    // inflationDest=null, so this is drift — not unobservable (ADR-0010 D1).
+    expect(optStep?.status).toBe("drifted");
+    expect(optStep?.action.kind).toBe("update");
+    expect(optStep?.reasons.join(" ")).toContain(`inflationDest is null, expected "${pkB}" (bob)`);
     expect(
       report.diagnostics.some((d) => d.code === "UNOBSERVABLE_INFLATION_DEST"),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it("integrates reset detection when previousCheckpoint is supplied without submitting transactions", async () => {

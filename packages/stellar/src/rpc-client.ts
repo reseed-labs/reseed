@@ -27,11 +27,13 @@ import {
   buildClaimableBalanceLedgerKeyXdr,
   buildContractDataLedgerKeyXdr,
   buildDataLedgerKeyXdr,
+  buildOfferLedgerKeyBase64,
   buildTrustlineLedgerKeyXdr,
   decodeAccountEntryXdr,
   decodeClaimableBalanceEntryXdr,
   decodeContractDataEntryXdr,
   decodeDataEntryXdr,
+  decodeOfferEntryBase64,
   decodeTrustlineEntryXdr,
   parseLedgerKeyBase64,
   type ContractDataKeyInput,
@@ -39,6 +41,7 @@ import {
   type DecodedClaimableBalanceEntry,
   type DecodedContractDataEntry,
   type DecodedDataEntry,
+  type DecodedOfferEntry,
   type DecodedTrustlineEntry,
   type IssuedAssetRef,
 } from "./xdr.js";
@@ -395,6 +398,24 @@ export class StellarRpcClient {
     balanceIdHex: string,
   ): Promise<DecodedClaimableBalanceEntry | null> {
     return this.getClaimableBalanceEntry(balanceIdHex);
+  }
+
+  /** Read one standing offer by exact seller and ID.
+   * @see https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries
+   */
+  async getOffer(sellerId: string, offerId: string): Promise<DecodedOfferEntry | null> {
+    const key = buildOfferLedgerKeyBase64(sellerId, offerId);
+    const response = await this.getLedgerEntriesBase64([key]);
+    const entry = response.entries[0];
+    if (entry === undefined) return null;
+    if (entry.keyXdr !== key) {
+      throw new RpcRequestError("getOffer", "RPC returned an unexpected offer key.");
+    }
+    const offer = decodeOfferEntryBase64(entry.valXdr);
+    if (offer.sellerId !== sellerId || offer.offerId !== offerId) {
+      throw new RpcRequestError("getOffer", "RPC returned a mismatched offer identity.");
+    }
+    return offer;
   }
 
   /**
@@ -886,7 +907,11 @@ function classifyTerminalGetTransactionResponse(
     getStatus: expectedStatus,
     ...latestLedgerField,
     ...(typeof response.ledger === "number" ? { ledger: response.ledger } : {}),
-    ...(typeof response.createdAt === "number" ? { createdAt: response.createdAt } : {}),
+    ...(typeof response.createdAt === "number" && Number.isSafeInteger(response.createdAt) && response.createdAt > 0
+      ? { createdAt: response.createdAt }
+      : typeof response.createdAt === "string" && /^\d+$/.test(response.createdAt) &&
+          Number.isSafeInteger(Number(response.createdAt)) && Number(response.createdAt) > 0
+        ? { createdAt: Number(response.createdAt) } : {}),
     ...(typeof response.applicationOrder === "number"
       ? { applicationOrder: response.applicationOrder }
       : {}),

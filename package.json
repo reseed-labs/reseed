@@ -1,6 +1,6 @@
 {
   "name": "reseed-monorepo",
-  "version": "0.1.0",
+  "version": "1.0.0-rc.1",
   "private": true,
   "license": "Apache-2.0",
   "description": "Reseed — deterministic, RPC-only Stellar/Soroban fixture seeder for quickstart, testnet, and futurenet.",
@@ -10,7 +10,7 @@
     "apps/*"
   ],
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "build": "tsc -b tsconfig.json",
@@ -19,11 +19,22 @@
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "validate:examples": "node scripts/validate-examples.mjs",
-    "check": "npm run typecheck && npm run lint && npm test"
+    "check": "npm run typecheck && npm run lint && npm test",
+    "release:pack": "npm run build && node scripts/prepare-release.mjs",
+    "release:verify": "node scripts/verify-release.mjs",
+    "release:test": "node --test scripts/release-lib.test.mjs",
+    "release:version": "node scripts/set-release-version.mjs",
+    "release:changelog": "node scripts/generate-changelog.mjs",
+    "release:api": "node scripts/check-public-api.mjs",
+    "security:verify": "node scripts/security-verify.mjs",
+    "security:test": "node --test scripts/security-lib.test.mjs",
+    "release:contract": "node scripts/check-release-contract.mjs",
+    "release:contract:test": "node --test scripts/contract-snapshot-lib.test.mjs",
+    "release:check": "npm run check && npm run validate:examples && node scripts/check-docs-drift.mjs && npm run release:test && npm run release:api && npm run release:contract && npm run release:contract:test && npm run release:verify && npm run security:test"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@types/node": "22.20.7",
+    "@types/node": "22.20.8",
     "eslint": "10.16.0",
     "typescript": "5.9.3",
     "typescript-eslint": "8.75.0",

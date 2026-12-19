@@ -14,6 +14,8 @@ import {
   type DecodedAccountEntry,
   type DecodedContractDataEntry,
   type DecodedTrustlineEntry,
+  type DecodedOfferEntry,
+  type DecodedOfferResult,
   type IssuedAssetRef,
   type RpcHealth,
   type RpcLatestLedger,
@@ -24,6 +26,7 @@ import {
   type ReconciliationDiagnostic,
 } from "./errors.js";
 import type {
+  ManifestAccountFlagName,
   ManifestAccountOptions,
   ManifestClaimPredicate,
   ManifestSigner,
@@ -44,6 +47,8 @@ import {
 
 /** Max signed 64-bit trustline limit in Stellar stroops when `trustline.limit` is omitted. */
 const MAX_STELLAR_LIMIT_STROOPS = "9223372036854775807";
+/** Maximum active (additional) signers per Stellar account (ADR-0010 D2/D4). */
+const MAX_ACTIVE_SIGNERS = 20;
 const STROOPS_PER_UNIT = 10_000_000n;
 const RFC4648_BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
@@ -86,6 +91,8 @@ export interface LedgerStateReader {
   getClaimableBalance?(
     balanceIdHex: string,
   ): Promise<LedgerClaimableBalanceObservation | null>;
+  /** Exact-key lookup only. */
+  getOffer?(sellerId: string, offerId: string): Promise<DecodedOfferEntry | null>;
 }
 
 /**
@@ -109,7 +116,14 @@ export interface LedgerClaimableBalanceObservation {
 function claimPredicateEquals(
   a: ManifestClaimPredicate,
   b: ManifestClaimPredicate,
+  createdAt?: number,
 ): boolean {
+  // https://developers.stellar.org/docs/build/guides/transactions/claimable-balances
+  // The ledger converts relative deadlines using the creation ledger close time.
+  if (a.type === "beforeRelativeTime" && b.type === "beforeAbsoluteTime" && createdAt !== undefined) {
+    const deadline = BigInt(createdAt) + BigInt(a.seconds);
+    return deadline <= 9223372036854775807n && deadline === BigInt(b.timeSeconds);
+  }
   if (a.type !== b.type) {
     return false;
   }
@@ -127,17 +141,35 @@ function claimPredicateEquals(
       }
       return a.predicates.every((nested, index) => {
         const other = b.predicates[index];
-        return other !== undefined && claimPredicateEquals(nested, other);
+        return other !== undefined && claimPredicateEquals(nested, other, createdAt);
       });
     }
     case "not":
-      return b.type === "not" && claimPredicateEquals(a.predicate, b.predicate);
+      return b.type === "not" && claimPredicateEquals(a.predicate, b.predicate, createdAt);
   }
+}
+
+/** Evaluate against an observed ledger close time. A later inclusion may differ. */
+export function evaluateClaimPredicate(predicate: ManifestClaimPredicate, closeTime: string | undefined): boolean | undefined {
+  if (predicate.type === "unconditional") return true;
+  if (predicate.type === "not") {
+    const value = evaluateClaimPredicate(predicate.predicate, closeTime);
+    return value === undefined ? undefined : !value;
+  }
+  if (predicate.type === "and" || predicate.type === "or") {
+    const values = predicate.predicates.map((nested) => evaluateClaimPredicate(nested, closeTime));
+    if (predicate.type === "and" && values.includes(false)) return false;
+    if (predicate.type === "or" && values.includes(true)) return true;
+    return values.includes(undefined) ? undefined : predicate.type === "and";
+  }
+  if (predicate.type !== "beforeAbsoluteTime" || closeTime === undefined || !/^\d+$/.test(closeTime)) return undefined;
+  return BigInt(closeTime) < BigInt(predicate.timeSeconds);
 }
 
 export type ResourceReconciliationStatus = "present" | "missing" | "drifted" | "unknown";
 
 export type PlannedActionKind =
+  | "offer"
   | "none"
   | "create"
   | "fund"
@@ -147,7 +179,9 @@ export type PlannedActionKind =
   | "delete"
   | "payment"
   | "createClaimableBalance"
-  | "claimClaimableBalance";
+  | "claimClaimableBalance"
+  | "bumpSequence"
+  | "setTrustlineFlags";
 
 export interface ReconciliationAction {
   readonly kind: PlannedActionKind;
@@ -189,6 +223,17 @@ export interface ReconcileExecutionPlanOptions {
    * reconciles as `unknown`.
    */
   readonly predictedClaimableBalanceIds?: ReadonlyMap<string, string>;
+  /** Successful creation attempts bound to the current declaration and source sequence. */
+  readonly confirmedClaimableBalanceSteps?: ReadonlySet<string>;
+  readonly claimableCreationTimes?: ReadonlyMap<string, number>;
+  /** Results bound to recorded attempts by the caller using bindOfferEvidence.
+   * Missing evidence never authorizes creation or replay.
+   */
+  readonly verifiedOfferResults?: ReadonlyMap<string, DecodedOfferResult>;
+  /** First attempts authorized from validated history by the execution boundary. */
+  readonly authorizedOfferSteps?: ReadonlySet<string>;
+  /** Historical, seller-bound identity for a targeted offer operation. */
+  readonly verifiedOfferTargets?: ReadonlyMap<string, DecodedOfferResult>;
   /** Optional prior ledger checkpoint for integrated reset detection. */
   readonly previousCheckpoint?: LedgerCheckpoint;
 }
@@ -266,19 +311,18 @@ function resolveSignerSpec(
   }
 }
 
+function observedSignerKey(signer: DecodedAccountEntry["signers"][number]): string {
+  return signer.type === "sha256Hash" || signer.type === "preAuthTx"
+    ? (decodeStrKeyHashHex(signer.key) ?? signer.key)
+    : signer.key;
+}
+
 function observedSignerMatches(
   observed: DecodedAccountEntry["signers"][number],
   expectedType: DecodedAccountEntry["signers"][number]["type"],
   expectedKey: string,
 ): boolean {
-  if (observed.type !== expectedType) {
-    return false;
-  }
-  if (expectedType === "sha256Hash" || expectedType === "preAuthTx") {
-    const decodedHex = decodeStrKeyHashHex(observed.key);
-    return decodedHex !== undefined && decodedHex === expectedKey;
-  }
-  return observed.key === expectedKey;
+  return observed.type === expectedType && observedSignerKey(observed) === expectedKey;
 }
 
 function compareAccountOptions(
@@ -289,6 +333,9 @@ function compareAccountOptions(
   readonly drifts: string[];
   readonly unobservable: string[];
   readonly unknownSignerAlias: string | undefined;
+  readonly unlistedSignerCount: number;
+  readonly blocked: Extract<SetOptionsSafetyAssessment, { safe: false }> | undefined;
+  readonly nonEd25519AuthorizationRequired: boolean;
 } {
   const drifts: string[] = [];
   const unobservable: string[] = [];
@@ -334,6 +381,7 @@ function compareAccountOptions(
     drifts.push(`homeDomain is "${entry.homeDomain}", expected "${options.homeDomain}".`);
   }
 
+  const declaredEd25519Keys = new Set<string>();
   for (const signer of options.signers ?? []) {
     const resolved = resolveSignerSpec(signer, accountAddressByAlias);
     if (resolved === undefined) {
@@ -342,6 +390,7 @@ function compareAccountOptions(
       }
       continue;
     }
+    if (resolved.type === "ed25519") declaredEd25519Keys.add(resolved.key);
     const existing = entry.signers.find((obs) =>
       observedSignerMatches(obs, resolved.type, resolved.key),
     );
@@ -358,13 +407,299 @@ function compareAccountOptions(
     }
   }
 
+  // ADR-0010 D1: inflationDest is decoded on DecodedAccountEntry, so compare
+  // it strictly whenever the target alias resolves to a public key. Only an
+  // unresolvable target (e.g. env-seed derived account without rootSeed)
+  // keeps the step unobservable.
   if (options.inflationDest !== undefined) {
-    unobservable.push(
-      "AccountEntry DTO does not expose inflationDest; inflationDest drift could not be verified.",
-    );
+    const targetAddress = accountAddressByAlias.get(options.inflationDest);
+    if (targetAddress === undefined) {
+      unobservable.push(
+        "inflationDest target address unavailable without rootSeed; inflationDest drift could not be verified.",
+      );
+    } else if (entry.inflationDest !== targetAddress) {
+      drifts.push(
+        `inflationDest is ${entry.inflationDest ?? "null"}, expected "${targetAddress}" (${options.inflationDest}).`,
+      );
+    }
   }
 
-  return { drifts, unobservable, unknownSignerAlias };
+  let unlistedSignerCount = 0;
+  for (const observed of entry.signers) {
+    if (
+      observed.type === "ed25519" &&
+      observed.weight > 0 &&
+      !declaredEd25519Keys.has(observed.key)
+    ) {
+      unlistedSignerCount += 1;
+    }
+  }
+
+  // An unresolved removal could change the final weight. Keep that step
+  // indeterminate instead of assessing a partial differential.
+  const safety = unknownSignerAlias === undefined
+    ? assessSetOptionsSafety(entry, computeDifferentialSetOptionsOperations(entry, options, accountAddressByAlias))
+    : undefined;
+
+  return {
+    drifts,
+    unobservable,
+    unknownSignerAlias,
+    unlistedSignerCount,
+    blocked: safety?.safe === false ? safety : undefined,
+    nonEd25519AuthorizationRequired:
+      safety?.safe === true && safety.reachableEd25519Weight < safety.requiredWeight,
+  };
+}
+
+/**
+ * One differential `setOptions` operation computed by
+ * {@link computeDifferentialSetOptionsOperations} (ADR-0010 D3). SDK-free
+ * DTO mirroring the stellar `BuildSetOptionsTxInput` fields; signer keys
+ * use the resolved spec form (ed25519 `G...`, hash/preAuthTx lowercase hex,
+ * signedPayload `P...`).
+ */
+export interface DifferentialSetOptionsOperation {
+  readonly signer?: {
+    readonly type: DecodedAccountEntry["signers"][number]["type"];
+    readonly key: string;
+    readonly weight: number;
+  };
+  readonly masterWeight?: number;
+  readonly lowThreshold?: number;
+  readonly medThreshold?: number;
+  readonly highThreshold?: number;
+  readonly setFlags?: readonly ManifestAccountFlagName[];
+  readonly clearFlags?: readonly ManifestAccountFlagName[];
+  readonly homeDomain?: string;
+  readonly inflationDest?: string;
+}
+
+export type SetOptionsSafetyAssessment = {
+  /** Additional active signers, excluding the master. */
+  readonly activeSignerCount: number;
+  readonly reachableProtocolWeight: number;
+  readonly reachableEd25519Weight: number;
+  readonly requiredWeight: number;
+} & (
+  | { readonly safe: true }
+  | {
+      readonly safe: false;
+      readonly code: "SIGNER_LOCKOUT_RISK" | "INVALID_RESULTING_ACCOUNT_FLAGS";
+      readonly reason: string;
+    }
+);
+
+/**
+ * Project the exact ordered changes onto one observed entry (ADR-0010 D4).
+ * This assesses the resulting account, independent of which keys are
+ * available to sign the current transaction or authorize each operation.
+ * https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-multisig
+ */
+export function assessSetOptionsSafety(
+  observed: DecodedAccountEntry,
+  operations: readonly DifferentialSetOptionsOperation[],
+): SetOptionsSafetyAssessment {
+  const signers = new Map<string, number>();
+  for (const signer of observed.signers) {
+    if (signer.weight > 0) {
+      signers.set(`${signer.type}:${observedSignerKey(signer)}`, signer.weight);
+    }
+  }
+  let { masterWeight, low, medium, high } = observed.thresholds;
+  let flags = observed.flags;
+  let invalidFlags = false;
+  let peakSignerCount = signers.size;
+  const alreadyLocked = masterWeight === 0 && signers.size === 0;
+  for (const op of operations) {
+    if (op.clearFlags !== undefined || op.setFlags !== undefined) {
+      // Stellar checks the result of each operation after both masks apply.
+      // https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options
+      for (const flag of op.clearFlags ?? []) flags &= ~STELLAR_ACCOUNT_FLAGS[flag];
+      for (const flag of op.setFlags ?? []) flags |= STELLAR_ACCOUNT_FLAGS[flag];
+      if (
+        (flags & STELLAR_ACCOUNT_FLAGS.clawbackEnabled) !== 0 &&
+        (flags & STELLAR_ACCOUNT_FLAGS.revocable) === 0
+      ) {
+        invalidFlags = true;
+      }
+    }
+    masterWeight = op.masterWeight ?? masterWeight;
+    low = op.lowThreshold ?? low;
+    medium = op.medThreshold ?? medium;
+    high = op.highThreshold ?? high;
+    if (op.signer !== undefined) {
+      const key = `${op.signer.type}:${op.signer.key}`;
+      if (op.signer.weight === 0) signers.delete(key);
+      else signers.set(key, op.signer.weight);
+      // SET_OPTIONS_TOO_MANY_SIGNERS applies to each addition. A later
+      // deletion cannot free a slot for an earlier operation.
+      // https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options
+      peakSignerCount = Math.max(peakSignerCount, signers.size);
+    }
+  }
+
+  // All signer types count for protocol reachability. Reseed can only
+  // produce Ed25519 signatures, so report that weight separately.
+  let reachableProtocolWeight = masterWeight;
+  let reachableEd25519Weight = masterWeight;
+  for (const [key, weight] of signers) {
+    reachableProtocolWeight += weight;
+    if (key.startsWith("ed25519:")) reachableEd25519Weight += weight;
+  }
+  // A zero-weight master cannot sign even at threshold zero.
+  const requiredWeight = Math.max(1, low, medium, high);
+  const weights = {
+    activeSignerCount: signers.size, reachableProtocolWeight, reachableEd25519Weight, requiredWeight,
+  };
+  let reason: string | undefined;
+  if (alreadyLocked) {
+    reason = "The account already has no positive-weight signer and cannot authorize a repair.";
+  } else if (peakSignerCount > MAX_ACTIVE_SIGNERS) {
+    reason = `Peak active signer count ${String(peakSignerCount)} exceeds the Stellar protocol maximum of ${String(MAX_ACTIVE_SIGNERS)}. Free a slot in a separately authorized change before adding a signer.`;
+  } else if (requiredWeight > reachableProtocolWeight) {
+    reason = reachableProtocolWeight === 0
+      ? "Applying these options would lock the account. Keep a positive master weight or establish a replacement signer before removing the last signer."
+      : `Desired thresholds require weight ${String(requiredWeight)} but the resulting signer set reaches only ${String(reachableProtocolWeight)} (master ${String(masterWeight)} + all signers). Applying these options would lock the account.`;
+  }
+  if (reason !== undefined) return { ...weights, safe: false, code: "SIGNER_LOCKOUT_RISK", reason };
+  if (invalidFlags) {
+    return {
+      ...weights,
+      safe: false,
+      code: "INVALID_RESULTING_ACCOUNT_FLAGS",
+      reason: "Issuer flag clawbackEnabled requires revocable. Enable revocable or clear clawbackEnabled in the same operation.",
+    };
+  }
+  return { ...weights, safe: true };
+}
+
+/**
+ * Computes the minimal differential `setOptions` operation
+ * sequence converging `observed` to `options` (ADR-0010 D3). Pure and
+ * deterministic; emits zero operations when already converged.
+ *
+ * Stage order is safety-critical (operations execute sequentially):
+ * 1. signer additions/increases (so new weight exists before thresholds rise),
+ * 2. one bundled medium-threshold op with only drifted flags/homeDomain/inflationDest,
+ * 3. threshold updates (incl. masterWeight increases), then signer reductions/deletions,
+ * 4. masterWeight decreases alone, last.
+ *
+ * Undeclared on-ledger signers are never touched (additive policy, D2).
+ * Declared account signers whose alias cannot be resolved to a public key
+ * are skipped; callers surface those steps as `unknown` separately.
+ */
+export function computeDifferentialSetOptionsOperations(
+  observed: DecodedAccountEntry,
+  options: ManifestAccountOptions,
+  accountAddressByAlias: ReadonlyMap<string, string>,
+): readonly DifferentialSetOptionsOperation[] {
+  const operations: DifferentialSetOptionsOperation[] = [];
+
+  const findObserved = (
+    resolved: { readonly type: DecodedAccountEntry["signers"][number]["type"]; readonly key: string },
+  ) =>
+    observed.signers.find((obs) => observedSignerMatches(obs, resolved.type, resolved.key));
+
+  // Stage 1 — signer additions/increases.
+  for (const signer of options.signers ?? []) {
+    if (signer.weight === 0) {
+      continue;
+    }
+    const resolved = resolveSignerSpec(signer, accountAddressByAlias);
+    if (resolved === undefined) {
+      continue;
+    }
+    const existing = findObserved(resolved);
+    if (existing === undefined || existing.weight < signer.weight) {
+      operations.push({
+        signer: { type: resolved.type, key: resolved.key, weight: signer.weight },
+      });
+    }
+  }
+
+  // Stage 2 — bundled drifted medium-threshold fields.
+  const setFlags = (options.setFlags ?? []).filter(
+    (flag) => (observed.flags & STELLAR_ACCOUNT_FLAGS[flag]) !== STELLAR_ACCOUNT_FLAGS[flag],
+  );
+  const clearFlags = (options.clearFlags ?? []).filter(
+    (flag) => (observed.flags & STELLAR_ACCOUNT_FLAGS[flag]) !== 0,
+  );
+  const inflationTarget =
+    options.inflationDest !== undefined
+      ? accountAddressByAlias.get(options.inflationDest)
+      : undefined;
+  const stage2: {
+    setFlags?: readonly ManifestAccountFlagName[];
+    clearFlags?: readonly ManifestAccountFlagName[];
+    homeDomain?: string;
+    inflationDest?: string;
+  } = {
+    ...(setFlags.length > 0 ? { setFlags } : {}),
+    ...(clearFlags.length > 0 ? { clearFlags } : {}),
+    ...(options.homeDomain !== undefined && observed.homeDomain !== options.homeDomain
+      ? { homeDomain: options.homeDomain }
+      : {}),
+    ...(inflationTarget !== undefined && observed.inflationDest !== inflationTarget
+      ? { inflationDest: inflationTarget }
+      : {}),
+  };
+  if (Object.keys(stage2).length > 0) {
+    operations.push(stage2);
+  }
+
+  // Stage 3a — threshold updates (masterWeight increases ride along here).
+  const thresholds = options.thresholds;
+  const stage3Thresholds: {
+    masterWeight?: number;
+    lowThreshold?: number;
+    medThreshold?: number;
+    highThreshold?: number;
+  } = {
+    ...(thresholds?.masterWeight !== undefined &&
+    thresholds.masterWeight > observed.thresholds.masterWeight
+      ? { masterWeight: thresholds.masterWeight }
+      : {}),
+    ...(thresholds?.low !== undefined && thresholds.low !== observed.thresholds.low
+      ? { lowThreshold: thresholds.low }
+      : {}),
+    ...(thresholds?.medium !== undefined && thresholds.medium !== observed.thresholds.medium
+      ? { medThreshold: thresholds.medium }
+      : {}),
+    ...(thresholds?.high !== undefined && thresholds.high !== observed.thresholds.high
+      ? { highThreshold: thresholds.high }
+      : {}),
+  };
+  if (Object.keys(stage3Thresholds).length > 0) {
+    operations.push(stage3Thresholds);
+  }
+
+  // Stage 3b — signer reductions and weight-0 deletions.
+  for (const signer of options.signers ?? []) {
+    const resolved = resolveSignerSpec(signer, accountAddressByAlias);
+    if (resolved === undefined) {
+      continue;
+    }
+    const existing = findObserved(resolved);
+    if (existing === undefined) {
+      continue;
+    }
+    if (signer.weight === 0 ? existing.weight > 0 : signer.weight < existing.weight) {
+      operations.push({
+        signer: { type: resolved.type, key: resolved.key, weight: signer.weight },
+      });
+    }
+  }
+
+  // Stage 4 — masterWeight decrease alone, last.
+  if (
+    thresholds?.masterWeight !== undefined &&
+    thresholds.masterWeight < observed.thresholds.masterWeight
+  ) {
+    operations.push({ masterWeight: thresholds.masterWeight });
+  }
+
+  return operations;
 }
 
 function stepAction(
@@ -795,6 +1130,110 @@ export async function reconcileExecutionPlan(
     let resolvedTargetAddress: string | undefined;
 
     switch (step.kind) {
+      case "offer":
+      {
+        const evidence = options.verifiedOfferResults?.get(step.id);
+        const seller = accountAddressByAlias.get(step.offer.seller);
+        const intent = step.offer;
+        if (evidence?.effect === "deleted" && intent.type !== "createPassiveSellOffer" &&
+            intent.offerId !== "0" && decimalAmountToStroops(
+              intent.type === "manageBuyOffer" ? intent.buyAmount : intent.amount,
+            ) === 0n) {
+          status = "present";
+          resolvedTargetAddress = intent.offerId;
+          reasons.push("Recorded cancellation completed with a deleted offer effect.");
+          break;
+        }
+        if (evidence === undefined && seller !== undefined && options.authorizedOfferSteps?.has(step.id)) {
+          const creating = intent.type === "createPassiveSellOffer" || intent.offerId === "0";
+          const target = options.verifiedOfferTargets?.get(step.id);
+          if (creating) {
+            status = "missing";
+            action = stepAction(step, "offer", "Create the authorized offer.");
+            reasons.push("Validated history permits the first offer attempt.");
+          } else if (target !== undefined && target.effect !== "deleted" &&
+              target.offer.sellerId === seller && target.offer.offerId === intent.offerId && reader.getOffer !== undefined) {
+            try {
+              const observed = await reader.getOffer(seller, intent.offerId);
+              if (observed !== null && observed.sellerId === seller && observed.offerId === intent.offerId) {
+                status = "drifted";
+                resolvedTargetAddress = intent.offerId;
+                action = stepAction(step, "offer", "Update the verified standing offer.");
+                reasons.push("Historical identity and exact standing entry match.");
+              } else {
+                reasons.push("Verified offer is no longer standing.");
+              }
+            } catch {
+              reasons.push("Exact offer lookup failed.");
+              diagnostics.push(createReconciliationDiagnostic(
+                "error", "RPC_OBSERVATION_FAILED", step.id, step.path, "Exact offer lookup failed.",
+              ));
+            }
+          } else {
+            reasons.push("Target has no verified historical identity.");
+          }
+          break;
+        }
+        if (evidence === undefined || seller === undefined || reader.getOffer === undefined) {
+          reasons.push("Verified offer result, seller address or exact ledger reader unavailable.");
+          break;
+        }
+        const armMatches = evidence.operationType === intent.type ||
+          (intent.type === "createPassiveSellOffer" && evidence.operationType === "manageSellOffer");
+        if (!armMatches || evidence.effect === "deleted") {
+          reasons.push("Offer result has no standing identity for this intent.");
+          break;
+        }
+        const recorded = evidence.offer;
+        const creating = intent.type === "createPassiveSellOffer" || intent.offerId === "0";
+        if (evidence.effect !== (creating ? "created" : "updated")) {
+          reasons.push("Offer result effect differs from the declared operation.");
+          break;
+        }
+        if (recorded.sellerId !== seller ||
+            (intent.type !== "createPassiveSellOffer" && intent.offerId !== "0" && recorded.offerId !== intent.offerId)) {
+          reasons.push("Offer result identity differs from the declared seller or target.");
+          break;
+        }
+        try {
+          const observed = await reader.getOffer(seller, recorded.offerId);
+          if (observed === null || observed.sellerId !== seller || observed.offerId !== recorded.offerId) {
+            reasons.push("Standing offer is absent or its identity does not match. Replay is unsafe.");
+            break;
+          }
+          const matchesAsset = (
+            ref: typeof intent.resolvedSelling,
+            actual: DecodedOfferEntry["selling"],
+          ): boolean => ref.kind === "native" ? actual.type === "native" :
+            actual.type === "issued" && actual.code === ref.asset.code &&
+              actual.issuer === accountAddressByAlias.get(ref.asset.issuer);
+          const n = BigInt(intent.price.numerator);
+          const d = BigInt(intent.price.denominator);
+          const buy = intent.type === "manageBuyOffer";
+          const priceMatches = buy
+            ? BigInt(observed.price.n) * n === BigInt(observed.price.d) * d
+            : BigInt(observed.price.n) * d === BigInt(observed.price.d) * n;
+          const amount = decimalAmountToStroops(buy ? intent.buyAmount : intent.amount);
+          const amountMatches = buy
+            ? BigInt(observed.amountStroops) * BigInt(observed.price.n) === amount * BigInt(observed.price.d)
+            : BigInt(observed.amountStroops) === amount;
+          if (matchesAsset(intent.resolvedSelling, observed.selling) &&
+              matchesAsset(intent.resolvedBuying, observed.buying) && priceMatches && amountMatches &&
+              (intent.type !== "createPassiveSellOffer" || (observed.flags & 1) !== 0)) {
+            status = "present";
+            resolvedTargetAddress = recorded.offerId;
+            reasons.push("Verified offer identity and exact standing terms match.");
+          } else {
+            reasons.push("Standing terms differ or the offer partially filled. Automatic replay is unsafe.");
+          }
+        } catch (error) {
+          reasons.push(`Offer observation failed: ${sanitizeErrorMessage(error instanceof Error ? error.message : "RPC error")}.`);
+          diagnostics.push(createReconciliationDiagnostic(
+            "error", "RPC_OBSERVATION_FAILED", step.id, step.path, "Exact offer lookup failed.",
+          ));
+        }
+        break;
+      }
       case "account": {
         const accountId = accountAddressByAlias.get(step.account.alias);
         resolvedTargetAddress = accountId;
@@ -878,12 +1317,52 @@ export async function reconcileExecutionPlan(
                   "UNOBSERVABLE_INFLATION_DEST",
                   step.id,
                   `${step.path}.inflationDest`,
-                  "DecodedAccountEntry does not expose inflationDest; inflationDest comparison skipped.",
+                  "inflationDest target address unavailable; inflationDest comparison skipped.",
                 ),
               );
             }
-
-            if (cmp.drifts.length > 0) {
+            if (cmp.unlistedSignerCount > 0) {
+              diagnostics.push(
+                createReconciliationDiagnostic(
+                  "info",
+                  "UNLISTED_SIGNER_PRESENT",
+                  step.id,
+                  `${step.path}.signers`,
+                  `Account "${step.accountAlias}" has ${String(cmp.unlistedSignerCount)} unlisted signer(s) on ledger not declared in the manifest; they are preserved (additive policy).`,
+                ),
+              );
+            }
+            if (cmp.nonEd25519AuthorizationRequired) {
+              diagnostics.push(
+                createReconciliationDiagnostic(
+                  "info",
+                  "NON_ED25519_AUTHORIZATION_REQUIRED",
+                  step.id,
+                  step.path,
+                  `Account "${step.accountAlias}" needs non-ed25519 authorization (preAuthTx/hashX/signedPayload) to reach the required signing weight. Reseed cannot produce those authorizations in-process.`,
+                ),
+              );
+            }
+            if (cmp.blocked !== undefined) {
+              diagnostics.push(
+                createReconciliationDiagnostic(
+                  "error",
+                  cmp.blocked.code,
+                  step.id,
+                  step.path,
+                  cmp.blocked.reason,
+                ),
+              );
+              status = "drifted";
+              reasons.push(cmp.blocked.reason, ...cmp.drifts, ...cmp.unobservable);
+            } else if (cmp.unknownSignerAlias !== undefined) {
+              status = "unknown";
+              reasons.push(
+                `Cannot resolve account signer "${cmp.unknownSignerAlias}" address without rootSeed.`,
+                ...cmp.drifts,
+                ...cmp.unobservable,
+              );
+            } else if (cmp.drifts.length > 0) {
               status = "drifted";
               reasons.push(...cmp.drifts, ...cmp.unobservable);
               action = stepAction(
@@ -892,13 +1371,8 @@ export async function reconcileExecutionPlan(
                 `Update account options on "${step.accountAlias}" via setOptions.`,
                 accountId,
               );
-            } else if (cmp.unknownSignerAlias !== undefined || cmp.unobservable.length > 0) {
+            } else if (cmp.unobservable.length > 0) {
               status = "unknown";
-              if (cmp.unknownSignerAlias !== undefined) {
-                reasons.push(
-                  `Cannot resolve account signer "${cmp.unknownSignerAlias}" address without rootSeed.`,
-                );
-              }
               reasons.push(...cmp.unobservable);
             } else {
               status = "present";
@@ -1146,6 +1620,147 @@ export async function reconcileExecutionPlan(
         break;
       }
 
+      case "bumpSequence": {
+        const accountId = accountAddressByAlias.get(step.bump.account);
+        resolvedTargetAddress = accountId;
+        if (accountId === undefined) {
+          status = "unknown";
+          reasons.push("Account public key unavailable without rootSeed.");
+          break;
+        }
+        const lookup = await loadAccount(accountId, step);
+        if (!lookup.ok) {
+          status = "unknown";
+          reasons.push(`Account unavailable: ${lookup.errorMessage ?? "RPC error"}.`);
+          break;
+        }
+        if (lookup.value === null) {
+          status = "missing";
+          action = stepAction(
+            step,
+            "bumpSequence",
+            `Bump sequence for account "${step.bump.account}" to ${step.bump.bumpTo}.`,
+            accountId,
+          );
+          reasons.push(`Account "${step.bump.account}" does not exist on ledger.`);
+          break;
+        }
+        if (BigInt(lookup.value.sequence) >= BigInt(step.bump.bumpTo)) {
+          status = "present";
+          reasons.push(
+            `Account sequence ${lookup.value.sequence} is already at or beyond bump target ${step.bump.bumpTo}.`,
+          );
+        } else {
+          status = "drifted";
+          action = stepAction(
+            step,
+            "bumpSequence",
+            `Bump sequence for account "${step.bump.account}" to ${step.bump.bumpTo}.`,
+            accountId,
+          );
+          reasons.push(
+            `Account sequence ${lookup.value.sequence} is below bump target ${step.bump.bumpTo}.`,
+          );
+        }
+        break;
+      }
+
+      case "trustlineFlags": {
+        const trustorId = accountAddressByAlias.get(step.change.trustor);
+        const issuerId = accountAddressByAlias.get(step.change.issuer);
+        resolvedTargetAddress = trustorId;
+        if (trustorId === undefined) {
+          status = "unknown";
+          reasons.push("Trustor public key unavailable without rootSeed.");
+          break;
+        }
+        if (issuerId === undefined) {
+          status = "unknown";
+          reasons.push("Issuer public key unavailable without rootSeed.");
+          break;
+        }
+        const lookup = await loadTrustline(
+          trustorId,
+          {
+            type: "issued",
+            code: step.change.resolvedAsset.code,
+            issuer: issuerId,
+          },
+          step,
+        );
+        if (!lookup.ok) {
+          status = "unknown";
+          reasons.push(`Trustline unavailable: ${lookup.errorMessage ?? "RPC error"}.`);
+          break;
+        }
+        if (lookup.value === null) {
+          status = "missing";
+          // SetTrustLineFlags cannot create a trustline. Only suggest the
+          // action when a matching trustline creation step is planned
+          // (the planner DAG edge guarantees it executes first); otherwise
+          // report the missing prerequisite with no executable action.
+          const hasMatchingTrustlineStep = plan.steps.some(
+            (candidate) =>
+              candidate.kind === "trustline" &&
+              candidate.trustline.account === step.change.trustor &&
+              candidate.trustline.resolvedAsset.canonicalIdentity ===
+                step.change.resolvedAsset.canonicalIdentity,
+          );
+          if (hasMatchingTrustlineStep) {
+            action = stepAction(
+              step,
+              "setTrustlineFlags",
+              `Set trustline flags for trustor "${step.change.trustor}" asset "${step.change.asset}".`,
+              trustorId,
+            );
+            reasons.push(
+              `Trustline for trustor "${step.change.trustor}" and asset "${step.change.asset}" does not exist on ledger.`,
+            );
+          } else {
+            reasons.push(
+              `Trustline for trustor "${step.change.trustor}" and asset "${step.change.asset}" does not exist on ledger and no trustline creation step is planned; create the trustline before changing its flags.`,
+            );
+          }
+          break;
+        }
+        const flagDefs = [
+          ["authorized", 1],
+          ["authorizedToMaintainLiabilities", 2],
+          ["clawbackEnabled", 4],
+        ] as const;
+        const flagDrifts: string[] = [];
+        for (const [flagName, bit] of flagDefs) {
+          const desired = step.change.flags[flagName];
+          if (desired === undefined) {
+            continue;
+          }
+          const actual = (lookup.value.flags & bit) !== 0;
+          if (desired && !actual) {
+            flagDrifts.push(`Trustline flag "${flagName}" is not set on ledger (expected set).`);
+          } else if (!desired && actual) {
+            flagDrifts.push(
+              `Trustline flag "${flagName}" is still set on ledger (expected cleared).`,
+            );
+          }
+        }
+        if (flagDrifts.length === 0) {
+          status = "present";
+          reasons.push(
+            `Trustline flags for trustor "${step.change.trustor}" and asset "${step.change.asset}" match the manifest.`,
+          );
+        } else {
+          status = "drifted";
+          action = stepAction(
+            step,
+            "setTrustlineFlags",
+            `Set trustline flags for trustor "${step.change.trustor}" asset "${step.change.asset}".`,
+            trustorId,
+          );
+          reasons.push(...flagDrifts);
+        }
+        break;
+      }
+
       case "claimableBalance": {
         const balanceIdHex = options.predictedClaimableBalanceIds?.get(step.id);
         resolvedTargetAddress = balanceIdHex;
@@ -1181,6 +1796,11 @@ export async function reconcileExecutionPlan(
           break;
         }
         if (lookup.value === null) {
+          if (options.confirmedClaimableBalanceSteps?.has(step.id) === true) {
+            status = "present";
+            reasons.push(`Claimable balance ${balanceIdHex} was created successfully and is no longer on the ledger. Its consumption is not attributed.`);
+            break;
+          }
           status = "missing";
           action = stepAction(
             step,
@@ -1243,7 +1863,7 @@ export async function reconcileExecutionPlan(
             return (
               observedClaimant !== undefined &&
               observedClaimant.destination === desiredClaimantIds[claimantIndex] &&
-              claimPredicateEquals(claimant.predicate, observedClaimant.predicate)
+              claimPredicateEquals(claimant.predicate, observedClaimant.predicate, options.claimableCreationTimes?.get(step.id))
             );
           });
         if (!claimantsMatch) {
@@ -1355,7 +1975,8 @@ export async function reconcileExecutionPlan(
             );
             break;
           }
-          if (!claimPredicateEquals(desiredPredicate, observedClaimant.predicate)) {
+          if (!claimPredicateEquals(desiredPredicate, observedClaimant.predicate,
+            options.claimableCreationTimes?.get(claimableBalanceNodeId(step.claim.resolvedBalance.index)))) {
             status = "drifted";
             reasons.push(
               `Observed predicate for claimant "${step.claim.claimant}" on claimable balance ${balanceIdHex} differs from the desired create declaration; the claim is blocked and no action is taken.`,
@@ -1364,6 +1985,14 @@ export async function reconcileExecutionPlan(
           }
         }
 
+        const claimableNow = evaluateClaimPredicate(observedClaimant.predicate, currentCheckpoint?.closeTime);
+        if (claimableNow !== true) {
+          status = claimableNow === undefined ? "unknown" : "drifted";
+          reasons.push(claimableNow === undefined
+            ? "The claim predicate cannot be evaluated from the observed ledger."
+            : "The claim predicate is false at the latest observed ledger close time.");
+          break;
+        }
         status = "drifted";
         action = stepAction(
           step,
@@ -1400,6 +2029,37 @@ export async function reconcileExecutionPlan(
             step.id,
             step.path,
             `Payment "${step.id}" (${step.payment.asset}) classified as unknown: Stellar RPC ledger entry balances cannot prove whether this transfer occurred; transaction history or a durable idempotency mechanism is required before emitting an automatic payment action.`,
+          ),
+        );
+        break;
+      }
+
+      case "pathPayment": {
+        // Payment-family (ADR-0011 D3): a path payment's settlement cannot be
+        // proven from balances (variable conversion through offers), so it
+        // always classifies unknown with no automatic action.
+        const toAccountId = accountAddressByAlias.get(step.pathPayment.to);
+        resolvedTargetAddress = toAccountId;
+        status = "unknown";
+        action = stepAction(
+          step,
+          "none",
+          `Manual or idempotency-tracked verification required before executing path payment (${step.pathPayment.type}).`,
+          toAccountId,
+        );
+        if (toAccountId === undefined) {
+          reasons.push("Recipient account public key unavailable without rootSeed.");
+        }
+        reasons.push(
+          "Path payment completion cannot be inferred from account or trustline balances alone because the offer-path conversion and subsequent spending cannot be distinguished without transaction history or a durable idempotency mechanism.",
+        );
+        diagnostics.push(
+          createReconciliationDiagnostic(
+            "info",
+            "PAYMENT_UNVERIFIABLE",
+            step.id,
+            step.path,
+            `Path payment "${step.id}" (${step.pathPayment.type}) classified as unknown: Stellar RPC ledger entry balances cannot prove whether this transfer occurred; transaction history or a durable idempotency mechanism is required before emitting an automatic path payment action.`,
           ),
         );
         break;

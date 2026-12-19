@@ -147,7 +147,11 @@ function reconciledView(plan: ExecutionPlan): readonly ReconciledPlanStep[] {
         return reconciledStep(step, "present", "none");
       case "claimableBalance":
       case "claimableClaim":
-        return reconciledStep(step, "present", "none");
+      case "bumpSequence":
+      case "trustlineFlags":
+      case "offer":
+      case "pathPayment":
+        return reconciledStep(step, "unknown", "none");
     }
   });
 }
@@ -359,6 +363,8 @@ async function probeTxHashQueue(
       paymentIdentities: identities,
       fallbackSacSourceAlias: "alice",
       rootSeed: TEST_ONLY_ROOT_SEED,
+      // Convergence steps fetch the observed entry at prepare time.
+      rpcClient: makeFakeStellarRpc().client,
     });
     try {
       const prepared = await probe.prepare({ step, allowPayments: true });
@@ -754,7 +760,12 @@ describe("createExecutorComposition execution", () => {
           return reconciledStep(step, "present", "none");
         case "claimableBalance":
         case "claimableClaim":
+        case "bumpSequence":
+        case "trustlineFlags":
           return reconciledStep(step, "present", "none");
+        case "offer":
+      case "pathPayment":
+          return reconciledStep(step, "unknown", "none");
       }
     });
     const rig = await makeRig({ plan, steps });
@@ -768,7 +779,7 @@ describe("createExecutorComposition execution", () => {
     expect(sac?.execution).toBe("failed");
   });
 
-  it("halts on a multi-request step at prepare without submitting it", async () => {
+  it("executes a multi-signer accountOptions step as one atomic transaction", async () => {
     const plan = buildDerivedPlan({
       options: {
         signers: [
@@ -779,11 +790,12 @@ describe("createExecutorComposition execution", () => {
     });
     const rig = await makeRig({ plan });
     const result = await rig.composition.run();
-    expect(result.status).toBe("halted");
-    expect(result.halt?.phase).toBe("prepare");
-    expect(result.halt?.code).toBe("MULTI_REQUEST_STEP");
-    const failed = result.stepResults.find((r) => r.execution === "failed");
-    expect(failed?.stepId).toBe("account-options:carol");
+    // ADR-0010 D5: no MULTI_REQUEST_STEP halt — the convergence step
+    // prepares/submits as one atomic multi-op transaction; the run later
+    // halts at the (still unsupported) SAC deployment step instead.
+    expect(result.halt?.code).not.toBe("MULTI_REQUEST_STEP");
+    const optionsResult = result.stepResults.find((r) => r.stepId === "account-options:carol");
+    expect(optionsResult?.execution).not.toBe("failed");
   });
 
   it("enforces observation hash binding through the real adapter", async () => {

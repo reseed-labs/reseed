@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLI_EXIT_CODES, runCli } from "../src/index.js";
 
 // Synthetic format-valid Ed25519 public key (StrKey dummy, never funded).
@@ -51,9 +51,31 @@ async function writeVersionManifest(dir: string, version: unknown): Promise<stri
 }
 
 describe("CLI manifest version compatibility", () => {
+  it("validates and plans offers without network side effects", async () => {
+    const fixture = resolve(import.meta.dirname, "../../../examples/manifests/valid-offers.json");
+    const unexpected = vi.fn((): never => {
+      throw new Error("Unexpected side effect");
+    });
+    const deps = {
+      env: {}, createRpcClient: unexpected, createFriendbotClient: unexpected,
+      createEvidenceStore: unexpected,
+    };
+    const validate = captureIo();
+    expect(await runCli(["validate", fixture, "--json"], validate.io, deps)).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(JSON.parse(validate.stdoutLines.join(""))).toMatchObject({ version: 2, summary: { offers: 1 } });
+    const human = captureIo();
+    expect(await runCli(["validate", fixture], human.io, deps)).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(human.stdoutLines.join("\n")).toContain("Validated 1 offer");
+    const output = captureIo();
+    expect(await runCli(["plan", fixture, "--json"], output.io, deps)).toBe(CLI_EXIT_CODES.SUCCESS);
+    const payload = JSON.parse(output.stdoutLines.join("")) as { steps: unknown[] };
+    expect(payload.steps).toContainEqual(expect.objectContaining({ kind: "offer", id: "offer:initial-sale" }));
+    expect(unexpected).not.toHaveBeenCalled();
+  });
+
   it("exits 3 with UNSUPPORTED_VERSION for future versions under validate and plan (JSON)", async () => {
     const dir = await makeTempDir();
-    const manifestPath = await writeVersionManifest(dir, 2);
+    const manifestPath = await writeVersionManifest(dir, 3);
 
     for (const command of ["validate", "plan"] as const) {
       const capture = captureIo();
@@ -73,7 +95,7 @@ describe("CLI manifest version compatibility", () => {
       expect(payload.diagnostics[0]?.code).toBe("UNSUPPORTED_VERSION");
       expect(payload.diagnostics[0]?.path).toBe("version");
       expect(payload.diagnostics[0]?.message).toBe(
-        "Unsupported manifest version 2; expected 1.",
+        "Unsupported manifest version 3; expected 1 or 2.",
       );
     }
   });
@@ -89,7 +111,7 @@ describe("CLI manifest version compatibility", () => {
     expect(capture.stdoutLines).toEqual([]);
     expect(capture.stderrLines.join("\n")).toContain("Validation failed (1 error(s)):");
     expect(capture.stderrLines.join("\n")).toContain(
-      "- [schema:UNSUPPORTED_VERSION] version: Unsupported manifest version 999999; expected 1.",
+      "- [schema:UNSUPPORTED_VERSION] version: Unsupported manifest version 999999; expected 1 or 2.",
     );
   });
 });

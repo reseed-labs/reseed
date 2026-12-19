@@ -15,6 +15,7 @@
  */
 import type {
   DecodedAccountEntry,
+  DecodedOfferEntry,
   RpcAccountSummary,
   RpcNetworkInfo,
   SubmitSignedTransactionInput,
@@ -28,6 +29,7 @@ export interface ExecutorRpcClient {
   getNetwork(): Promise<RpcNetworkInfo>;
   getAccountEntry(accountId: string): Promise<DecodedAccountEntry | null>;
   getAccountSummary(accountId: string): Promise<RpcAccountSummary | null>;
+  getOffer?(sellerId: string, offerId: string): Promise<DecodedOfferEntry | null>;
   sendSignedTransaction(
     input: SubmitSignedTransactionInput,
   ): Promise<TransactionExecutionResult>;

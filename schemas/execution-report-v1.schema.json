@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Reseed execution report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "command", "startedAt", "completedAt", "durationMs", "exitCode", "steps", "funding", "recovery", "diagnosticCodes"],
+  "properties": {
+    "version": { "const": 1 },
+    "command": { "enum": ["apply", "seed"] },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "completedAt": { "type": "string", "format": "date-time" },
+    "durationMs": { "type": "integer", "minimum": 0 },
+    "exitCode": { "type": "integer" },
+    "network": { "enum": ["quickstart", "testnet", "futurenet"] },
+    "mode": { "enum": ["live", "dry-run"] },
+    "signed": { "type": "boolean" },
+    "submitted": { "type": "boolean" },
+    "ledger": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sequence": { "type": "integer" },
+        "protocolVersion": { "type": "string", "pattern": "^[0-9]+$" },
+        "closeTime": { "type": "string", "pattern": "^[0-9]+$" }
+      }
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "type": "string" },
+          "status": { "type": "string" },
+          "execution": { "type": "string" },
+          "transactionHash": { "$ref": "#/$defs/hash" }
+        }
+      }
+    },
+    "funding": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["stepId", "status"],
+        "properties": {
+          "stepId": { "type": "string" },
+          "status": { "type": "string" },
+          "transactionHash": { "$ref": "#/$defs/hash" }
+        }
+      }
+    },
+    "recovery": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["transactionHash", "outcome"],
+        "properties": {
+          "transactionHash": { "$ref": "#/$defs/hash" },
+          "outcome": { "type": "string" }
+        }
+      }
+    },
+    "diagnosticCodes": { "type": "array", "items": { "type": "string" } },
+    "halt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "phase": { "type": "string" },
+        "code": { "type": "string" },
+        "stepId": { "type": "string" }
+      }
+    }
+  },
+  "$defs": { "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
+}

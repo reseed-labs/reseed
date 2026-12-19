@@ -17,36 +17,48 @@ import type {
 import {
   resolveManifestReferences,
   validateAndResolveManifest,
+  type ResolvedBumpSequence,
   type ResolvedClaimableBalance,
   type ResolvedClaimableClaim,
   type ResolvedIssuedAsset,
   type ResolvedManifest,
+  type ResolvedOffer,
+  type ResolvedPathPayment,
   type ResolvedPayment,
   type ResolvedSacDeclaration,
   type ResolvedTrustline,
+  type ResolvedTrustlineFlagChange,
 } from "./resolver.js";
 
 export type ExecutionPlanStepKind =
   | "account"
   | "accountOptions"
+  | "bumpSequence"
   | "asset"
   | "trustline"
+  | "trustlineFlags"
   | "dataEntry"
   | "sac"
   | "payment"
+  | "pathPayment"
+  | "offer"
   | "claimableBalance"
   | "claimableClaim";
 
 const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
   account: 0,
   accountOptions: 1,
-  asset: 2,
-  trustline: 3,
-  dataEntry: 4,
-  sac: 5,
-  payment: 6,
-  claimableBalance: 7,
-  claimableClaim: 8,
+  bumpSequence: 2,
+  asset: 3,
+  trustline: 4,
+  trustlineFlags: 5,
+  dataEntry: 6,
+  sac: 7,
+  payment: 8,
+  pathPayment: 9,
+  offer: 12,
+  claimableBalance: 10,
+  claimableClaim: 11,
 };
 
 export interface AccountPlanStep {
@@ -121,6 +133,26 @@ export interface DataEntryPlanStep {
   readonly entry: ManifestDataEntry & { readonly index: number };
 }
 
+export interface PathPaymentPlanStep {
+  readonly id: string;
+  readonly kind: "pathPayment";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly pathPayment: ResolvedPathPayment;
+}
+
+export interface OfferPlanStep {
+  readonly id: string;
+  readonly kind: "offer";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly offer: ResolvedOffer;
+}
+
 export interface ClaimableBalancePlanStep {
   readonly id: string;
   readonly kind: "claimableBalance";
@@ -141,6 +173,26 @@ export interface ClaimableClaimPlanStep {
   readonly claim: ResolvedClaimableClaim;
 }
 
+export interface BumpSequencePlanStep {
+  readonly id: string;
+  readonly kind: "bumpSequence";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly bump: ResolvedBumpSequence;
+}
+
+export interface TrustlineFlagsPlanStep {
+  readonly id: string;
+  readonly kind: "trustlineFlags";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly change: ResolvedTrustlineFlagChange;
+}
+
 export type ExecutionPlanStep =
   | AccountPlanStep
   | AccountOptionsPlanStep
@@ -149,8 +201,12 @@ export type ExecutionPlanStep =
   | DataEntryPlanStep
   | SacPlanStep
   | PaymentPlanStep
+  | PathPaymentPlanStep
+  | OfferPlanStep
   | ClaimableBalancePlanStep
-  | ClaimableClaimPlanStep;
+  | ClaimableClaimPlanStep
+  | BumpSequencePlanStep
+  | TrustlineFlagsPlanStep;
 
 /**
  * Deterministic, side-effect-free execution plan produced by the DAG planner.
@@ -183,8 +239,12 @@ type DraftStep = (
   | Omit<DataEntryPlanStep, "wave" | "dependsOn">
   | Omit<ClaimableBalancePlanStep, "wave" | "dependsOn">
   | Omit<ClaimableClaimPlanStep, "wave" | "dependsOn">
+  | Omit<BumpSequencePlanStep, "wave" | "dependsOn">
+  | Omit<TrustlineFlagsPlanStep, "wave" | "dependsOn">
   | Omit<SacPlanStep, "wave" | "dependsOn">
   | Omit<PaymentPlanStep, "wave" | "dependsOn">
+  | Omit<PathPaymentPlanStep, "wave" | "dependsOn">
+  | Omit<OfferPlanStep, "wave" | "dependsOn">
 ) & {
   readonly rawDeps: readonly string[];
 };
@@ -195,6 +255,11 @@ function finalizePlanStep(
   wave: number,
 ): ExecutionPlanStep {
   switch (draft.kind) {
+    case "offer":
+      return {
+        id: draft.id, kind: draft.kind, path: draft.path,
+        declarationIndex: draft.declarationIndex, dependsOn, wave, offer: draft.offer,
+      };
     case "account":
       return {
         id: draft.id,
@@ -267,6 +332,16 @@ function finalizePlanStep(
         wave,
         entry: draft.entry,
       };
+    case "pathPayment":
+      return {
+        id: draft.id,
+        kind: draft.kind,
+        path: draft.path,
+        declarationIndex: draft.declarationIndex,
+        dependsOn,
+        wave,
+        pathPayment: draft.pathPayment,
+      };
     case "claimableBalance":
       return {
         id: draft.id,
@@ -286,6 +361,26 @@ function finalizePlanStep(
         dependsOn,
         wave,
         claim: draft.claim,
+      };
+    case "bumpSequence":
+      return {
+        id: draft.id,
+        kind: draft.kind,
+        path: draft.path,
+        declarationIndex: draft.declarationIndex,
+        dependsOn,
+        wave,
+        bump: draft.bump,
+      };
+    case "trustlineFlags":
+      return {
+        id: draft.id,
+        kind: draft.kind,
+        path: draft.path,
+        declarationIndex: draft.declarationIndex,
+        dependsOn,
+        wave,
+        change: draft.change,
       };
   }
 }
@@ -314,12 +409,28 @@ export function paymentNodeId(index: number): string {
   return `payment:${String(index)}`;
 }
 
+export function pathPaymentNodeId(index: number): string {
+  return `path-payment:${String(index)}`;
+}
+
+export function offerNodeId(alias: string): string {
+  return `offer:${alias}`;
+}
+
 export function dataEntryNodeId(index: number): string {
   return `data:${String(index)}`;
 }
 
 export function claimableBalanceNodeId(index: number): string {
   return `claimable:${String(index)}`;
+}
+
+export function bumpSequenceNodeId(index: number): string {
+  return `bump:${String(index)}`;
+}
+
+export function trustlineFlagsNodeId(index: number): string {
+  return `trustline-flags:${String(index)}`;
 }
 
 export function claimableClaimNodeId(index: number): string {
@@ -385,6 +496,59 @@ function findDeterministicCycle(
     }
   }
   return [];
+}
+
+type DownstreamThreshold = "low" | "medium";
+
+// Stellar checks the envelope source at low, then the operation source
+// at the category below. Reseed uses the same source for both.
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-multisig
+function operationSource(
+  step: ExecutionPlanStep,
+  firstAccount: string | undefined,
+): readonly [string | undefined, DownstreamThreshold] | undefined {
+  switch (step.kind) {
+    case "account":
+      return step.account.funding?.method === "createAccount"
+        ? [step.account.funding.from, "medium"] : undefined;
+    case "accountOptions":
+    case "asset":
+      return undefined;
+    case "bumpSequence": return [step.bump.account, "low"];
+    case "trustlineFlags": return [step.change.issuer, "low"];
+    case "claimableClaim": return [step.claim.claimant, "low"];
+    case "trustline": return [step.trustline.account, "medium"];
+    case "dataEntry": return [step.entry.account, "medium"];
+    case "payment": return [step.payment.from, "medium"];
+    case "pathPayment": return [step.pathPayment.from, "medium"];
+    case "offer": return [step.offer.seller, "medium"];
+    case "sac": return [step.sac.source ?? firstAccount, "medium"];
+    case "claimableBalance": return [firstAccount, "medium"];
+  }
+}
+
+/** Match executor order (ascending wave, then stable plan order within a wave). */
+export function downstreamAuthorizationRequirements(
+  plan: Pick<ExecutionPlan, "steps" | "manifest">,
+): readonly {
+  readonly options: AccountOptionsPlanStep;
+  readonly step: ExecutionPlanStep;
+  readonly category: DownstreamThreshold;
+}[] {
+  const prior = new Map<string, AccountOptionsPlanStep>();
+  const requirements = [];
+  for (const step of [...plan.steps].sort((a, b) => a.wave - b.wave)) {
+    if (step.kind === "accountOptions") {
+      prior.set(step.accountAlias, step);
+      continue;
+    }
+    const source = operationSource(step, plan.manifest.accounts[0]?.alias);
+    if (source === undefined || source[0] === undefined) continue;
+    const options = prior.get(source[0]);
+    if (options !== undefined) requirements.push({ options, step, category: source[1] });
+  }
+  return requirements;
 }
 
 function isRecordLike(value: unknown): value is Record<string, unknown> {
@@ -498,6 +662,18 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
     }
   }
 
+  // 1b. Bump sequences depend on their target account (creation/funding first).
+  for (const bump of canonical.bumpSequences) {
+    draftSteps.push({
+      id: bumpSequenceNodeId(bump.index),
+      kind: "bumpSequence",
+      path: `bumpSequences[${String(bump.index)}]`,
+      declarationIndex: bump.index,
+      rawDeps: [accountNodeId(bump.account)],
+      bump,
+    });
+  }
+
   // 2. Issued assets depend on their issuer account.
   for (const asset of canonical.assets) {
     draftSteps.push({
@@ -519,6 +695,33 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
       declarationIndex: trustline.index,
       rawDeps: [accountNodeId(trustline.account), assetNodeId(trustline.resolvedAsset.alias)],
       trustline,
+    });
+  }
+
+  // 3b. Trustline flag changes depend on issuer, trustor, and the issued
+  // asset — and, when a matching trustline declaration exists, on that
+  // trustline step itself: stage order alone is only a tie-breaker, so the
+  // DAG edge is what guarantees creation executes in an earlier wave.
+  for (const change of canonical.trustlineFlags) {
+    const matchingTrustline = canonical.trustlines.find(
+      (trustline) =>
+        trustline.account === change.trustor &&
+        trustline.resolvedAsset.canonicalIdentity === change.resolvedAsset.canonicalIdentity,
+    );
+    draftSteps.push({
+      id: trustlineFlagsNodeId(change.index),
+      kind: "trustlineFlags",
+      path: `trustlineFlags[${String(change.index)}]`,
+      declarationIndex: change.index,
+      rawDeps: [
+        accountNodeId(change.issuer),
+        accountNodeId(change.trustor),
+        assetNodeId(change.resolvedAsset.alias),
+        ...(matchingTrustline !== undefined
+          ? [trustlineNodeId(matchingTrustline.index)]
+          : []),
+      ],
+      change,
     });
   }
 
@@ -590,6 +793,88 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
       declarationIndex: payment.index,
       rawDeps: paymentDeps,
       payment,
+    });
+  }
+
+  // 5b. Path payments are payment-family: depend on sender, recipient, issued
+  // send/dest assets with their active trustlines (intermediate path assets
+  // settle via offers and impose no trustline requirement).
+  for (const pathPayment of canonical.pathPayments) {
+    const pathPaymentPath = `pathPayments[${String(pathPayment.index)}]`;
+    const pathPaymentDeps: string[] = [
+      accountNodeId(pathPayment.from),
+      accountNodeId(pathPayment.to),
+    ];
+    const trustlinePrereqs = [
+      {
+        asset: pathPayment.resolvedSendAsset,
+        holder: pathPayment.from,
+        field: "from",
+        role: "sender",
+      },
+      {
+        asset: pathPayment.resolvedDestAsset,
+        holder: pathPayment.to,
+        field: "to",
+        role: "recipient",
+      },
+    ] as const;
+    for (const prereq of trustlinePrereqs) {
+      if (prereq.asset.kind !== "issued") {
+        continue;
+      }
+      const issued = prereq.asset.asset;
+      pathPaymentDeps.push(assetNodeId(issued.alias));
+      if (prereq.holder !== issued.issuer) {
+        const trustlineStepId = activeTrustlineIdByHolderAsset.get(
+          `${prereq.holder}->${issued.canonicalIdentity}`,
+        );
+        if (trustlineStepId === undefined) {
+          prerequisiteDiagnostics.push(
+            createPlanDiagnostic(
+              "PLAN_MISSING_DEPENDENCY",
+              `${pathPaymentPath}.${prereq.field}`,
+              `Non-issuer path payment ${prereq.role} "${prereq.holder}" must declare an active trustline for issued asset "${issued.alias}" (${issued.code}).`,
+            ),
+          );
+        } else {
+          pathPaymentDeps.push(trustlineStepId);
+        }
+      }
+    }
+    draftSteps.push({
+      id: pathPaymentNodeId(pathPayment.index),
+      kind: "pathPayment",
+      path: pathPaymentPath,
+      declarationIndex: pathPayment.index,
+      rawDeps: pathPaymentDeps,
+      pathPayment,
+    });
+  }
+
+  // Offer assets and seller trustlines must exist before the operation can execute.
+  for (const offer of canonical.offers) {
+    const path = `offers[${String(offer.index)}]`;
+    const deps = [accountNodeId(offer.seller)];
+    for (const field of ["selling", "buying"] as const) {
+      const ref = field === "selling" ? offer.resolvedSelling : offer.resolvedBuying;
+      if (ref.kind !== "issued") continue;
+      const asset = ref.asset;
+      deps.push(assetNodeId(asset.alias));
+      if (offer.seller === asset.issuer) continue;
+      const trustline = activeTrustlineIdByHolderAsset.get(`${offer.seller}->${asset.canonicalIdentity}`);
+      if (trustline === undefined) {
+        prerequisiteDiagnostics.push(createPlanDiagnostic(
+          "PLAN_MISSING_DEPENDENCY", `${path}.${field}`,
+          `Offer seller "${offer.seller}" must declare an active trustline for "${asset.alias}".`,
+        ));
+      } else {
+        deps.push(trustline);
+      }
+    }
+    draftSteps.push({
+      id: offerNodeId(offer.alias), kind: "offer", path,
+      declarationIndex: offer.index, rawDeps: deps, offer,
     });
   }
 
@@ -749,6 +1034,29 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
     };
   }
 
+  // ADR-0010 D4.2. Check the declared set only. Unlisted signer weights
+  // and the keys available locally are unknown until ledger observation.
+  const requiredBySource = new Map<AccountOptionsPlanStep, number>();
+  const requirements = downstreamAuthorizationRequirements({ steps: orderedSteps, manifest: resolved.manifest });
+  for (const { options, category } of requirements) {
+    const thresholds = options.options.thresholds;
+    if (thresholds?.masterWeight === undefined) continue;
+    const required = Math.max(thresholds.low ?? 0, thresholds[category] ?? 0);
+    requiredBySource.set(options, Math.max(requiredBySource.get(options) ?? 0, required));
+  }
+  for (const [step, required] of requiredBySource) {
+    const master = step.options.thresholds?.masterWeight ?? 0;
+    const declared = (step.options.signers ?? []).reduce((total, signer) => total + signer.weight, master);
+    if (declared < required) {
+      diagnostics.push(createPlanDiagnostic(
+        "PLAN_INVALID_INPUT",
+        `${step.path}.thresholds`,
+        `SIGNER_LOCKOUT_RISK: account "${step.accountAlias}" downstream operations require weight ${String(required)} but the declared master and signers reach only ${String(declared)}. Check the declared thresholds and signer weights.`,
+      ));
+    }
+  }
+  if (diagnostics.length > 0) return { ok: false, diagnostics };
+
   const stepById: Record<string, ExecutionPlanStep> = {};
   let maxWave = -1;
   for (const step of orderedSteps) {
@@ -774,7 +1082,7 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
 /**
  * Validates, resolves, and builds a deterministic {@link ExecutionPlan} from a
  * raw manifest payload, throwing {@link ManifestValidationError} on schema/reference
- * errors or {@link PlanBuildError} on DAG dependency errors.
+ * errors or {@link PlanBuildError} on unsupported resources or DAG dependency errors.
  */
 export function validateAndBuildExecutionPlan(rawManifest: unknown): ExecutionPlan {
   const resolved = validateAndResolveManifest(rawManifest);

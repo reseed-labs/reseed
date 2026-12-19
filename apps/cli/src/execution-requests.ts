@@ -52,6 +52,7 @@ import {
   deriveAliasedPaymentLogicalIntentId,
   derivePaymentIdentitiesForManifest,
   type ExecutionPlan,
+  type ManifestAccountOptions,
   type ExecutionPlanStep,
   type ExecutorAssetIdentity,
   type PaymentPlanStep,
@@ -67,14 +68,19 @@ import {
   getExpectedPassphrase,
   parseStellarAmountString,
   sanitizeErrorMessage,
+  type BuildBumpSequenceTxInput,
   type BuildChangeTrustTxInput,
   type BuildClaimClaimableBalanceTxInput,
   type BuildCreateAccountTxInput,
   type BuildCreateClaimableBalanceTxInput,
   type BuildDeploySacTxInput,
   type BuildManageDataTxInput,
+  type BuildPathPaymentStrictReceiveTxInput,
+  type BuildPathPaymentStrictSendTxInput,
   type BuildPaymentTxInput,
-  type BuildSetOptionsTxInput,
+  type BuildOfferTxInput,
+  type DecodedOfferResult,
+  type BuildSetTrustlineFlagsTxInput,
   type ClassicAssetRef,
   type IssuedAssetRef,
   type RpcSourceAccountProvider,
@@ -111,7 +117,7 @@ export type ExecutionRequestMappingErrorCode =
  */
 const SAFE_STEP_ID_PATTERN = /^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$/;
 const SAFE_STEP_PATH_PATTERN =
-  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
+  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags|pathPayments|offers)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
 
 function safeStepId(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 128 && SAFE_STEP_ID_PATTERN.test(value)
@@ -182,6 +188,10 @@ export interface ExecutionRequestMappingContext {
    * transactions (ADR-0009 D5). Required to map alias-reference claims.
    */
   readonly predictedClaimableBalanceIds?: ReadonlyMap<string, string>;
+  /** Verified result for an existing offer, bound to this exact step. */
+  readonly verifiedOfferResults?: ReadonlyMap<string, DecodedOfferResult>;
+  /** Create steps approved by the attempt-history scheduler. */
+  readonly authorizedOfferCreates?: ReadonlySet<string>;
   readonly feeStroops?: string | number;
   readonly timeoutSeconds?: number;
 }
@@ -216,16 +226,62 @@ interface BaseExecutionRequest {
   readonly requiresSequentialSourceFetch?: boolean;
 }
 
+/**
+ * Deferred differential convergence request for an `accountOptions` step
+ * (ADR-0010 D3/D5). The mapper is pure and has no observed ledger entry, so
+ * it carries the desired options plus the resolved source; the transaction
+ * adapter fetches the observed entry at prepare time, computes the minimal
+ * staged differential via `@reseed/core`, and builds one atomic
+ * multi-operation transaction.
+ */
+export interface SetOptionsConvergenceRequestInput {
+  readonly network: SupportedNetwork;
+  readonly sourceAccount: TransactionSourceInput;
+  readonly feeStroops?: string | number;
+  readonly timeoutSeconds?: number;
+  /** Never set by the mapper (convergence is single-account); kept for DTO symmetry. */
+  readonly operationSource?: string;
+  /** Account (`G...`) whose options converge; also the transaction source. */
+  readonly accountId: string;
+  readonly options: ManifestAccountOptions;
+}
+
 export type ExecutionRequest =
+  | (BaseExecutionRequest & {
+      readonly kind: "offer";
+      readonly actionKind: "offer";
+      readonly allowPayments: true;
+      readonly request: BuildOfferTxInput;
+    })
   | (BaseExecutionRequest & {
       readonly kind: "createAccount";
       readonly actionKind: "create";
       readonly request: BuildCreateAccountTxInput;
     })
   | (BaseExecutionRequest & {
-      readonly kind: "setOptions";
+      readonly kind: "pathPaymentStrictSend";
+      readonly actionKind: "pathPayment";
+      readonly request: BuildPathPaymentStrictSendTxInput;
+    })
+  | (BaseExecutionRequest & {
+      readonly kind: "pathPaymentStrictReceive";
+      readonly actionKind: "pathPayment";
+      readonly request: BuildPathPaymentStrictReceiveTxInput;
+    })
+  | (BaseExecutionRequest & {
+      readonly kind: "bumpSequence";
+      readonly actionKind: "bumpSequence";
+      readonly request: BuildBumpSequenceTxInput;
+    })
+  | (BaseExecutionRequest & {
+      readonly kind: "setTrustLineFlags";
+      readonly actionKind: "setTrustlineFlags";
+      readonly request: BuildSetTrustlineFlagsTxInput;
+    })
+  | (BaseExecutionRequest & {
+      readonly kind: "setOptionsConvergence";
       readonly actionKind: "update";
-      readonly request: BuildSetOptionsTxInput;
+      readonly request: SetOptionsConvergenceRequestInput;
     })
   | (BaseExecutionRequest & {
       readonly kind: "changeTrust";
@@ -602,6 +658,19 @@ function assertRecognizedStatusAction(
         ((status === "missing" || status === "drifted") && action === "update") ||
         ((status === "present" || status === "unknown") && action === "none");
       break;
+    case "bumpSequence":
+      allowed =
+        ((status === "missing" || status === "drifted") && action === "bumpSequence") ||
+        ((status === "present" || status === "unknown") && action === "none");
+      break;
+    case "trustlineFlags":
+      allowed =
+        ((status === "missing" || status === "drifted") && action === "setTrustlineFlags") ||
+        // missing + none: reconciler intentionally withholds the action when
+        // the trustline is absent and no creation step is planned.
+        (status === "missing" && action === "none") ||
+        ((status === "present" || status === "unknown") && action === "none");
+      break;
     case "asset":
       allowed =
         action === "none" &&
@@ -620,6 +689,13 @@ function assertRecognizedStatusAction(
       break;
     case "payment":
       allowed = status === "unknown" && action === "none";
+      break;
+    case "pathPayment":
+      allowed = status === "unknown" && action === "none";
+      break;
+    case "offer":
+      allowed = (status === "missing" || status === "drifted") && action === "offer" ||
+        (status === "present" || status === "unknown") && action === "none";
       break;
     case "dataEntry":
       allowed =
@@ -997,7 +1073,11 @@ function mapStep(
   // inherently unknown by design and are handled separately below). This
   // covers account creation as well as options/trustline/SAC steps, so an
   // unknown status can never reach DTO construction for those kinds.
-  if (step.kind !== "payment" && reconciled.status === "unknown") {
+  if (
+    step.kind !== "payment" &&
+    step.kind !== "pathPayment" &&
+    reconciled.status === "unknown"
+  ) {
     fail(
       "NOT_EXECUTABLE",
       "Step reconciliation state is unknown and cannot be mapped safely.",
@@ -1013,6 +1093,40 @@ function mapStep(
   assertRecognizedStatusAction(step, reconciled);
 
   switch (step.kind) {
+    case "offer": {
+      if (context.allowPayments !== true) {
+        return fail("PAYMENT_OPT_IN_REQUIRED", "Offers require explicit payment authorization.", step);
+      }
+      assertConsistentAction(step, reconciled, "offer");
+      const offer = step.offer;
+      if (offer.type === "createPassiveSellOffer" || offer.offerId === "0") {
+        if (!context.authorizedOfferCreates?.has(step.id)) {
+          return fail("NOT_EXECUTABLE", "Offer creation requires attempt-history authorization.", step);
+        }
+      } else {
+        const proof = context.verifiedOfferResults?.get(step.id);
+        const seller = resolveAddress(context, step, offer.seller, "offer seller");
+        if (proof === undefined || proof.effect === "deleted" || proof.offer.sellerId !== seller ||
+            proof.offer.offerId !== offer.offerId) {
+          return fail("NOT_EXECUTABLE", "Offer target requires verified standing identity.", step);
+        }
+      }
+      const common = {
+        network: context.network,
+        sourceAccount: resolveSourceAccount(context, step, offer.seller, "offer seller", allocation),
+        selling: resolveClassicAsset(context, step, offer.resolvedSelling),
+        buying: resolveClassicAsset(context, step, offer.resolvedBuying),
+        price: { n: Number(offer.price.numerator), d: Number(offer.price.denominator) },
+        ...options,
+      };
+      const request: BuildOfferTxInput = offer.type === "manageBuyOffer"
+        ? { ...common, kind: offer.type, offerId: offer.offerId, buyAmount: offer.buyAmount }
+        : offer.type === "manageSellOffer"
+          ? { ...common, kind: offer.type, offerId: offer.offerId, amount: offer.amount }
+          : { ...common, kind: offer.type, amount: offer.amount };
+      return withStepMetadata([{ stepId: step.id, path: step.path, kind: "offer",
+        actionKind: "offer", allowPayments: true, request }]);
+    }
     case "dataEntry": {
       const expectedAction =
         step.entry.value === null
@@ -1134,6 +1248,148 @@ function mapStep(
         } satisfies ExecutionRequest,
       ]);
     }
+    case "bumpSequence": {
+      assertConsistentAction(step, reconciled, "bumpSequence");
+      return withStepMetadata([
+        {
+          stepId: step.id,
+          path: step.path,
+          kind: "bumpSequence",
+          actionKind: "bumpSequence",
+          request: {
+            network: context.network,
+            sourceAccount: resolveSourceAccount(
+              context,
+              step,
+              step.bump.account,
+              "bump sequence account",
+              allocation,
+            ),
+            ...options,
+            bumpTo: step.bump.bumpTo,
+          },
+        } satisfies ExecutionRequest,
+      ]);
+    }
+    case "trustlineFlags": {
+      if (reconciled.action.kind === "none") {
+        // missing + none: trustline absent with no planned creation step —
+        // flags cannot be changed (and cannot be created here); fail closed.
+        fail(
+          "NOT_EXECUTABLE",
+          "Trustline does not exist and no creation step is planned; create the trustline before changing its flags.",
+          step,
+        );
+      }
+      assertConsistentAction(step, reconciled, "setTrustlineFlags");
+      return withStepMetadata([
+        {
+          stepId: step.id,
+          path: step.path,
+          kind: "setTrustLineFlags",
+          actionKind: "setTrustlineFlags",
+          request: {
+            network: context.network,
+            sourceAccount: resolveSourceAccount(
+              context,
+              step,
+              step.change.issuer,
+              "trustline flag issuer",
+              allocation,
+            ),
+            ...options,
+            trustor: resolveAddress(context, step, step.change.trustor, "trustor"),
+            asset: {
+              type: "issued",
+              code: step.change.resolvedAsset.code,
+              issuer: resolveAddress(
+                context,
+                step,
+                step.change.resolvedAsset.issuer,
+                "asset issuer",
+              ),
+            },
+            flags: step.change.flags,
+          },
+        } satisfies ExecutionRequest,
+      ]);
+    }
+    case "pathPayment": {
+      // Payment-family (ADR-0011 D3): value-moving, so refuse without opt-in
+      // exactly like payment steps (ADR-0007 D3.1).
+      if (context.allowPayments !== true) {
+        fail(
+          "PAYMENT_OPT_IN_REQUIRED",
+          "Path payment step requires explicit allowPayments: true in the mapping context.",
+          step,
+        );
+      }
+      const pathPayment = step.pathPayment;
+      const sourceAlias = pathPayment.from;
+      const destination = resolveAddress(context, step, pathPayment.to, "path payment destination");
+      const sendAsset = resolveClassicAsset(context, step, pathPayment.resolvedSendAsset);
+      const destAsset = resolveClassicAsset(context, step, pathPayment.resolvedDestAsset);
+      const pathAssets = pathPayment.resolvedPath.map((assetRef) =>
+        resolveClassicAsset(context, step, assetRef),
+      );
+      const baseRequest = {
+        network: context.network,
+        sourceAccount: resolveSourceAccount(
+          context,
+          step,
+          sourceAlias,
+          "path payment sender",
+          allocation,
+        ),
+        ...options,
+        destination,
+        ...(pathAssets.length > 0 ? { path: pathAssets } : {}),
+      };
+      if (pathPayment.type === "strictSend") {
+        return withStepMetadata([
+          {
+            stepId: step.id,
+            path: step.path,
+            kind: "pathPaymentStrictSend",
+            actionKind: "pathPayment",
+            request: {
+              ...baseRequest,
+              sendAsset,
+              sendAmount: validateAmount(step, pathPayment.sendAmount, {
+                allowZero: false,
+                label: "path payment send amount",
+              }),
+              destAsset,
+              destMin: validateAmount(step, pathPayment.destMin, {
+                allowZero: false,
+                label: "path payment destination minimum",
+              }),
+            },
+          } satisfies ExecutionRequest,
+        ]);
+      }
+      return withStepMetadata([
+        {
+          stepId: step.id,
+          path: step.path,
+          kind: "pathPaymentStrictReceive",
+          actionKind: "pathPayment",
+          request: {
+            ...baseRequest,
+            sendAsset,
+            sendMax: validateAmount(step, pathPayment.sendMax, {
+              allowZero: false,
+              label: "path payment send maximum",
+            }),
+            destAsset,
+            destAmount: validateAmount(step, pathPayment.destAmount, {
+              allowZero: false,
+              label: "path payment destination amount",
+            }),
+          },
+        } satisfies ExecutionRequest,
+      ]);
+    }
     case "asset": {
       fail(
         "UNSUPPORTED_ACTION",
@@ -1200,14 +1456,16 @@ function mapStep(
       }
 
       const signers = opts.signers ?? [];
-      const mappedSigners = signers.map((signer) => {
+      // Validate every declared signer maps cleanly (address resolution and
+      // weight bounds). The mapped DTOs themselves are recomputed from the
+      // differential at adapter prepare time (ADR-0010 D5).
+      for (const signer of signers) {
         const mapped = toSetOptionsSignerInput(signer, context.addresses);
         if (mapped === undefined) {
           fail("SIGNER_ADDRESS_UNAVAILABLE", "Unable to resolve a signer address.", step);
         }
         validateMappedSigner(step, mapped);
-        return mapped;
-      });
+      }
 
       for (const [label, value] of [
         ["masterWeight", opts.thresholds?.masterWeight],
@@ -1241,57 +1499,37 @@ function mapStep(
         opts.thresholds?.medium !== undefined ||
         opts.thresholds?.high !== undefined ||
         opts.homeDomain !== undefined ||
-        mappedSigners.length > 0;
+        signers.length > 0;
       if (!hasAnyOption) {
         fail("EMPTY_SET_OPTIONS", "Account options specify no setOptions fields.", step);
       }
 
-      // Resolve the options source exactly once; every signer transaction for
-      // this step allocates its progressed sequence from this same account id.
+      // Resolve the options source exactly once: convergence executes as one
+      // atomic multi-operation transaction (ADR-0010 D5), so exactly one
+      // sequence allocation is consumed for this step.
       const optionsSourceAccountId = resolveAddress(context, step, step.accountAlias, "options source");
-      const rawRequests: ExecutionRequest[] = [];
-      for (const [index, signer] of (mappedSigners.length > 0 ? mappedSigners : [undefined]).entries()) {
-        const request: BuildSetOptionsTxInput = {
-          network: context.network,
-          sourceAccount: resolveSourceAccountForId(
-            context,
-            step,
-            optionsSourceAccountId,
-            "options source",
-            allocation,
-          ),
-          ...options,
-          ...(index === 0
-            ? {
-                ...(inflationDest !== undefined ? { inflationDest } : {}),
-                ...(clearFlags !== undefined ? { clearFlags } : {}),
-                ...(setFlags !== undefined ? { setFlags } : {}),
-                ...(opts.thresholds?.masterWeight !== undefined
-                  ? { masterWeight: opts.thresholds.masterWeight }
-                  : {}),
-                ...(opts.thresholds?.low !== undefined
-                  ? { lowThreshold: opts.thresholds.low }
-                  : {}),
-                ...(opts.thresholds?.medium !== undefined
-                  ? { medThreshold: opts.thresholds.medium }
-                  : {}),
-                ...(opts.thresholds?.high !== undefined
-                  ? { highThreshold: opts.thresholds.high }
-                  : {}),
-                ...(opts.homeDomain !== undefined ? { homeDomain: opts.homeDomain } : {}),
-              }
-            : {}),
-          ...(signer !== undefined ? { signer } : {}),
-        };
-        rawRequests.push({
+      return withStepMetadata([
+        {
           stepId: step.id,
           path: step.path,
-          kind: "setOptions",
+          kind: "setOptionsConvergence",
           actionKind: "update",
-          request,
-        });
-      }
-      return withStepMetadata(rawRequests);
+          request: {
+            network: context.network,
+            sourceAccount: resolveSourceAccountForId(
+              context,
+              step,
+              optionsSourceAccountId,
+              "options source",
+              allocation,
+            ),
+            ...options,
+            accountId: optionsSourceAccountId,
+            // Deep copy: request metadata freezing must never mutate the plan.
+            options: structuredClone(opts),
+          },
+        } satisfies ExecutionRequest,
+      ]);
     }
     case "trustline": {
       assertConsistentAction(step, reconciled, "establishTrustline");
@@ -1479,10 +1717,21 @@ function mapStep(
 
 function freezeExecutionRequest(entry: ExecutionRequest): ExecutionRequest {
   const request = entry.request as unknown as Record<string, unknown>;
-  for (const key of ["sourceAccount", "asset", "signer"] as const) {
+  for (const key of ["sourceAccount", "asset", "signer", "options"] as const) {
     const nested = request[key];
     if (nested !== null && typeof nested === "object") {
       Object.freeze(nested);
+      if (key === "options") {
+        const nestedSigners = (nested as { readonly signers?: unknown }).signers;
+        if (Array.isArray(nestedSigners)) {
+          for (const signer of nestedSigners) {
+            if (signer !== null && typeof signer === "object") {
+              Object.freeze(signer);
+            }
+          }
+          Object.freeze(nestedSigners);
+        }
+      }
     }
   }
   Object.freeze(entry.request);

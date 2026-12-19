@@ -183,7 +183,7 @@ describe("CLI --json output snapshots", () => {
 
   it("snapshots a schema-error validate payload without a network field", async () => {
     const dir = await makeTempDir();
-    const manifest = { ...validManifest(), version: 2 };
+    const manifest = { ...validManifest(), version: 3 };
     const manifestPath = await writeManifest(dir, "schema-error.validate.json", manifest);
 
     const capture = captureIo();
@@ -201,7 +201,7 @@ describe("CLI --json output snapshots", () => {
         "diagnostics": [
           {
             "code": "UNSUPPORTED_VERSION",
-            "message": "Unsupported manifest version 2; expected 1.",
+            "message": "Unsupported manifest version 3; expected 1 or 2.",
             "path": "version",
             "phase": "schema",
             "severity": "error",
@@ -346,6 +346,7 @@ describe("CLI --json output snapshots", () => {
       "network",
       "waveCount",
       "steps",
+      "preview",
       "diagnostics",
     ]);
     const steps = payload["steps"];
@@ -354,8 +355,11 @@ describe("CLI --json output snapshots", () => {
       (steps as readonly { readonly id: string }[]).map((step) => step.id),
     ).toEqual(["account:deployer", "account:issuer", "asset:usdc", "trustline:0"]);
     expect(readJsonOutput(secondCapture)["steps"]).toEqual(steps);
+    expect(readJsonOutput(secondCapture)["preview"]).toEqual(payload["preview"]);
+    const { preview, ...legacyPayload } = payload;
+    expect(preview).toMatchObject({ observation: "static", summary: { stepCount: 4 } });
     expectNoSecretLeakage(firstCapture);
-    expect(payload).toMatchInlineSnapshot(`
+    expect(legacyPayload).toMatchInlineSnapshot(`
       {
         "command": "plan",
         "diagnostics": [],
@@ -402,6 +406,22 @@ describe("CLI --json output snapshots", () => {
         "waveCount": 4,
       }
     `);
+  });
+
+  it("compares standalone plans offline and rejects invalid comparisons", async () => {
+    const dir = await makeTempDir();
+    const manifest = await writeManifest(dir, "base.json", validManifest());
+    const other = await writeManifest(dir, "other.json", validManifest());
+    const capture = captureIo();
+    expect(await runCli(["plan", manifest, "--compare", other, "--json"], capture.io, {
+      createRpcClient: () => { throw new Error("Unexpected RPC"); },
+    })).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(readJsonOutput(capture)["comparison"]).toMatchObject({ added: [], removed: [], changed: [] });
+    const invalid = await writeManifest(dir, "invalid.json", { version: 1, network: "mainnet" });
+    const rejected = captureIo();
+    expect(await runCli(["plan", manifest, "--compare", invalid, "--json"], rejected.io)).toBe(CLI_EXIT_CODES.VALIDATION_ERROR);
+    expect(readJsonOutput(rejected)["error"]).toMatchObject({ code: "PLAN_COMPARISON_INVALID" });
+    expectNoSecretLeakage(capture);
   });
 
   it("snapshots a dependency-cycle plan payload without steps or waveCount", async () => {
