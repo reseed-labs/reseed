@@ -778,20 +778,30 @@ describe("fresh SetOptions observations (ADR-0010 D4/D5)", () => {
   async function setup(
     options: ManifestAccountOptions = { thresholds: { masterWeight: 0 } },
     source = initial,
+    downstream: Record<string, unknown> = {},
+    extraAliases: string[] = [],
   ) {
-    const plan = validateAndBuildExecutionPlan(derivedManifest(options));
+    const manifest = derivedManifest(options);
+    const plan = validateAndBuildExecutionPlan({
+      ...manifest, ...downstream,
+      accounts: [
+        ...(manifest["accounts"] as unknown[]),
+        ...extraAliases.map((alias) => ({ alias, source: "derived" })),
+      ],
+    });
     const report = await reconcileExecutionPlan(plan, makeCoreReader(source), {
       rootSeed: TEST_ONLY_ROOT_SEED,
     });
     const target = report.steps.find((s) => s.step.id === "account-options:admin");
     if (target?.action.kind !== "update") throw new Error("Expected a safe initial update.");
-    const addresses = new Map([["admin", PK_ADMIN], ["holder", PK_HOLDER]]);
+    const addresses = new Map([["admin", PK_ADMIN], ["holder", PK_HOLDER], ["outsider", PK_OTHER]]);
+    for (const alias of extraAliases) addresses.set(alias, pk(alias));
     const memory = makeMemoryEvidenceStore();
     const rpc = makeFakeRpc(source);
     const adapter = createExecutorTransactionPortAdapter({
       network: "testnet",
       plan,
-      reconciledSteps: [target],
+      reconciledSteps: report.steps,
       addresses,
       sourceAccountSequences: new Map([[PK_ADMIN, initial.sequence], [PK_HOLDER, initial.sequence]]),
       rootSeed: TEST_ONLY_ROOT_SEED,
@@ -811,6 +821,99 @@ describe("fresh SetOptions observations (ADR-0010 D4/D5)", () => {
         buildPendingUnsignedTransactions(plan, report, { ...provider, config: { name: network } }, addresses),
     };
   }
+
+  it("refuses a master decrease that leaves only an external key for a pending bump", async () => {
+    const source = observedEntry({ signers: [{ ...holder, key: PK_OTHER }] });
+    const rig = await setup({ thresholds: { masterWeight: 0 } }, source, {
+      bumpSequences: [{ account: "admin", bumpTo: "200" }],
+    });
+    const preview = (await rig.preview())[0];
+    expect(preview).toMatchObject({ status: "failed", transactions: [] });
+    expect(preview?.reason).toContain("bump:0");
+    const attempt = rig.prepare();
+    await expect(attempt).rejects.toMatchObject({ code: "BUILD_FAILED" });
+    await expect(attempt).rejects.toThrow("bump:0");
+    expect(rig.memory.getHistory().attempts).toEqual([]);
+    expect(rig.rpc.sendSignedTransaction).not.toHaveBeenCalled();
+  });
+
+  it("checks a path payment even though reconciliation gives it no action", async () => {
+    const rig = await setup({ thresholds: { medium: 2 } }, initial, {
+      pathPayments: [{
+        type: "strictSend", from: "admin", to: "holder",
+        sendAsset: "native", destAsset: "native", sendAmount: "1", destMin: "1",
+      }],
+    });
+    await expect(rig.prepare()).rejects.toThrow("weight 2");
+  });
+
+  it("skips a satisfied bump and a pending bump from another account", async () => {
+    const rig = await setup({ thresholds: { masterWeight: 0 } }, initial, {
+      bumpSequences: [{ account: "admin", bumpTo: "99" }, { account: "holder", bumpTo: "200" }],
+    });
+    await expect(rig.prepare()).resolves.toMatchObject({ operationTypes: ["setOptions"] });
+  });
+
+  it("checks the low threshold even for a pending medium operation", async () => {
+    const rig = await setup({ thresholds: { low: 2 } }, initial, {
+      payments: [{ from: "admin", to: "holder", asset: "native", amount: "1" }],
+    });
+    await expect(rig.prepare()).rejects.toThrow("weight 2");
+  });
+
+  const extraAliases = Array.from({ length: 11 }, (_, i) => `candidate-${String(i)}`);
+  it("uses an observed unlisted derived signer among 13 candidates", async () => {
+    const source = observedEntry({
+      thresholds: { masterWeight: 0, low: 1, medium: 1, high: 1 },
+      signers: [{ ...holder, key: pk("candidate-10") }],
+    });
+    const rig = await setup({ homeDomain: "next.example" }, source, {}, extraAliases);
+    await expect(rig.prepare()).resolves.toMatchObject({ operationTypes: ["setOptions"] });
+  });
+
+  it("rejects a greedy selection that oversigns the source stage", async () => {
+    const source = observedEntry({
+      thresholds: { masterWeight: 1, low: 1, medium: 2, high: 1 },
+      signers: [holder],
+    });
+    const rig = await setup({ homeDomain: "next.example" }, source, {}, extraAliases);
+    await expect(rig.prepare()).rejects.toMatchObject({ code: "SIGNING_FAILED" });
+    expect(rig.memory.getHistory().attempts).toEqual([]);
+  });
+
+  it("fails closed when only an external signer has weight among 13 derived candidates", async () => {
+    const source = observedEntry({
+      thresholds: { masterWeight: 0, low: 1, medium: 1, high: 1 },
+      signers: [{ ...holder, key: PK_OTHER }],
+    });
+    const rig = await setup({ homeDomain: "next.example" }, source, {}, extraAliases);
+    await expect(rig.prepare()).rejects.toMatchObject({ code: "SIGNING_FAILED" });
+    expect(rig.memory.getHistory().attempts).toEqual([]);
+  });
+
+  it("blocks a replacement if the last free slot disappears before preview, signing or send", async () => {
+    const keys = Array.from({ length: 20 }, (_, i) => ({
+      type: "ed25519" as const, key: pk(`slot-${String(i)}`), weight: 1,
+    }));
+    const rig = await setup({
+      signers: [
+        { type: "ed25519PublicKey", publicKey: pk("slot-0"), weight: 0 },
+        { type: "account", alias: "holder", weight: 1 },
+      ],
+    }, observedEntry({ signers: keys.slice(0, 19) }));
+    const full = observedEntry({ signers: keys });
+    rig.rpc.getAccountEntry.mockResolvedValueOnce(full).mockResolvedValueOnce(full);
+    expect(await rig.preview()).toMatchObject([{ status: "failed", transactions: [] }]);
+    await expect(rig.prepare()).rejects.toMatchObject({ code: "BUILD_FAILED" });
+    const prepared = await rig.prepare();
+    expect(prepared.operationTypes).toEqual(["setOptions", "setOptions"]);
+    rig.rpc.getAccountEntry.mockResolvedValueOnce(full);
+    await expect(rig.submit(prepared)).rejects.toMatchObject({
+      code: "SUBMISSION_BLOCKED", authorizationReason: "SIGNER_LOCKOUT_RISK",
+    });
+    expect(rig.rpc.sendSignedTransaction.mock.calls.length).toBe(0);
+    expect(rig.memory.getHistory().attempts).toEqual([]);
+  });
 
   it("refuses stale clawback changes when the issuer loses revocability", async () => {
     const rig = await setup({ setFlags: ["clawbackEnabled"] }, observedEntry({ flags: 2 }));
