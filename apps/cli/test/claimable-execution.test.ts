@@ -391,6 +391,7 @@ describe("claimable balance adapter preparation (ADR-0009 D3/D6)", () => {
     expect(built.predictedBalanceIdHex).toBe(FIXTURE_PREDICTED_ID);
     const signed = signTransactionInMemory({
       network: "testnet",
+      allowPayments: true,
       transactionXdr: built.transactionXdr,
       signers: [{ kind: "derived", alias: "admin", rootSeed: TEST_ONLY_ROOT_SEED }],
     });

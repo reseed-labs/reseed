@@ -390,7 +390,8 @@ reseed resolve examples/projects/basic/reseed.json --profile local --json
 reseed plan examples/projects/basic/reseed.json --profile test --json
 ```
 
-The same `--profile` selection works with `validate`, `verify` and `apply`. Imports concatenate resource arrays in order. An overlay replaces each root field it supplies, including entire arrays. Conflicting imports, duplicate identities, cycles and paths escaping the project directory fail. Public string variables use `${NAME}` and profile values override project values. Seed configuration cannot use substitutions. Keep secrets in the existing execution-time environment variable, outside project files.
+The same `--profile` selection works with `validate`, `verify` and `apply`. Imports concatenate all resource arrays in order, including clawbacks, sponsorships, revocations and pool resources. Profile chains and import paths each allow 32 levels. The base and overlays share a budget of 256 document visits, counting repeated references even when a read is cached. JSON nesting is limited to 64 levels. Variable replacements together may insert up to 8,388,608 UTF-16 code units per resolution. An overlay replaces each root field it supplies, including entire arrays. Conflicting imports, duplicate identities, cycles and paths escaping the project directory fail. Public string variables use `${NAME}` and profile values override project values. Seed configuration cannot use substitutions. Keep secrets in the existing execution-time environment variable, outside project files.
+
 ## Clawback declarations
 
 Manifest v2 accepts `clawbacks` declarations with a unique `alias`, an `issuer` account alias and a `type`. An `asset` declaration also requires `from`, an issued `asset` alias and a positive `amount`. A `claimableBalance` declaration requires `balance`, a declared balance alias or a 72 character v0 balance ID. The issuer must match the asset issuer when the declaration identifies it.
