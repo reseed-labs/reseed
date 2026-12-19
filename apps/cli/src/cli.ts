@@ -610,10 +610,12 @@ export async function runCli(
       let checkpointWrittenTo: string | undefined;
       if (parsed.writeCheckpointPath !== undefined) {
         const currentCheckpoint = report.currentCheckpoint;
-        const signerLockout = report.diagnostics.some((d) => d.code === "SIGNER_LOCKOUT_RISK");
+        const unsafeOptions = report.diagnostics.some(
+          (d) => d.code === "SIGNER_LOCKOUT_RISK" || d.code === "INVALID_RESULTING_ACCOUNT_FLAGS",
+        );
         if (
           currentCheckpoint !== undefined &&
-          !signerLockout &&
+          !unsafeOptions &&
           !isResetBlockingStatus(report.resetDetection) &&
           !hasRpcOrSeedError(report) &&
           missingEnvVar === undefined &&
@@ -627,8 +629,8 @@ export async function runCli(
             severity: "warning",
             phase: "cli",
             code: "CHECKPOINT_WRITE_SKIPPED",
-            message: signerLockout
-              ? "Skipped writing checkpoint because account options failed the signer safety check."
+            message: unsafeOptions
+              ? "Skipped writing checkpoint because account options failed a safety check."
               : "Skipped writing checkpoint because RPC observations, reconciliation state, or reset verification was incomplete or unknown.",
           });
         }

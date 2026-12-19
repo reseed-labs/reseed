@@ -294,7 +294,7 @@ function compareAccountOptions(
   readonly unobservable: string[];
   readonly unknownSignerAlias: string | undefined;
   readonly unlistedSignerCount: number;
-  readonly lockoutReason: string | undefined;
+  readonly blocked: Extract<SetOptionsSafetyAssessment, { safe: false }> | undefined;
   readonly nonEd25519AuthorizationRequired: boolean;
 } {
   const drifts: string[] = [];
@@ -406,7 +406,7 @@ function compareAccountOptions(
     unobservable,
     unknownSignerAlias,
     unlistedSignerCount,
-    lockoutReason: safety?.safe === false ? safety.reason : undefined,
+    blocked: safety?.safe === false ? safety : undefined,
     nonEd25519AuthorizationRequired:
       safety?.safe === true && safety.reachableEd25519Weight < safety.requiredWeight,
   };
@@ -441,7 +441,14 @@ export type SetOptionsSafetyAssessment = {
   readonly reachableProtocolWeight: number;
   readonly reachableEd25519Weight: number;
   readonly requiredWeight: number;
-} & ({ readonly safe: true } | { readonly safe: false; readonly reason: string });
+} & (
+  | { readonly safe: true }
+  | {
+      readonly safe: false;
+      readonly code: "SIGNER_LOCKOUT_RISK" | "INVALID_RESULTING_ACCOUNT_FLAGS";
+      readonly reason: string;
+    }
+);
 
 /**
  * Project the exact ordered changes onto one observed entry (ADR-0010 D4).
@@ -460,8 +467,23 @@ export function assessSetOptionsSafety(
     }
   }
   let { masterWeight, low, medium, high } = observed.thresholds;
+  let flags = observed.flags;
+  let invalidFlags = false;
+  let peakSignerCount = signers.size;
   const alreadyLocked = masterWeight === 0 && signers.size === 0;
   for (const op of operations) {
+    if (op.clearFlags !== undefined || op.setFlags !== undefined) {
+      // Stellar checks the result of each operation after both masks apply.
+      // https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options
+      for (const flag of op.clearFlags ?? []) flags &= ~STELLAR_ACCOUNT_FLAGS[flag];
+      for (const flag of op.setFlags ?? []) flags |= STELLAR_ACCOUNT_FLAGS[flag];
+      if (
+        (flags & STELLAR_ACCOUNT_FLAGS.clawbackEnabled) !== 0 &&
+        (flags & STELLAR_ACCOUNT_FLAGS.revocable) === 0
+      ) {
+        invalidFlags = true;
+      }
+    }
     masterWeight = op.masterWeight ?? masterWeight;
     low = op.lowThreshold ?? low;
     medium = op.medThreshold ?? medium;
@@ -470,6 +492,10 @@ export function assessSetOptionsSafety(
       const key = `${op.signer.type}:${op.signer.key}`;
       if (op.signer.weight === 0) signers.delete(key);
       else signers.set(key, op.signer.weight);
+      // SET_OPTIONS_TOO_MANY_SIGNERS applies to each addition. A later
+      // deletion cannot free a slot for an earlier operation.
+      // https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options
+      peakSignerCount = Math.max(peakSignerCount, signers.size);
     }
   }
 
@@ -489,14 +515,23 @@ export function assessSetOptionsSafety(
   let reason: string | undefined;
   if (alreadyLocked) {
     reason = "The account already has no positive-weight signer and cannot authorize a repair.";
-  } else if (signers.size > MAX_ACTIVE_SIGNERS) {
-    reason = `Resulting active signer count ${String(signers.size)} exceeds the Stellar protocol maximum of ${String(MAX_ACTIVE_SIGNERS)}.`;
+  } else if (peakSignerCount > MAX_ACTIVE_SIGNERS) {
+    reason = `Peak active signer count ${String(peakSignerCount)} exceeds the Stellar protocol maximum of ${String(MAX_ACTIVE_SIGNERS)}. Free a slot in a separately authorized change before adding a signer.`;
   } else if (requiredWeight > reachableProtocolWeight) {
     reason = reachableProtocolWeight === 0
       ? "Applying these options would lock the account. Keep a positive master weight or establish a replacement signer before removing the last signer."
       : `Desired thresholds require weight ${String(requiredWeight)} but the resulting signer set reaches only ${String(reachableProtocolWeight)} (master ${String(masterWeight)} + all signers). Applying these options would lock the account.`;
   }
-  return reason === undefined ? { ...weights, safe: true } : { ...weights, safe: false, reason };
+  if (reason !== undefined) return { ...weights, safe: false, code: "SIGNER_LOCKOUT_RISK", reason };
+  if (invalidFlags) {
+    return {
+      ...weights,
+      safe: false,
+      code: "INVALID_RESULTING_ACCOUNT_FLAGS",
+      reason: "Issuer flag clawbackEnabled requires revocable. Enable revocable or clear clawbackEnabled in the same operation.",
+    };
+  }
+  return { ...weights, safe: true };
 }
 
 /**
@@ -1164,18 +1199,18 @@ export async function reconcileExecutionPlan(
                 ),
               );
             }
-            if (cmp.lockoutReason !== undefined) {
+            if (cmp.blocked !== undefined) {
               diagnostics.push(
                 createReconciliationDiagnostic(
                   "error",
-                  "SIGNER_LOCKOUT_RISK",
+                  cmp.blocked.code,
                   step.id,
                   step.path,
-                  cmp.lockoutReason,
+                  cmp.blocked.reason,
                 ),
               );
               status = "drifted";
-              reasons.push(cmp.lockoutReason, ...cmp.drifts, ...cmp.unobservable);
+              reasons.push(cmp.blocked.reason, ...cmp.drifts, ...cmp.unobservable);
             } else if (cmp.unknownSignerAlias !== undefined) {
               status = "unknown";
               reasons.push(

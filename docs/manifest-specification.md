@@ -81,7 +81,7 @@ At least one account is required (`accounts.length >= 1`):
   - `{ "method": "createAccount", "from": "<account-alias>", "startingBalance": "<decimal>" }` (`startingBalance` must be strictly `> 0`, canonical decimal string, max 7 decimals, `<= 922337203685.4775807`).
 - `options` (optional — at least one option key must be present when `options` is specified):
   - `inflationDest`: declared account alias (cannot self-reference the same account/canonical identity). Reconciled strictly against `DecodedAccountEntry.inflationDest` when the target alias resolves to a public key; an unresolvable target (e.g. env-seed derived account without a root seed) leaves the step `unknown` with `UNOBSERVABLE_INFLATION_DEST` (ADR-0010 D1).
-  - `setFlags`: array of unique strings from `"required" | "revocable" | "immutable" | "clawbackEnabled"`.
+  - `setFlags`: array of unique strings from `"required" | "revocable" | "immutable" | "clawbackEnabled"`. An issuer can enable `required` alone. For `clawbackEnabled`, the resulting flags must include `revocable`. Both can be enabled in one operation in either declaration order. See the [Stellar Set Options result table](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options).
   - `clearFlags`: array of unique strings from `"required" | "revocable" | "immutable" | "clawbackEnabled"`. Cannot overlap with `setFlags` (`OVERLAPPING_FLAGS`).
   - `thresholds`: object specifying at least one of `masterWeight`, `low`, `medium`, `high` as integers in `0..255`. Omitted fields retain their observed values. With `masterWeight: 0`, the master key cannot authorize a transaction, even at zero thresholds.
   - `homeDomain`: string with at most `32` UTF-8 bytes (`INVALID_HOME_DOMAIN`).
@@ -92,9 +92,13 @@ At least one account is required (`accounts.length >= 1`):
     - `{ "type": "preAuthTx", "hashHex": "<64 hex chars>", "weight": 0..255 }`
     - `{ "type": "signedPayload", "payloadStrKey": "P...", "weight": 0..255 }` (valid CRC16-verified Stellar signed payload StrKey, length `69..170`, 1–64 byte XDR payload).
 
-**Signer safety.** For an observed account, reconciliation applies the declared changes to the observed signer set and counts the master once. The resulting total weight must reach `max(1, low, medium, high)`. Reseed reports `SIGNER_LOCKOUT_RISK` and proposes no update if that check fails, the account already has no signing weight, or the result exceeds 20 additional signers. An unresolved account signer makes the step `unknown` and blocks the update.
+**Issuer flag safety.** Reseed checks the combined effect of `setFlags` and `clearFlags` on the observed issuer. Enabling clawback alone on a fresh issuer or clearing only revocability while keeping clawback enabled returns `INVALID_RESULTING_ACCOUNT_FLAGS` and blocks the entire options update. Either set both flags together or clear both together when appropriate. Existing trustline flags are separate.
+
+**Signer safety.** For an observed account, reconciliation applies the declared changes to the observed signer set and counts the master once. The resulting total weight must reach `max(1, low, medium, high)`. Reseed reports `SIGNER_LOCKOUT_RISK` and proposes no update if that check fails, the account already has no signing weight, or any operation would exceed 20 additional signers. Additions run before removals. At capacity, verify the remaining authorization and free a slot in a separate change before adding a signer. Weight changes on existing signers need no new slot. An unresolved account signer makes the step `unknown` and blocks the update.
 
 All signer types count toward possible authorization. If Ed25519 weight alone falls short, `NON_ED25519_AUTHORIZATION_REQUIRED` explains that Reseed cannot produce the other authorizations in-process. Verify control of a replacement before retiring the old key.
+
+**Later transactions.** If you declare a master weight, the planner checks declared signer weights against applicable low and medium thresholds for later steps. Preview and preparation also require the derived source master to retain enough weight for pending transactions. Only account options currently select co-signers. For example, complete any pending sequence bump before disabling its source master. For a trustline flag update, check the issuer. For a path payment, check the sender.
 
 [ADR-0010](adr/0010-signer-convergence.md) describes the ordered `setOptions` changes and the separate planner check for downstream operations. The CLI checks the signed operations against a fresh account entry before recording intent. Ledger state can still change after that read.
 

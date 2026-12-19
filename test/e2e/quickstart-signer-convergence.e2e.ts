@@ -145,6 +145,31 @@ describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
     ];
   }
 
+  it("fills 20 signer slots and refuses a temporary 21st signer before submission", async () => {
+    const key = (alias: string) => deriveAccountPublicKey({
+      rootSeed: TEST_ONLY_E2E_ROOT_SEED, network: "quickstart", alias,
+    }).publicKey;
+    const signer = (index: number, weight: number) => ({
+      type: "ed25519PublicKey", publicKey: key(`slot-${String(index)}`), weight,
+    });
+    const manifest = (signers: ReturnType<typeof signer>[]) => ({
+      version: 1,
+      network: "quickstart",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [{ alias: "capacity", source: "derived", funding: { method: "friendbot" }, options: { signers } }],
+    });
+    const setup = await applyManifest("fill-slots", manifest(Array.from({ length: 20 }, (_, i) => signer(i, 1))));
+    expect(setup.exitCode, setup.stdout + setup.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+    const before = await rpc.getAccountEntry(key("capacity"));
+    expect(before?.signers).toHaveLength(20);
+    const result = await applyManifest("replace-at-capacity", manifest([signer(0, 0), signer(20, 1)]), 1);
+    expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.RECONCILIATION_MISMATCH);
+    const payload = JSON.parse(result.stdout) as { diagnostics: { code: string }[] };
+    expect(payload).toMatchObject({ signed: false, submitted: false });
+    expect(payload.diagnostics.map((d) => d.code)).toContain("SIGNER_LOCKOUT_RISK");
+    expect(await rpc.getAccountEntry(key("capacity"))).toEqual(before);
+  });
+
   it("converges signer, thresholds, homeDomain, and inflationDest in one apply", async () => {
     const result = await applyManifest("converge", {
       version: 1,
@@ -173,6 +198,21 @@ describe("Phase 8 — Disposable Quickstart signer convergence E2E", () => {
         entry.signers.some((signer) => signer.type === "ed25519" && signer.key === holderPk && signer.weight === 5),
       ).toBe(true);
     }
+  });
+
+  it("preserves master weight when a later sequence bump would lose its signer", async () => {
+    const before = await rpc.getAccountEntry(adminPk);
+    if (before === null) throw new Error("Expected the converged test-only source.");
+    const result = await applyManifest("protect-bump", {
+      version: 1,
+      network: "quickstart",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: baseAccounts({ thresholds: { masterWeight: 0 } }),
+      bumpSequences: [{ account: "admin", bumpTo: String(BigInt(before.sequence) + 100n) }],
+    }, 1);
+    expect(result.exitCode).not.toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(JSON.parse(result.stdout)).toMatchObject({ signed: false, submitted: false });
+    expect(await rpc.getAccountEntry(adminPk)).toEqual(before);
   });
 
   it("removes master weight authorized by the co-signer alone", async () => {

@@ -56,6 +56,15 @@ function opsFor(
 }
 
 describe("SetOptions safety projection (ADR-0010 D4)", () => {
+  it("checks each issuer flag operation even if a later one would restore revocability", () => {
+    const enable = { setFlags: ["clawbackEnabled"] } as const;
+    const revoke = { setFlags: ["revocable"] } as const;
+    expect(assessSetOptionsSafety(observed(), [enable, revoke])).toMatchObject({
+      safe: false, code: "INVALID_RESULTING_ACCOUNT_FLAGS",
+    });
+    expect(assessSetOptionsSafety(observed(), [revoke, enable]).safe).toBe(true);
+  });
+
   const holder = { type: "ed25519", key: PK_HOLDER, weight: 1 } as const;
   const hash = { type: "sha256Hash", key: "a".repeat(64), weight: 4 } as const;
 
@@ -106,6 +115,22 @@ describe("SetOptions safety projection (ADR-0010 D4)", () => {
 });
 
 describe("differential SetOptions planning (ADR-0010 D3)", () => {
+  // The protocol checks the resulting flags. A separate revocable operation
+  // is unnecessary when enabling clawback and revocability together.
+  // https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#set-options
+  it.each([
+    { flags: 0, setFlags: ["required", "revocable"], expected: ["required", "revocable"], result: 3 },
+    { flags: 0, setFlags: ["revocable", "required"], expected: ["revocable", "required"], result: 3 },
+    { flags: 0, setFlags: ["clawbackEnabled", "revocable"], expected: ["clawbackEnabled", "revocable"], result: 10 },
+    { flags: 0, setFlags: ["revocable", "clawbackEnabled"], expected: ["revocable", "clawbackEnabled"], result: 10 },
+    { flags: 0, setFlags: ["required"], expected: ["required"], result: 1 },
+    { flags: 2, setFlags: ["revocable", "required"], expected: ["required"], result: 3 },
+    { flags: 2, setFlags: ["clawbackEnabled", "revocable"], expected: ["clawbackEnabled"], result: 10 },
+  ] as const)("bundles $setFlags once from issuer flags $flags", ({ flags, setFlags, expected, result }) => {
+    expect(opsFor(observed({ flags }), { setFlags })).toEqual([{ setFlags: expected }]);
+    expect(opsFor(observed({ flags: result }), { setFlags })).toEqual([]);
+  });
+
   it("emits zero operations when options already converged", () => {
     const entry = observed({
       inflationDest: PK_HOLDER,
@@ -250,6 +275,59 @@ describe("planner downstream lockout guard (ADR-0010 D4.2)", () => {
     const resolved = validateAndResolveManifest(manifest);
     return buildExecutionPlan(resolved);
   }
+
+  const send = { from: "holder", to: "admin", sendAsset: "native", destAsset: "native" };
+  const cases = [
+    { label: "sequence bump", lowOnly: true, steps: { bumpSequences: [{ account: "holder", bumpTo: "200" }] } },
+    { label: "trustline flag change", lowOnly: true, steps: {
+      trustlineFlags: [{ issuer: "holder", trustor: "admin", asset: "usdc", flags: { authorized: true } }],
+    } },
+    { label: "strict send", lowOnly: false, steps: {
+      pathPayments: [{ ...send, type: "strictSend", sendAmount: "2", destMin: "1" }],
+    } },
+    { label: "strict receive", lowOnly: false, steps: {
+      pathPayments: [{ ...send, type: "strictReceive", sendMax: "2", destAmount: "1" }],
+    } },
+  ];
+
+  for (const { label, lowOnly, steps } of cases) {
+    function planWithThresholds(alias: string, low: number, medium: number) {
+      const accounts = ["admin", "holder"].map((name) => ({
+        alias: name, source: "external", publicKey: name === "holder" ? PK_HOLDER : PK_ADMIN,
+        ...(name === alias ? { options: { thresholds: { masterWeight: 1, low, medium } } } : {}),
+      }));
+      return planOrError(guardManifest({ accounts, ...steps }));
+    }
+
+    it(`checks the transaction source low threshold for ${label}`, () => {
+      const result = planWithThresholds("holder", 3, 1);
+      expect(result).toMatchObject({ ok: false, diagnostics: [{
+        code: "PLAN_INVALID_INPUT", path: "accounts[1].options.thresholds",
+      }] });
+      if (!result.ok) expect(result.diagnostics[0]?.message).toContain("downstream operations require weight 3");
+    });
+
+    it(`uses the correct operation threshold and source for ${label}`, () => {
+      expect(planWithThresholds("holder", 1, 3).ok).toBe(lowOnly);
+      expect(planWithThresholds("admin", 3, 3).ok).toBe(true);
+    });
+  }
+
+  it("leaves a bump alone when its wave precedes the source options", () => {
+    const result = planOrError(guardManifest({
+      accounts: [
+        {
+          alias: "admin", source: "external", publicKey: PK_ADMIN,
+          options: { thresholds: { masterWeight: 1, low: 3 }, inflationDest: "child" },
+        },
+        { alias: "holder", source: "external", publicKey: PK_HOLDER },
+        { alias: "child", source: "derived", funding: { method: "createAccount", from: "admin", startingBalance: "5" } },
+      ],
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      bumpSequences: [{ account: "admin", bumpTo: "200" }],
+    }));
+    expect(result.ok).toBe(true);
+  });
 
   it("rejects configs whose declared resulting set cannot authorize downstream steps", () => {
     const result = planOrError(
