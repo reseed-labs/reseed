@@ -196,6 +196,11 @@ function resolveTypedAlias(
 
 function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestResolutionResult {
   const diagnostics: ManifestDiagnostic[] = [];
+  for (const field of ["liquidityPools", "poolShareTrustlines", "poolOperations"] as const) {
+    if ((manifest[field]?.length ?? 0) > 0) {
+      addDiag(diagnostics, "UNSUPPORTED_RESOURCE", field, "Pool manifest planning is not available yet.");
+    }
+  }
   const symbolsByAlias = new Map<string, DeclaredSymbol[]>();
 
   const registerSymbol = (symbol: DeclaredSymbol): void => {

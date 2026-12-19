@@ -63,6 +63,7 @@ const MANIFEST_SCHEMA_CODES: Record<ManifestSchemaDiagnosticCode, true> = {
 };
 
 const MANIFEST_RESOLVER_CODES: Record<ManifestResolverDiagnosticCode, true> = {
+  UNSUPPORTED_RESOURCE: true,
   MISSING_SEED_CONFIG: true,
   DUPLICATE_ALIAS: true,
   DUPLICATE_PUBLIC_KEY: true,
@@ -150,7 +151,7 @@ function expectSanitizedMessage(message: string): void {
 describe("packages/core diagnostic code tables", () => {
   it("enumerates every code in all five diagnostic unions", () => {
     expect(codesOf(MANIFEST_SCHEMA_CODES)).toHaveLength(29);
-    expect(codesOf(MANIFEST_RESOLVER_CODES)).toHaveLength(16);
+    expect(codesOf(MANIFEST_RESOLVER_CODES)).toHaveLength(17);
     expect(codesOf(PLAN_CODES)).toHaveLength(4);
     expect(codesOf(RECONCILER_CODES)).toHaveLength(12);
     expect(codesOf(RESET_CODES)).toHaveLength(11);
