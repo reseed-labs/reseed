@@ -384,14 +384,7 @@ describe("packages/stellar XDR LedgerKey builders and decoder", () => {
   });
 
   it("throws UnsupportedLedgerEntryError for unsupported LedgerKey variants", () => {
-    // Test-only ephemeral keypair.
-    const kp = Keypair.random();
     const unsupportedKeys: readonly xdr.LedgerKey[] = [
-      xdr.LedgerKey.liquidityPool(
-        new xdr.LedgerKeyLiquidityPool({
-          liquidityPoolId: xdr.PoolId.fromXdrObject(Buffer.alloc(32, 3)),
-        }),
-      ),
       xdr.LedgerKey.contractCode(
         new xdr.LedgerKeyContractCode({
           hash: Buffer.alloc(32, 4),
@@ -405,12 +398,6 @@ describe("packages/stellar XDR LedgerKey builders and decoder", () => {
       xdr.LedgerKey.ttl(
         new xdr.LedgerKeyTtl({
           keyHash: Buffer.alloc(32, 5),
-        }),
-      ),
-      xdr.LedgerKey.trustline(
-        new xdr.LedgerKeyTrustLine({
-          accountId: kp.xdrPublicKey(),
-          asset: xdr.TrustLineAsset.assetTypePoolShare(xdr.PoolId.fromXdrObject(Buffer.alloc(32, 6))),
         }),
       ),
     ];
@@ -680,25 +667,6 @@ describe("packages/stellar XDR LedgerEntryData decoders", () => {
     const kp = Keypair.random();
 
     const unsupportedEntries: readonly xdr.LedgerEntryData[] = [
-      xdr.LedgerEntryData.liquidityPool(
-        xdr.LiquidityPoolEntry.fromXdrObject({
-          liquidityPoolId: Buffer.alloc(32, 2),
-          body: {
-            type: 0,
-            constantProduct: {
-              params: {
-                assetA: { type: 0 },
-                assetB: { type: 0 },
-                fee: 30,
-              },
-              reserveA: 0n,
-              reserveB: 0n,
-              totalPoolShares: 0n,
-              poolSharesTrustLineCount: 0n,
-            },
-          },
-        }),
-      ),
       xdr.LedgerEntryData.contractCode(
         new xdr.ContractCodeEntry({
           ext: xdr.ContractCodeEntryExt.v0(),
@@ -716,16 +684,6 @@ describe("packages/stellar XDR LedgerEntryData decoders", () => {
         new xdr.TtlEntry({
           keyHash: Buffer.alloc(32, 4),
           liveUntilLedgerSeq: 1000,
-        }),
-      ),
-      xdr.LedgerEntryData.trustline(
-        new xdr.TrustLineEntry({
-          accountId: kp.xdrPublicKey(),
-          asset: xdr.TrustLineAsset.assetTypePoolShare(xdr.PoolId.fromXdrObject(Buffer.alloc(32, 5))),
-          balance: 10n,
-          limit: 100n,
-          flags: 0,
-          ext: xdr.TrustLineEntryExt.v0(),
         }),
       ),
     ];

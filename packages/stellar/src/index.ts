@@ -58,6 +58,9 @@ export {
   buildContractInstanceLedgerKeyBase64,
   buildDataLedgerKeyBase64,
   buildOfferLedgerKeyBase64,
+  buildLiquidityPoolLedgerKeyBase64,
+  buildPoolShareTrustlineLedgerKeyBase64,
+  deriveLiquidityPoolIdentity,
   buildTrustlineLedgerKeyBase64,
   decodeAccountEntryBase64,
   decodeClaimableBalanceEntryBase64,
@@ -84,6 +87,8 @@ export {
   type DecodedLedgerEntryData,
   type DecodedLedgerKey,
   type DecodedOfferEntry,
+  type DecodedLiquidityPoolEntry,
+  type DecodedPoolShareTrustlineEntry,
   type DecodedOfferResult,
   type DecodedSignerType,
   type DecodedTrustlineEntry,
@@ -141,6 +146,8 @@ export {
   buildPathPaymentStrictReceiveTransaction,
   buildPathPaymentStrictSendTransaction,
   buildPaymentTransaction,
+  buildPoolOperationTransaction,
+  buildPoolShareTrustTransaction,
   buildSetOptionsTransaction,
   buildSetTrustlineFlagsTransaction,
   parseStellarAmountString,
@@ -162,6 +169,10 @@ export {
   type BuildPathPaymentStrictReceiveTxInput,
   type BuildPathPaymentStrictSendTxInput,
   type BuildPaymentTxInput,
+  type BuildPoolOperationTxInput,
+  type BuildPoolShareTrustTxInput,
+  type PoolOperationInput,
+  type PoolPriceInput,
   type BuildSetOptionsTxInput,
   type BuildSetTrustlineFlagsTxInput,
   type TrustLineFlagsInput,
@@ -206,3 +217,4 @@ export { buildSponsoredTransaction, buildRevokeSponsorshipTransaction, type Spon
   type SponsorshipTarget, type SponsorshipSigner } from "./transactions.js";
 
 export { verifySponsorshipEvidence, verifySponsorshipRevocationEvidence, hasExistingSponsoredSigner } from "./sponsorship-evidence.js";
+export { verifyPoolOperationEvidence } from "./pool-evidence.js";

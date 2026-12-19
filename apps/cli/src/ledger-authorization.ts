@@ -118,6 +118,8 @@ function requiredWeightFor(
     case "manageBuyOffer":
     case "manageSellOffer":
     case "createPassiveSellOffer":
+    case "liquidityPoolDeposit":
+    case "liquidityPoolWithdraw":
     case "clawback":
     case "clawbackClaimableBalance":
     case "beginSponsoringFutureReserves":

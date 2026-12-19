@@ -7,6 +7,8 @@ import {
   AuthRevocableFlag,
   BASE_FEE,
   Claimant,
+  LiquidityPoolAsset,
+  LiquidityPoolFeeV18,
   Operation,
   StrKey,
   TimeoutInfinite,
@@ -32,6 +34,7 @@ import {
   assertCanonicalBase64,
   assertRuntimeObject,
   assertValidPublicKey,
+  deriveLiquidityPoolIdentity,
   parseClaimableBalanceIdHex,
   standingOfferId,
   toSdkAsset,
@@ -109,6 +112,8 @@ export type ClassicOperationType =
   | OfferOperationInput["kind"]
   | "clawback"
   | "clawbackClaimableBalance"
+  | "liquidityPoolDeposit"
+  | "liquidityPoolWithdraw"
   | "createAccount"
   | "setOptions"
   | "changeTrust"
@@ -253,6 +258,25 @@ export interface BuildPaymentTxInput extends BaseTransactionBuildOptions {
   readonly operationSource?: string;
 }
 
+export interface PoolPriceInput { readonly n: number; readonly d: number }
+
+export interface BuildPoolShareTrustTxInput extends BaseTransactionBuildOptions {
+  readonly first: ClassicAssetRef;
+  readonly second: ClassicAssetRef;
+  readonly limit?: string;
+  readonly operationSource?: string;
+}
+
+export type PoolOperationInput =
+  | { readonly kind: "liquidityPoolDeposit"; readonly poolId: string; readonly maxAmountA: string;
+      readonly maxAmountB: string; readonly minPrice: PoolPriceInput; readonly maxPrice: PoolPriceInput; readonly operationSource?: string }
+  | { readonly kind: "liquidityPoolWithdraw"; readonly poolId: string; readonly amount: string;
+      readonly minAmountA: string; readonly minAmountB: string; readonly operationSource?: string };
+
+export interface BuildPoolOperationTxInput extends BaseTransactionBuildOptions {
+  readonly operation: PoolOperationInput;
+}
+
 export interface ClaimantInput {
   /** Claimant account (`G...`). */
   readonly destination: string;
@@ -394,6 +418,7 @@ export interface CreateClaimableBalanceTransactionResult extends UnsignedTransac
 export type ClassicOperationInput =
   | OfferOperationInput
   | ClawbackOperationInput
+  | PoolOperationInput
   | ({ readonly kind: "createAccount" } & Omit<BuildCreateAccountTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "setOptions" } & Omit<BuildSetOptionsTxInput, keyof BaseTransactionBuildOptions>)
   | ({ readonly kind: "changeTrust" } & Omit<BuildChangeTrustTxInput, keyof BaseTransactionBuildOptions>)
@@ -980,6 +1005,65 @@ function prepareChangeTrustOperation(
   };
 }
 
+function preparePoolOperation(input: PoolOperationInput): PreparedOperation {
+  if (!["liquidityPoolDeposit", "liquidityPoolWithdraw"].includes(input.kind))
+    throw new InvalidInputError("Expected a liquidity pool operation.");
+  if (typeof input.poolId !== "string" || !HASH_32_HEX_PATTERN.test(input.poolId))
+    throw new InvalidInputError("Pool ID must be 32 hexadecimal bytes.");
+  const operationSourceAccount = validateOptionalOperationSource(input.operationSource);
+  const common = { liquidityPoolId: input.poolId.toLowerCase(),
+    ...(operationSourceAccount !== undefined ? { source: operationSourceAccount } : {}) };
+  let operation: xdr.Operation;
+  if (input.kind === "liquidityPoolDeposit") {
+    for (const price of [input.minPrice, input.maxPrice]) {
+      assertRuntimeObject(price, "Pool price must be an exact rational.");
+      if (![price.n, price.d].every((n) => Number.isInteger(n) && n > 0 && n <= 2_147_483_647))
+        throw new InvalidInputError("Pool price components must be positive int32 integers.");
+    }
+    if (BigInt(input.minPrice.n) * BigInt(input.maxPrice.d) > BigInt(input.maxPrice.n) * BigInt(input.minPrice.d))
+      throw new InvalidInputError("Pool minimum price must not exceed maximum price.");
+    operation = Operation.liquidityPoolDeposit({ ...common,
+      maxAmountA: parseStellarAmountString(input.maxAmountA, { allowZero: false, label: "Pool maximum amount A" }),
+      maxAmountB: parseStellarAmountString(input.maxAmountB, { allowZero: false, label: "Pool maximum amount B" }),
+      minPrice: input.minPrice, maxPrice: input.maxPrice });
+  } else {
+    operation = Operation.liquidityPoolWithdraw({ ...common,
+      amount: parseStellarAmountString(input.amount, { allowZero: false, label: "Pool shares" }),
+      minAmountA: parseStellarAmountString(input.minAmountA, { allowZero: true, label: "Pool minimum amount A" }),
+      minAmountB: parseStellarAmountString(input.minAmountB, { allowZero: true, label: "Pool minimum amount B" }) });
+  }
+  return { operation, ...(operationSourceAccount !== undefined ? { operationSourceAccount } : {}) };
+}
+
+/** Build an unsigned pool share trustline change using protocol asset ordering.
+ * @see https://developers.stellar.org/docs/learn/fundamentals/liquidity-on-stellar-sdex-liquidity-pools
+ */
+export async function buildPoolShareTrustTransaction(input: BuildPoolShareTrustTxInput): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "Pool share trust input is required.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  const identity = deriveLiquidityPoolIdentity(input.first, input.second);
+  const asset = new LiquidityPoolAsset(toSdkClassicAsset(identity.assetA).sdkAsset,
+    toSdkClassicAsset(identity.assetB).sdkAsset, LiquidityPoolFeeV18);
+  const source = validateOptionalOperationSource(input.operationSource);
+  const limit = input.limit === undefined ? undefined : parseStellarAmountString(input.limit, { allowZero: true, label: "Pool share limit" });
+  const operation = Operation.changeTrust({ asset, ...(limit !== undefined ? { limit } : {}), ...(source !== undefined ? { source } : {}) });
+  return buildUnsignedSingleOpTransaction({ network, passphrase, sourceAccount: await resolveSourceAccount(network, input.sourceAccount),
+    operationType: "changeTrust", operation, ...(source !== undefined ? { operationSourceAccount: source } : {}),
+    feeStroops: parseFeeStroops(input.feeStroops), timeoutSeconds: parseTimeoutSeconds(input.timeoutSeconds) });
+}
+
+/** Build an unsigned liquidity pool deposit or withdrawal. */
+export async function buildPoolOperationTransaction(input: BuildPoolOperationTxInput): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "Pool operation input is required.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  assertRuntimeObject(input.operation, "Pool operation is required.");
+  const prepared = preparePoolOperation(input.operation);
+  return buildUnsignedSingleOpTransaction({ network, passphrase, sourceAccount: await resolveSourceAccount(network, input.sourceAccount),
+    operationType: input.operation.kind, operation: prepared.operation,
+    ...(prepared.operationSourceAccount !== undefined ? { operationSourceAccount: prepared.operationSourceAccount } : {}),
+    feeStroops: parseFeeStroops(input.feeStroops), timeoutSeconds: parseTimeoutSeconds(input.timeoutSeconds) });
+}
+
 function prepareBumpSequenceOperation(
   input: Omit<BuildBumpSequenceTxInput, keyof BaseTransactionBuildOptions>,
 ): PreparedOperation {
@@ -1282,7 +1366,7 @@ export function requiresValueMovementOptIn(kind: string): boolean {
     ["revokeSponsorship", "revokeAccountSponsorship", "revokeTrustlineSponsorship", "revokeOfferSponsorship",
       "revokeDataSponsorship", "revokeClaimableBalanceSponsorship", "revokeLiquidityPoolSponsorship",
       "revokeSignerSponsorship"].includes(kind) || isOfferOperationType(kind) || kind === "payment" || kind === "pathPaymentStrictSend" ||
-    kind === "pathPaymentStrictReceive" || kind === "clawback" || kind === "clawbackClaimableBalance";
+    kind === "pathPaymentStrictReceive" || kind === "clawback" || kind === "clawbackClaimableBalance" || kind === "liquidityPoolDeposit" || kind === "liquidityPoolWithdraw";
 }
 
 // Buy price is selling units per unit bought. Sell and passive price is
@@ -1773,6 +1857,9 @@ function prepareClassicOperation(
 } {
   assertRuntimeObject(op, `Operation at index ${String(index)} must be a non-null object.`);
   switch (op.kind) {
+    case "liquidityPoolDeposit":
+    case "liquidityPoolWithdraw":
+      return { kind: op.kind, prepared: preparePoolOperation(op) };
     case "clawback":
     case "clawbackClaimableBalance":
       if (txSourceAccountId === undefined) throw new InvalidInputError("Transaction source is required.");
