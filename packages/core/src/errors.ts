@@ -48,6 +48,7 @@ export type ManifestResolverDiagnosticCode =
   | "MISSING_REFERENCE"
   | "WRONG_RESOURCE_TYPE"
   | "AMBIGUOUS_REFERENCE"
+  | "INVALID_CLAWBACK_ISSUER"
   | "SELF_REFERENCE";
 
 export type ManifestDiagnosticCode =

@@ -10,6 +10,7 @@ import type {
   ManifestBumpSequence,
   ManifestClaimableBalance,
   ManifestClaimableClaim,
+  ManifestClawback,
   ManifestDataEntry,
   ManifestIssuedAsset,
   ManifestOffer,
@@ -32,6 +33,7 @@ export type ManifestResourceKind =
   | "bumpSequence"
   | "trustlineFlags"
   | "pathPayment"
+  | "clawback"
   | "offer";
 
 export interface DeclaredSymbol {
@@ -103,6 +105,12 @@ export type ResolvedOffer = ManifestOffer & {
   readonly resolvedBuying: ResolvedPathAssetRef;
 };
 
+export type ResolvedClawback = ManifestClawback & {
+  readonly index: number;
+  readonly resolvedAsset?: ResolvedIssuedAsset;
+  readonly resolvedBalance?: ResolvedClaimBalanceRef;
+};
+
 export interface ResolvedClaimableClaim extends ManifestClaimableClaim {
   readonly index: number;
   readonly resolvedBalance: ResolvedClaimBalanceRef;
@@ -126,6 +134,7 @@ export interface ResolvedManifest {
   readonly trustlineFlags: readonly ResolvedTrustlineFlagChange[];
   readonly pathPayments: readonly ResolvedPathPayment[];
   readonly offers: readonly ResolvedOffer[];
+  readonly clawbacks: readonly ResolvedClawback[];
 }
 
 export type ManifestResolutionResult =
@@ -299,6 +308,9 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
       index,
       path: `offers[${String(index)}].alias`,
     });
+  });
+  manifest.clawbacks?.forEach((clawback, index) => {
+    registerSymbol({ kind: "clawback", alias: clawback.alias, index, path: `clawbacks[${String(index)}].alias` });
   });
 
   // 2. Derived accounts require an explicit test-only root seed configuration.
@@ -1053,6 +1065,43 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
     resolvedOffers.push({ ...offer, index, resolvedSelling, resolvedBuying });
   });
 
+  const resolvedClawbacks: ResolvedClawback[] = [];
+  manifest.clawbacks?.forEach((clawback, index) => {
+    const path = `clawbacks[${String(index)}]`;
+    const issuer = resolveTypedAlias(symbolsByAlias, clawback.issuer, "account", `${path}.issuer`, diagnostics);
+    let asset: ResolvedIssuedAsset | undefined;
+    let balance: ResolvedClaimBalanceRef | undefined;
+    if (clawback.type === "asset") {
+      const holder = resolveTypedAlias(symbolsByAlias, clawback.from, "account", `${path}.from`, diagnostics);
+      if (issuer !== undefined && holder !== undefined &&
+          canonicalAccountIdentityByAlias.get(issuer.alias) === canonicalAccountIdentityByAlias.get(holder.alias)) {
+        addDiag(diagnostics, "SELF_REFERENCE", `${path}.from`, "An issuer cannot claw back its own asset balance.");
+      }
+      const ref = resolveTypedAlias(symbolsByAlias, clawback.asset, "asset", `${path}.asset`, diagnostics);
+      asset = ref === undefined ? undefined : resolvedAssetsByAlias.get(ref.alias);
+    } else if (/^00000000[0-9a-f]{64}$/.test(clawback.balance)) {
+      balance = { kind: "balanceId", balanceIdHex: clawback.balance };
+    } else {
+      const ref = resolveTypedAlias(symbolsByAlias, clawback.balance, "claimableBalance", `${path}.balance`, diagnostics);
+      if (ref !== undefined) {
+        balance = { kind: "claimableBalance", alias: ref.alias, index: ref.index };
+        const declared = manifest.claimableBalances[ref.index];
+        asset = declared === undefined ? undefined : resolvedAssetsByAlias.get(declared.asset);
+        if (declared?.asset === "native") {
+          addDiag(diagnostics, "INVALID_CLAWBACK_ISSUER", `${path}.balance`, "Native balances cannot be clawed back.");
+        }
+      }
+    }
+    if (issuer !== undefined && asset !== undefined &&
+        canonicalAccountIdentityByAlias.get(issuer.alias) !== canonicalAccountIdentityByAlias.get(asset.issuer)) {
+      addDiag(diagnostics, "INVALID_CLAWBACK_ISSUER", `${path}.issuer`, "Clawback source must be the asset issuer.");
+    }
+    if (issuer !== undefined && (clawback.type === "asset" ? asset !== undefined : balance !== undefined)) {
+      resolvedClawbacks.push({ ...clawback, index, ...(asset !== undefined ? { resolvedAsset: asset } : {}),
+        ...(balance !== undefined ? { resolvedBalance: balance } : {}) });
+    }
+  });
+
   if (diagnostics.length > 0) {
     return { ok: false, diagnostics };
   }
@@ -1073,6 +1122,7 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
       trustlineFlags: resolvedTrustlineFlags,
       pathPayments: resolvedPathPayments,
       offers: resolvedOffers,
+      clawbacks: resolvedClawbacks,
     },
     diagnostics: [],
   };

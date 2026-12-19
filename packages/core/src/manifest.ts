@@ -240,6 +240,15 @@ export type ManifestOffer = {
   | { readonly type: "createPassiveSellOffer"; readonly amount: string }
 );
 
+/** An explicitly authorized issuer burn. Execution requires durable attempt evidence. */
+export type ManifestClawback = {
+  readonly alias: string;
+  readonly issuer: string;
+} & (
+  | { readonly type: "asset"; readonly from: string; readonly asset: string; readonly amount: string }
+  | { readonly type: "claimableBalance"; readonly balance: string }
+);
+
 /** Shared v1 resources. The v1 parser never emits a v2-only field. */
 interface ManifestResources {
   readonly network: SupportedNetwork;
@@ -258,6 +267,6 @@ interface ManifestResources {
 }
 
 export type ReseedManifest = ManifestResources & (
-  | { readonly version: 1; readonly offers?: never }
-  | { readonly version: typeof RESEED_MANIFEST_VERSION; readonly offers: readonly ManifestOffer[] }
+  | { readonly version: 1; readonly offers?: never; readonly clawbacks?: never }
+  | { readonly version: typeof RESEED_MANIFEST_VERSION; readonly offers: readonly ManifestOffer[]; readonly clawbacks?: readonly ManifestClawback[] }
 );

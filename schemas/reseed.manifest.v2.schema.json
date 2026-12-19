@@ -20,6 +20,11 @@
     "bumpSequences": { "$ref": "reseed.manifest.v1.schema.json#/properties/bumpSequences" },
     "trustlineFlags": { "$ref": "reseed.manifest.v1.schema.json#/properties/trustlineFlags" },
     "pathPayments": { "$ref": "reseed.manifest.v1.schema.json#/properties/pathPayments" },
+    "clawbacks": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/clawback" },
+      "description": "Issuer burns. Planning is blocked until evidence-aware execution is available."
+    },
     "offers": {
       "type": "array",
       "items": { "$ref": "#/$defs/offer" },
@@ -27,6 +32,34 @@
     }
   },
   "$defs": {
+    "clawback": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["alias", "type", "issuer", "from", "asset", "amount"],
+          "additionalProperties": false,
+          "properties": {
+            "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+            "type": { "const": "asset" },
+            "issuer": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+            "from": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+            "asset": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+            "amount": { "$ref": "reseed.manifest.v1.schema.json#/$defs/amountPositive" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["alias", "type", "issuer", "balance"],
+          "additionalProperties": false,
+          "properties": {
+            "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+            "type": { "const": "claimableBalance" },
+            "issuer": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+            "balance": { "type": "string", "pattern": "^(?:[a-z][a-z0-9-]{0,63}|00000000[0-9a-fA-F]{64})$" }
+          }
+        }
+      ]
+    },
     "offerId": {
       "type": "string",
       "pattern": "^(?:0|[1-9][0-9]{0,18})$",
