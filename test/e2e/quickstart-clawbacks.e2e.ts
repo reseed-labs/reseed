@@ -25,7 +25,7 @@ it("executes and recovers both clawback forms without repeating burns", async ()
     }
     await instance.waitForNextLedgers((await rpc.getLatestLedger()).sequence + 2);
     const manifestPath = join(dir, "manifest.json");
-    const evidencePath = join(dir, "evidence.json");
+    let evidencePath = join(dir, "setup-evidence.json");
     const manifest = {
       version: 2, network: "quickstart", seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
       accounts: [{ alias: "issuer", source: "derived", options: { setFlags: ["revocable", "clawbackEnabled"] } },
@@ -73,6 +73,7 @@ it("executes and recovers both clawback forms without repeating burns", async ()
       JSON.parse(await readFile(evidencePath, "utf8")) as { attempts: { stepKind: string; stage: string }[] };
     await write(manifest);
     await run("apply");
+    evidencePath = join(dir, "operations-evidence.json");
     const withBalance = { ...manifest, payments: [], claimableBalances: [{ alias: "escrow", asset: "credit", amount: "2",
       claimants: [{ destination: "holder", predicate: { type: "unconditional" } }] }] };
     await write(withBalance);
