@@ -73,7 +73,7 @@ it("executes and recovers both clawback forms without repeating burns", async ()
       JSON.parse(await readFile(evidencePath, "utf8")) as { attempts: { stepKind: string; stage: string }[] };
     await write(manifest);
     await run("apply");
-    const withBalance = { ...manifest, claimableBalances: [{ alias: "escrow", asset: "credit", amount: "2",
+    const withBalance = { ...manifest, payments: [], claimableBalances: [{ alias: "escrow", asset: "credit", amount: "2",
       claimants: [{ destination: "holder", predicate: { type: "unconditional" } }] }] };
     await write(withBalance);
     const balancePlan = validateAndBuildExecutionPlan(withBalance);

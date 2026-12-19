@@ -118,6 +118,8 @@ function requiredWeightFor(
     case "manageBuyOffer":
     case "manageSellOffer":
     case "createPassiveSellOffer":
+    case "clawback":
+    case "clawbackClaimableBalance":
       return entry.thresholds.medium;
     case "claimClaimableBalance":
     case "bumpSequence":
