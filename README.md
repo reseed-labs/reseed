@@ -32,10 +32,10 @@ docker run -d --rm \
   --local --enable rpc
 ```
 
-Wait for a healthy RPC response. If the container is still starting, repeat the health check.
+Wait for both RPC and Friendbot. RPC alone can report healthy during faucet startup. This local-only check uses fresh disposable test accounts separate from the fixture. Allow two minutes. Continue only after the readiness message.
 
 ```bash
-curl -fsS -H 'Content-Type: application/json' http://127.0.0.1:8000/rpc -d '{"jsonrpc":"2.0","id":1,"method":"getHealth","params":{}}'
+node scripts/wait-quickstart.mjs
 ```
 
 ### 3. Preview and apply a fixture

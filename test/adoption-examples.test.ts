@@ -16,6 +16,7 @@ describe("developer tutorial fixture", () => {
 it("uses a supported fixture for every live README step", async () => {
   const readme = await readFile("README.md", "utf8");
   const quickstart = readme.split("## Commands at a glance")[0] ?? "";
+  expect(quickstart).toContain("node scripts/wait-quickstart.mjs");
   const commands = quickstart.split("\n").filter((line) => line.startsWith("node apps/cli/dist/bin.js "));
   const manifest = "examples/tutorials/local-fixture.json";
   for (const command of ["validate", "plan", "apply", "verify", "status"]) {
