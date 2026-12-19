@@ -26,18 +26,19 @@
  * remains the final arbiter.
  *
  * Excluded by scope: `deploySac` preparation fails closed before any builder
- * or signing call. Steps mapping to multiple transactions (e.g. multi-signer
- * setOptions) cannot be represented as a single `ExecutorPreparedTransaction`
- * and fail closed distinctly (`MULTI_REQUEST_STEP`).
+ * or signing call. Steps mapping to multiple transactions cannot be
+ * represented as a single `ExecutorPreparedTransaction` and fail closed
+ * distinctly (`MULTI_REQUEST_STEP`).
  *
  * Trust boundary: the plan, reconciled view, and address/identity maps in
  * `deps` are retained by reference and bound at construction. Callers must
  * not mutate them afterwards; the trusted composition root owns them.
  */
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   deriveAttemptId,
-  computeDifferentialSetOptionsOperations,
+  assessSetOptionsSafety,
   evaluateNewPaymentAttempt,
   isUnresolvedAttemptStage,
   normalizePaymentAmountToStroops,
@@ -89,11 +90,11 @@ import { fingerprintOfferTerms, type OfferExecutionEvidence } from "./offer-evid
 import {
   applySetOptionsPayload,
   evaluateLedgerAuthorization,
-  type LedgerAuthorizationOperation,
   type SimulatedAccountEntryState,
 } from "./ledger-authorization.js";
 import {
   adaptMultiOperationResult,
+  checkedSetOptionsDifferential,
   differentialSetOptionsToClassicInputs,
 } from "./seed-helpers.js";
 import {
@@ -193,6 +194,8 @@ type LocatedDecision =
       readonly found: true;
       readonly attemptId: string;
       readonly stage: TransactionAttemptEvidence["stage"];
+      readonly stepKind: TransactionAttemptEvidence["stepKind"];
+      readonly claimableBalanceIdHex?: string;
     };
 
 export interface ExecutorTransactionAdapterDeps {
@@ -731,12 +734,31 @@ function decodeStrKeyBytes(strKey: string): number[] | undefined {
   return bytes.length === 35 ? bytes : undefined;
 }
 
+// Keep the preparation snapshot private and independent of the RPC object's
+// lifetime. Only sequence and SetOptions fields govern this comparison.
+function setOptionsState(entry: DecodedAccountEntry) {
+  return {
+    accountId: entry.accountId,
+    sequence: entry.sequence,
+    thresholds: { ...entry.thresholds },
+    signers: entry.signers.map((signer) => ({ ...signer })),
+    flags: entry.flags,
+    homeDomain: entry.homeDomain,
+    inflationDest: entry.inflationDest,
+  };
+}
+
+interface PreparedSetOptions {
+  readonly state: ReturnType<typeof setOptionsState>;
+  readonly operations: readonly DifferentialSetOptionsOperation[];
+}
+
 async function buildSetOptionsConvergence(
   request: Extract<ExecutionRequest, { readonly kind: "setOptionsConvergence" }>,
   deps: ExecutorTransactionAdapterDeps,
 ): Promise<{
   readonly built: UnsignedTransactionResult;
-  readonly authorizationOperations: readonly LedgerAuthorizationOperation[];
+  readonly setOptions: PreparedSetOptions;
   readonly signerPublicKeys: readonly string[];
 }> {
   const { accountId, options } = request.request;
@@ -761,24 +783,24 @@ async function buildSetOptionsConvergence(
       "Observed account entry unavailable for SetOptions convergence.",
     );
   }
-  const differential = computeDifferentialSetOptionsOperations(
-    entry,
-    options,
-    deps.addresses,
-  );
-  if (differential.length === 0) {
-    adapterFail(
-      "BUILD_FAILED",
-      "Account options already converged; no transaction to prepare.",
-    );
+  const source = request.request.sourceAccount;
+  if (source.accountId !== accountId || (source.kind === "snapshot" && source.sequence !== entry.sequence)) {
+    adapterFail("BUILD_FAILED", "SetOptions source or sequence differs from the observed account.");
   }
+  const checked = checkedSetOptionsDifferential(
+    entry, options, deps.addresses, deps.plan, deps.reconciledSteps, request.stepId,
+  );
+  if ("reason" in checked) adapterFail("BUILD_FAILED", checked.reason, { accountId });
+  const { operations } = checked;
+  const state = setOptionsState(entry);
+  const signerPublicKeys = selectConvergenceSigners(deps, accountId, entry, operations);
   let built: UnsignedTransactionResult;
   try {
     built = adaptMultiOperationResult(
       await buildClassicOperationsTransaction({
         network: deps.network,
-        sourceAccount: request.request.sourceAccount,
-        operations: differentialSetOptionsToClassicInputs(differential),
+        sourceAccount: { kind: "snapshot", accountId, sequence: state.sequence },
+        operations: differentialSetOptionsToClassicInputs(operations),
         ...(request.request.feeStroops !== undefined
           ? { feeStroops: request.request.feeStroops }
           : {}),
@@ -792,22 +814,7 @@ async function buildSetOptionsConvergence(
       causeCode: stellarCauseCode(error),
     });
   }
-  return {
-    built,
-    authorizationOperations: differential.map((op) => ({
-      operationType: "setOptions",
-      sourceAccountId: accountId,
-      requiresHighThreshold: differentialOpRequiresHigh(op),
-      setOptions: {
-        ...(op.signer !== undefined ? { signer: op.signer } : {}),
-        ...(op.masterWeight !== undefined ? { masterWeight: op.masterWeight } : {}),
-        ...(op.lowThreshold !== undefined ? { lowThreshold: op.lowThreshold } : {}),
-        ...(op.medThreshold !== undefined ? { medThreshold: op.medThreshold } : {}),
-        ...(op.highThreshold !== undefined ? { highThreshold: op.highThreshold } : {}),
-      },
-    })),
-    signerPublicKeys: selectConvergenceSigners(deps, accountId, entry, differential),
-  };
+  return { built, setOptions: { state, operations }, signerPublicKeys };
 }
 
 async function buildMappedRequest(
@@ -1043,14 +1050,12 @@ export function createExecutorTransactionPortAdapter(
     readonly timeoutSeconds?: number;
     readonly operationSourceAccount?: string;
     readonly signerPublicKeys: readonly string[];
-    readonly authorizationOperations?: readonly LedgerAuthorizationOperation[];
+    readonly setOptions?: PreparedSetOptions;
     readonly identity: NonPaymentAttemptIdentity;
     readonly paymentDetails?: PaymentEvidenceDetails;
     /**
      * Builder-predicted BalanceID for `createClaimableBalance` preparations
-     * (ADR-0009 D3/D5). Kept only in this in-process record; `observe()`
-     * cross-checks it against the result-derived BalanceID in the same
-     * process run. Durable evidence does not yet carry BalanceIDs.
+     * (ADR-0009 D3/D5). Persisted with intent and checked during observation.
      */
     readonly predictedBalanceIdHex?: string;
     /** True for path payments: value-moving, opt-in gated at submission. */
@@ -1225,10 +1230,16 @@ export function createExecutorTransactionPortAdapter(
       }
       entriesByAccountId.set(accountId, entry);
     }
+    const prepared = record.setOptions;
     const decision = evaluateLedgerAuthorization({
       transactionSourceAccountId: record.sourceAccount,
       operations:
-        record.authorizationOperations ??
+        prepared?.operations.map((op) => ({
+          operationType: "setOptions",
+          sourceAccountId: prepared.state.accountId,
+          requiresHighThreshold: differentialOpRequiresHigh(op),
+          setOptions: op,
+        })) ??
         [
           {
             operationType: record.operationTypes[0] ?? "",
@@ -1243,6 +1254,27 @@ export function createExecutorTransactionPortAdapter(
         authorizationReason: decision.reason,
         accountId: decision.accountId,
       });
+    }
+    if (prepared !== undefined) {
+      // Reuse the authorization read before the evidence lock. Project the
+      // exact signed changes, never a new differential for a different hash.
+      // https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries
+      const accountId = prepared.state.accountId;
+      const entry = entriesByAccountId.get(accountId);
+      if (entry === undefined || entry === null || entry.accountId !== accountId || accountId !== record.sourceAccount) {
+        adapterFail("SUBMISSION_BLOCKED", "SetOptions source account unavailable.", { accountId });
+      }
+      const safety = assessSetOptionsSafety(entry, prepared.operations);
+      if (!safety.safe) {
+        adapterFail("SUBMISSION_BLOCKED", safety.reason, {
+          authorizationReason: safety.code, accountId,
+        });
+      }
+      if (!isDeepStrictEqual(setOptionsState(entry), prepared.state)) {
+        adapterFail("SUBMISSION_BLOCKED", "Account options or sequence changed after signing. Reconcile again.", {
+          accountId,
+        });
+      }
     }
   }
 
@@ -1294,7 +1326,8 @@ export function createExecutorTransactionPortAdapter(
       // Full mapping/validation first (opt-in, identity, status/action,
       // addressing, sequencing), so authorization failures surface typed
       // mapping errors rather than generic build/signing errors.
-      const canonicalStep = lookupReconciled(input.step).step;
+      const reconciled = lookupReconciled(input.step);
+      const canonicalStep = reconciled.step;
       const requests = prepareRequestsSync(
         { steps: [input.step], allowPayments: input.allowPayments },
         sequenceOverrides,
@@ -1313,6 +1346,13 @@ export function createExecutorTransactionPortAdapter(
         );
       }
       const sourceAccountId = request.request.sourceAccount.accountId;
+      if (
+        request.kind === "setOptionsConvergence" &&
+        reconciled.resolvedTargetAddress !== undefined &&
+        reconciled.resolvedTargetAddress !== sourceAccountId
+      ) {
+        adapterFail("BUILD_FAILED", "SetOptions source does not match the reconciled account.");
+      }
       if (sourceReservations.has(sourceAccountId)) {
         adapterFail(
           "SEQUENCE_CONFLICT",
@@ -1327,12 +1367,12 @@ export function createExecutorTransactionPortAdapter(
       sourceReservations.set(sourceAccountId, { token: reservationToken });
       try {
       let built: UnsignedTransactionResult;
-      let authorizationOperations: readonly LedgerAuthorizationOperation[] | undefined;
+      let setOptions: PreparedSetOptions | undefined;
       let signerPublicKeysOverride: readonly string[] | undefined;
       if (request.kind === "setOptionsConvergence") {
         const convergence = await buildSetOptionsConvergence(request, deps);
         built = convergence.built;
-        authorizationOperations = convergence.authorizationOperations;
+        setOptions = convergence.setOptions;
         signerPublicKeysOverride = convergence.signerPublicKeys;
       } else {
         try {
@@ -1417,7 +1457,7 @@ export function createExecutorTransactionPortAdapter(
           ? { operationSourceAccount: built.operationSourceAccount }
           : {}),
         signerPublicKeys: Object.freeze([...signed.signerPublicKeys]),
-        ...(authorizationOperations !== undefined ? { authorizationOperations } : {}),
+        ...(setOptions !== undefined ? { setOptions } : {}),
         identity,
         ...(paymentDetails !== undefined ? { paymentDetails } : {}),
         ...(predictedBalanceIdHex !== undefined ? { predictedBalanceIdHex } : {}),
@@ -1623,6 +1663,8 @@ export function createExecutorTransactionPortAdapter(
               stage: "intent_recorded",
               txHash: record.txHash,
               sourceAccount: record.sourceAccount,
+              ...(record.predictedBalanceIdHex !== undefined
+                ? { claimableBalanceIdHex: record.predictedBalanceIdHex } : {}),
               transactionSequence: record.transactionSequence,
               operationTypes: [...record.operationTypes],
               pollAttempts: 0,
@@ -1763,6 +1805,9 @@ export function createExecutorTransactionPortAdapter(
                     found: true as const,
                     attemptId: attempt.attemptId,
                     stage: attempt.stage,
+                    stepKind: attempt.stepKind,
+                    ...(attempt.claimableBalanceIdHex !== undefined
+                      ? { claimableBalanceIdHex: attempt.claimableBalanceIdHex } : {}),
                   },
           };
         })
@@ -1843,32 +1888,18 @@ export function createExecutorTransactionPortAdapter(
           );
         }
 
-        // ADR-0009 D5 double anchor: a successful createClaimableBalance
-        // observed in this process must carry the builder-predicted
-        // BalanceID in its result. Any mismatch (including a missing
-        // create result) downgrades the observation to a terminal failure
-        // instead of silently adopting a different entry identity.
-        const predictedForTx = signedTransactionByTxHash.get(normalizedHash)
-          ?.predictedBalanceIdHex;
-        if (
-          predictedForTx !== undefined &&
-          observation.outcome === "success" &&
-          observation.resultXdr !== undefined
-        ) {
-          const resultBalanceIdHex = decodeClaimableBalanceResultIdHex(
-            observation.resultXdr,
-          );
-          if (resultBalanceIdHex !== predictedForTx) {
+        // Compare the result with the ID persisted before submission. An
+        // unreadable or mismatched result remains ambiguous and cannot be retried.
+        const predictedForTx = located.claimableBalanceIdHex ??
+          signedTransactionByTxHash.get(normalizedHash)?.predictedBalanceIdHex;
+        if ((predictedForTx !== undefined || located.stepKind === "claimableBalance") && observation.outcome === "success") {
+          const resultId = observation.resultXdr !== undefined
+            ? decodeClaimableBalanceResultIdHex(observation.resultXdr) : undefined;
+          if (resultId !== predictedForTx) {
             observation = {
-              ...observation,
-              outcome: "failed",
-              ambiguous: false,
-              // Encode the adapter's terminal classification in the
-              // status/result fields so the evidence transition accepts it
-              // as a terminal failure; the diagnostic carries the detail.
-              getStatus: "FAILED",
-              resultCode: "txClaimableBalanceIdMismatch",
-              diagnostic: `Claimable balance ID mismatch: predicted ${predictedForTx}, result ${resultBalanceIdHex ?? "none"}.`,
+              network: observation.network, txHash: observation.txHash,
+              outcome: "unknown", ambiguous: true,
+              diagnostic: "Claimable balance result identity could not be established.",
             };
           }
         }
@@ -1911,6 +1942,8 @@ export function createExecutorTransactionPortAdapter(
             const transitioned = transitionAttempt(current, {
               stage: effectiveStage,
               outcome: effectiveOutcome,
+              ...(current.stepKind === "claimableBalance" && effectiveStage === "success" && observation.createdAt !== undefined
+                ? { claimableCreatedAt: observation.createdAt } : {}),
               ...(observation.getStatus !== undefined ? { getStatus: observation.getStatus } : {}),
               ...(observation.resultCode !== undefined
                 ? { resultCode: observation.resultCode }

@@ -627,6 +627,10 @@ export interface TransactionAttemptEvidence {
   readonly sourceAccount: string;
   readonly sourceAlias?: string;
   readonly targetAddress?: string;
+  /** Predicted from the signed create transaction source, sequence and operation index. */
+  readonly claimableBalanceIdHex?: string;
+  /** Ledger close time of a confirmed creation, in Unix seconds. */
+  readonly claimableCreatedAt?: number;
   readonly transactionSequence: string;
   readonly operationTypes: readonly string[];
   readonly outcome?: ExecutorTransactionOutcome;
@@ -1086,6 +1090,8 @@ function parseAttemptRecord(
     "sourceAccount",
     "sourceAlias",
     "targetAddress",
+    "claimableBalanceIdHex",
+    "claimableCreatedAt",
     "transactionSequence",
     "operationTypes",
     "outcome",
@@ -1123,6 +1129,16 @@ function parseAttemptRecord(
   const sourceAccount = readRequiredString(raw, "sourceAccount", path, issues);
   const sourceAlias = readOptionalString(raw, "sourceAlias", path, issues);
   const targetAddress = readOptionalString(raw, "targetAddress", path, issues);
+  const claimableBalanceIdHex = readOptionalString(raw, "claimableBalanceIdHex", path, issues);
+  if (claimableBalanceIdHex !== undefined &&
+      (!/^00000000[0-9a-f]{64}$/.test(claimableBalanceIdHex) || stepKind !== "claimableBalance" ||
+        actionKind !== "createClaimableBalance")) {
+    pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.claimableBalanceIdHex`, "Invalid claimable balance identity.");
+  }
+  const claimableCreatedAt = readOptionalNonNegativeInteger(raw, "claimableCreatedAt", path, issues);
+  if (claimableCreatedAt !== undefined && (claimableCreatedAt === 0 || stepKind !== "claimableBalance" || stage !== "success")) {
+    pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.claimableCreatedAt`, "Creation time requires a successful claimable balance creation.");
+  }
   const transactionSequence = readRequiredString(raw, "transactionSequence", path, issues);
   const resultCode = readOptionalString(raw, "resultCode", path, issues);
   const recordedAt = readRequiredString(raw, "recordedAt", path, issues);
@@ -1267,6 +1283,8 @@ function parseAttemptRecord(
     sourceAccount,
     ...(sourceAlias !== undefined ? { sourceAlias } : {}),
     ...(targetAddress !== undefined ? { targetAddress } : {}),
+    ...(claimableBalanceIdHex !== undefined ? { claimableBalanceIdHex } : {}),
+    ...(claimableCreatedAt !== undefined ? { claimableCreatedAt } : {}),
     transactionSequence,
     operationTypes,
     ...(outcome !== undefined ? { outcome } : {}),
@@ -1521,6 +1539,7 @@ export interface AttemptTransitionIssue {
 }
 
 export interface AttemptTransitionInput {
+  readonly claimableCreatedAt?: number;
   readonly stage: ExecutorAttemptStage;
   readonly outcome?: ExecutorTransactionOutcome;
   readonly sendStatus?: ExecutorSendStatus;
@@ -1614,6 +1633,7 @@ export function transitionAttempt(
   }
   const next: TransactionAttemptEvidence = {
     ...base,
+    ...(input.claimableCreatedAt !== undefined ? { claimableCreatedAt: input.claimableCreatedAt } : {}),
     stage: input.stage,
     pollAttempts: input.pollAttempts,
     updatedAt: input.updatedAt,
@@ -1625,6 +1645,11 @@ export function transitionAttempt(
     ...(input.latestLedger !== undefined ? { latestLedger: input.latestLedger } : {}),
   };
 
+  if (input.claimableCreatedAt !== undefined &&
+      (!Number.isSafeInteger(input.claimableCreatedAt) || input.claimableCreatedAt <= 0 ||
+        current.stepKind !== "claimableBalance" || input.stage !== "success")) {
+    issues.push({ code: "INVALID_STAGE_EVIDENCE", message: "Creation time requires a successful claimable balance creation." });
+  }
   for (const message of collectStageEvidenceIssues(next)) {
     issues.push({ code: "INVALID_STAGE_EVIDENCE", message });
   }
