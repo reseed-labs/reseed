@@ -16,6 +16,9 @@
 import type {
   DecodedAccountEntry,
   DecodedOfferEntry,
+  DecodedTrustlineEntry,
+  DecodedClaimableBalanceEntry,
+  IssuedAssetRef,
   RpcAccountSummary,
   RpcNetworkInfo,
   SubmitSignedTransactionInput,
@@ -29,6 +32,8 @@ export interface ExecutorRpcClient {
   getNetwork(): Promise<RpcNetworkInfo>;
   getAccountEntry(accountId: string): Promise<DecodedAccountEntry | null>;
   getAccountSummary(accountId: string): Promise<RpcAccountSummary | null>;
+  getTrustlineEntry?(accountId: string, asset: IssuedAssetRef): Promise<DecodedTrustlineEntry | null>;
+  getClaimableBalance?(id: string): Promise<DecodedClaimableBalanceEntry | null>;
   getOffer?(sellerId: string, offerId: string): Promise<DecodedOfferEntry | null>;
   sendSignedTransaction(
     input: SubmitSignedTransactionInput,

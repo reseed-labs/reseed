@@ -1,3 +1,4 @@
+import { resolveClawbackIntent } from "./clawback-evidence.js";
 /**
  * Deterministic action-to-request mapping for P2-3 execution (Task 2).
  *
@@ -79,6 +80,7 @@ import {
   type BuildPathPaymentStrictSendTxInput,
   type BuildPaymentTxInput,
   type BuildOfferTxInput,
+  type BuildClawbackTxInput,
   type DecodedOfferResult,
   type BuildSetTrustlineFlagsTxInput,
   type ClassicAssetRef,
@@ -191,6 +193,7 @@ export interface ExecutionRequestMappingContext {
   /** Verified result for an existing offer, bound to this exact step. */
   readonly verifiedOfferResults?: ReadonlyMap<string, DecodedOfferResult>;
   /** Create steps approved by the attempt-history scheduler. */
+  readonly authorizedClawbackSteps?: ReadonlySet<string>;
   readonly authorizedOfferCreates?: ReadonlySet<string>;
   readonly feeStroops?: string | number;
   readonly timeoutSeconds?: number;
@@ -247,6 +250,12 @@ export interface SetOptionsConvergenceRequestInput {
 }
 
 export type ExecutionRequest =
+  | (BaseExecutionRequest & {
+      readonly kind: "clawback";
+      readonly actionKind: "clawback";
+      readonly allowPayments: true;
+      readonly request: BuildClawbackTxInput;
+    })
   | (BaseExecutionRequest & {
       readonly kind: "offer";
       readonly actionKind: "offer";
@@ -694,7 +703,7 @@ function assertRecognizedStatusAction(
       allowed = status === "unknown" && action === "none";
       break;
     case "clawback":
-      allowed = status === "unknown" && action === "none";
+      allowed = status === "missing" && action === "clawback";
       break;
     case "offer":
       allowed = (status === "missing" || status === "drifted") && action === "offer" ||
@@ -1096,8 +1105,19 @@ function mapStep(
   assertRecognizedStatusAction(step, reconciled);
 
   switch (step.kind) {
-    case "clawback":
-      return fail("NOT_EXECUTABLE", "Clawback execution requires verified attempt evidence.", step);
+    case "clawback": {
+      if (context.allowPayments !== true) return fail("PAYMENT_OPT_IN_REQUIRED", "Clawbacks require payment authorization.", step);
+      assertConsistentAction(step, reconciled, "clawback");
+      if (!context.authorizedClawbackSteps?.has(step.id)) {
+        return fail("NOT_EXECUTABLE", "Clawback requires verified attempt-history authorization.", step);
+      }
+      const intent = resolveClawbackIntent(step, context.addresses, context.predictedClaimableBalanceIds ?? new Map());
+      if (intent === undefined) return fail("NOT_EXECUTABLE", "Clawback target is unresolved.", step);
+      const request: BuildClawbackTxInput = { ...intent, network: context.network, ...options,
+        sourceAccount: resolveSourceAccount(context, step, step.clawback.issuer, "clawback issuer", allocation) };
+      return withStepMetadata([{ stepId: step.id, path: step.path, kind: "clawback",
+        actionKind: "clawback", allowPayments: true, request }]);
+    }
     case "offer": {
       if (context.allowPayments !== true) {
         return fail("PAYMENT_OPT_IN_REQUIRED", "Offers require explicit payment authorization.", step);

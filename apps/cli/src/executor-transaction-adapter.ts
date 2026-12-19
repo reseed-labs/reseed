@@ -57,6 +57,8 @@ import {
 } from "@reseed/core";
 import {
   buildOfferTransaction,
+  buildClawbackTransaction,
+  type ClawbackOperationInput,
   assertNotMainnetPassphrase,
   assertSupportedNetworkName,
   buildBumpSequenceTransaction,
@@ -86,6 +88,7 @@ import {
 } from "@reseed/stellar";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
+import { clawbackFingerprint, type ClawbackExecutionEvidence } from "./clawback-evidence.js";
 import { fingerprintOfferTerms, type OfferExecutionEvidence } from "./offer-evidence.js";
 import {
   applySetOptionsPayload,
@@ -200,6 +203,7 @@ type LocatedDecision =
 
 export interface ExecutorTransactionAdapterDeps {
   readonly offerEvidence?: OfferExecutionEvidence;
+  readonly clawbackEvidence?: ClawbackExecutionEvidence;
   /** MUST match `plan.network`; cross-checked at construction. */
   readonly network: SupportedNetwork;
   /** Full execution plan (required by the mapper for payment identity binding). */
@@ -345,7 +349,7 @@ export function deriveNonPaymentAttemptIdentity(input: {
   ]);
   const occurrenceId = sha256Hex("reseed-nonpayment-occurrence-v2", [
     logicalIntentId,
-    ...(input.step.kind === "offer" ? ["offer-alias"] : [
+    ...(input.step.kind === "offer" ? ["offer-alias"] : input.step.kind === "clawback" ? ["clawback-alias"] : [
       input.step.path, String(input.step.declarationIndex),
     ]),
   ]);
@@ -353,6 +357,13 @@ export function deriveNonPaymentAttemptIdentity(input: {
     input.built.operationSourceAccount ??
     request.request.operationSource ??
     input.built.sourceAccount;
+  if (request.kind === "clawback") {
+    if (input.step.kind !== "clawback" || effectiveOperationSource !== input.built.sourceAccount) {
+      return adapterFail("UNSUPPORTED_OPERATION", "Clawback source must match the issuer.");
+    }
+    return { logicalIntentId, occurrenceId,
+      payloadFingerprint: clawbackFingerprint(input.network, input.step.clawback.alias, input.built.sourceAccount, request.request) };
+  }
   if (request.kind === "offer") {
     if (input.step.kind !== "offer" || effectiveOperationSource !== input.built.sourceAccount) {
       return adapterFail("UNSUPPORTED_OPERATION", "Offer source must match the recorded seller.");
@@ -846,6 +857,8 @@ async function buildMappedRequest(
       return buildPathPaymentStrictSendTransaction(request.request);
     case "pathPaymentStrictReceive":
       return buildPathPaymentStrictReceiveTransaction(request.request);
+    case "clawback":
+      return buildClawbackTransaction(request.request);
     case "offer":
       return buildOfferTransaction(request.request);
     case "setTrustLineFlags":
@@ -987,6 +1000,7 @@ export function createExecutorTransactionPortAdapter(
         ? { rpcSourceAccountProvider: deps.rpcSourceAccountProvider }
         : {}),
       allowPayments: input.allowPayments,
+      ...(deps.clawbackEvidence !== undefined ? { authorizedClawbackSteps: deps.clawbackEvidence.authorizedClawbackSteps } : {}),
       ...(deps.offerEvidence !== undefined ? {
         authorizedOfferCreates: deps.offerEvidence.authorizedOfferCreates,
         verifiedOfferResults: deps.offerEvidence.verifiedOfferTargets,
@@ -1061,6 +1075,7 @@ export function createExecutorTransactionPortAdapter(
     /** True for path payments: value-moving, opt-in gated at submission. */
     readonly pathPayment?: true;
     readonly offer?: { readonly targetId?: string };
+    readonly clawback?: ClawbackOperationInput;
   }
   const signedTransactionByPrepared = new WeakMap<
     ExecutorPreparedTransaction,
@@ -1465,6 +1480,7 @@ export function createExecutorTransactionPortAdapter(
         request.kind === "pathPaymentStrictReceive"
           ? { pathPayment: true as const }
           : {}),
+        ...(request.kind === "clawback" ? { clawback: request.request } : {}),
         ...(request.kind === "offer" ? { offer: {
           ...(request.request.kind !== "createPassiveSellOffer" && request.request.offerId !== "0"
             ? { targetId: request.request.offerId } : {}),
@@ -1511,7 +1527,7 @@ export function createExecutorTransactionPortAdapter(
       try {
         await assertLiveNetwork(rpcClient);
         if (
-          (record.paymentDetails !== undefined || record.pathPayment === true || record.offer !== undefined) &&
+          (record.paymentDetails !== undefined || record.pathPayment === true || record.offer !== undefined || record.clawback !== undefined) &&
           !input.allowPayments
         ) {
           adapterFail(
@@ -1519,6 +1535,23 @@ export function createExecutorTransactionPortAdapter(
             "Payment submission requires explicit allowPayments.",
             { blockedBasis: "payment_opt_in_required" },
           );
+        }
+        if (record.clawback !== undefined) {
+          const intent = record.clawback;
+          if (intent.kind === "clawback") {
+            const entry = await rpcClient.getTrustlineEntry?.(intent.from, intent.asset);
+            if (entry === undefined || entry === null || (entry.flags & 4) === 0 ||
+                entry.asset.type !== "issued" || entry.asset.issuer !== record.sourceAccount ||
+                entry.asset.code !== intent.asset.code || entry.accountId !== intent.from) {
+              adapterFail("SUBMISSION_BLOCKED", "Clawback trustline is unavailable or not clawback-enabled.");
+            }
+          } else {
+            const entry = await rpcClient.getClaimableBalance?.(intent.balanceIdHex);
+            if (entry === undefined || entry === null || entry.balanceIdHex !== intent.balanceIdHex ||
+                entry.asset.type !== "issued" || entry.asset.issuer !== record.sourceAccount || ((entry.flags ?? 0) & 1) === 0) {
+              adapterFail("SUBMISSION_BLOCKED", "Clawback balance is unavailable or not clawback-enabled for this issuer.");
+            }
+          }
         }
         if (record.offer?.targetId !== undefined) {
           const target = await rpcClient.getOffer?.(record.sourceAccount, record.offer.targetId);
@@ -1540,6 +1573,15 @@ export function createExecutorTransactionPortAdapter(
                 attempt.logicalIntentId === identity.logicalIntentId &&
                 attempt.occurrenceId === identity.occurrenceId,
             );
+            if (record.clawback !== undefined && (
+                !deps.clawbackEvidence?.authorizedClawbackSteps.has(input.prepared.stepId) ||
+                history.attempts.some((attempt) => attempt.stepKind === "clawback" &&
+                  (attempt.stepId === input.prepared.stepId ||
+                    attempt.sourceAccount === record.sourceAccount && deps.plan.stepById[attempt.stepId] === undefined))
+              )) {
+              return { result: { ok: false as const, blockedBasis: "prior_attempt_blocking",
+                message: "Clawback submission requires current attempt-history authorization." } };
+            }
             if (record.offer !== undefined && (
               !deps.offerEvidence?.authorizedOfferSteps.has(input.prepared.stepId) ||
               sameIdentity.some((attempt) => attempt.stage === "terminal_failure") &&

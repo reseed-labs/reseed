@@ -49,6 +49,7 @@ import {
 } from "./executor-transaction-adapter.js";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
 import { derivePaymentIdentitiesByStepId } from "./execution-requests.js";
+import type { ClawbackExecutionEvidence } from "./clawback-evidence.js";
 import type { OfferExecutionEvidence } from "./offer-evidence.js";
 import {
   executeScheduledPlan,
@@ -71,6 +72,7 @@ export class ExecutorCompositionError extends Error {
 
 export interface ExecutorCompositionInput {
   readonly offerEvidence?: OfferExecutionEvidence;
+  readonly clawbackEvidence?: ClawbackExecutionEvidence;
   readonly plan: ExecutionPlan;
   /** Reconciled view of `plan`; every plan step must be represented. */
   readonly reconciliation: ExecutorReconciliationView;
@@ -160,6 +162,7 @@ export function createExecutorComposition(
     rpcSourceAccountProvider: input.rpcClient,
     paymentIdentities,
     ...(input.offerEvidence !== undefined ? { offerEvidence: input.offerEvidence } : {}),
+    ...(input.clawbackEvidence !== undefined ? { clawbackEvidence: input.clawbackEvidence } : {}),
     evidenceStore: input.evidenceStore,
     rpcClient: input.rpcClient,
     deliberatePaymentReauthorization: input.policy.deliberatePaymentReauthorization,
@@ -185,6 +188,7 @@ export function createExecutorComposition(
       plan: input.plan,
       reconciliation: input.reconciliation,
       paymentIdentities,
+      ...(input.clawbackEvidence !== undefined ? { authorizedClawbackSteps: input.clawbackEvidence.authorizedClawbackSteps } : {}),
       ...(input.offerEvidence !== undefined ? { authorizedOfferSteps: input.offerEvidence.authorizedOfferSteps } : {}),
       policy: input.policy,
       transactionPort,

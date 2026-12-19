@@ -177,7 +177,8 @@
     "sanitizeErrorCause",
     "sanitizeErrorMessage",
     "signTransactionInMemory",
-    "validateFriendbotUrl"
+    "validateFriendbotUrl",
+    "verifyClawbackEvidence"
   ],
   "@reseed/core": [
     "AccountOptionsPlanStep",
@@ -194,6 +195,7 @@
     "CORE_PACKAGE_BOUNDARY",
     "ClaimableBalancePlanStep",
     "ClaimableClaimPlanStep",
+    "ClawbackPlanStep",
     "DataEntryPlanStep",
     "DeclaredSymbol",
     "DifferentialSetOptionsOperation",

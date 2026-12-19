@@ -91,6 +91,7 @@ export {
   type BumpSequencePlanStep,
   type ClaimableBalancePlanStep,
   type ClaimableClaimPlanStep,
+  type ClawbackPlanStep,
   type DataEntryPlanStep,
   type PaymentPlanStep,
   type OfferPlanStep,

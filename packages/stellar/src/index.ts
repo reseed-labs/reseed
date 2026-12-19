@@ -199,3 +199,5 @@ export {
   type TransactionObservationResult,
   type TransactionSignerInput,
 } from "./signing.js";
+
+export { verifyClawbackEvidence } from "./clawback-evidence.js";

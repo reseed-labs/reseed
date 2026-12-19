@@ -956,6 +956,12 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
         deps.push(assetNodeId(clawback.resolvedAsset.alias));
         const trustline = activeTrustlineIdByHolderAsset.get(`${clawback.from}->${clawback.resolvedAsset.canonicalIdentity}`);
         if (trustline !== undefined) deps.push(trustline);
+        for (const payment of canonical.payments) {
+          if (payment.to === clawback.from && payment.resolvedAsset.kind === "issued" &&
+              payment.resolvedAsset.asset.canonicalIdentity === clawback.resolvedAsset.canonicalIdentity) {
+            deps.push(paymentNodeId(payment.index));
+          }
+        }
       }
     } else if (clawback.resolvedBalance?.kind === "claimableBalance") {
       deps.push(claimableBalanceNodeId(clawback.resolvedBalance.index));
