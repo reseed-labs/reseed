@@ -205,6 +205,7 @@ function reconciledView(plan: ExecutionPlan): readonly ReconciledPlanStep[] {
       case "bumpSequence":
       case "trustlineFlags":
         return reconciled(step, "present", "none");
+      case "offer":
       case "pathPayment":
         return reconciled(step, "unknown", "none");
     }
@@ -303,7 +304,7 @@ function ledgerEntry(
     type: "account",
     accountId,
     balanceStroops: "1000000",
-    sequence: "10",
+    sequence: TEST_SEQUENCES.get(accountId) ?? "10",
     numSubEntries: 0,
     inflationDest: null,
     flags: 0,
@@ -1004,7 +1005,7 @@ describe("executor transaction port adapter", () => {
 
   it("cannot map altered data from a forged step passed to prepare or prepareRequests", async () => {
     const plan = buildDerivedPlan();
-    const adapter = makeAdapter(plan);
+    const adapter = makeAdapter(plan, { timeoutSeconds: 0 });
     const canonicalPayment = getStep(plan, "payment:0");
     if (canonicalPayment.kind !== "payment") {
       throw new Error("Expected payment step.");
@@ -1037,7 +1038,7 @@ describe("executor transaction port adapter", () => {
       step: forgedPayment,
       allowPayments: true,
     });
-    const canonicalPrepared = await makeAdapter(plan).prepare({
+    const canonicalPrepared = await makeAdapter(plan, { timeoutSeconds: 0 }).prepare({
       step: canonicalPayment,
       allowPayments: true,
     });

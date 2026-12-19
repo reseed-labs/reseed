@@ -1544,6 +1544,41 @@ function decisionsById(decisions: readonly ExecutorStepDecision[]): Map<string, 
 }
 
 describe("deterministic wave scheduling", () => {
+  it("blocks offer actions until attempt-history scheduling is available", () => {
+    const plan = validateAndBuildExecutionPlan({
+      version: 2, network: "testnet",
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+      accounts: [{ alias: "seller", source: "derived" }, { alias: "issuer", source: "derived" }],
+      assets: [{ alias: "usd", code: "USD", issuer: "issuer" }],
+      trustlines: [{ account: "seller", asset: "usd" }],
+      offers: [{ alias: "sale", type: "manageSellOffer", seller: "seller", selling: "native",
+        buying: "usd", amount: "1", price: { numerator: "2", denominator: "1" }, offerId: "0" }],
+    });
+    const steps = allPresent(plan).map((item) => item.step.kind === "offer"
+      ? reconciledView(item.step, "missing", "offer")
+      : item);
+    const result = scheduleExecutionWaves({
+      plan, reconciliation: { network: plan.network, steps },
+      policy: { allowPayments: true, deliberatePaymentReauthorization: false, authorizedUnmatchedPaymentHistories: [] },
+    });
+    expect(result.preflight).toBe("abort");
+    expect(result.decisions.find((decision) => decision.stepKind === "offer")).toMatchObject({
+      disposition: "blocked", blockReason: "EXECUTOR_UNACTIONABLE_RESOURCE",
+    });
+    const authorized = scheduleExecutionWaves({
+      plan, reconciliation: { network: plan.network, steps },
+      authorizedOfferSteps: new Set(["offer:sale"]),
+      policy: { allowPayments: true, deliberatePaymentReauthorization: false, authorizedUnmatchedPaymentHistories: [] },
+    });
+    expect(authorized.decisions.find((decision) => decision.stepKind === "offer")?.disposition).toBe("execute");
+    const noOptIn = scheduleExecutionWaves({
+      plan, reconciliation: { network: plan.network, steps },
+      authorizedOfferSteps: new Set(["offer:sale"]),
+      policy: { allowPayments: false, deliberatePaymentReauthorization: false, authorizedUnmatchedPaymentHistories: [] },
+    });
+    expect(noOptIn.decisions.find((decision) => decision.stepKind === "offer")?.disposition).toBe("blocked");
+  });
+
   it("is deterministic, skips present and derived resources, and keeps plan order within a wave", () => {
     const plan = buildSchedulerPlan();
     const reconciliationSteps = allPresent(plan).map((reconciled) => {

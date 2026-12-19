@@ -577,6 +577,7 @@ export const EXECUTOR_STEP_KINDS = [
   "bumpSequence",
   "trustlineFlags",
   "pathPayment",
+  "offer",
 ] as const satisfies readonly ExecutionPlanStepKind[];
 
 export const EXECUTOR_ACTION_KINDS = [
@@ -591,6 +592,7 @@ export const EXECUTOR_ACTION_KINDS = [
   "bumpSequence",
   "setTrustlineFlags",
   "pathPayment",
+  "offer",
 ] as const;
 
 export type ExecutorActionKind = (typeof EXECUTOR_ACTION_KINDS)[number];
@@ -625,6 +627,10 @@ export interface TransactionAttemptEvidence {
   readonly sourceAccount: string;
   readonly sourceAlias?: string;
   readonly targetAddress?: string;
+  /** Predicted from the signed create transaction source, sequence and operation index. */
+  readonly claimableBalanceIdHex?: string;
+  /** Ledger close time of a confirmed creation, in Unix seconds. */
+  readonly claimableCreatedAt?: number;
   readonly transactionSequence: string;
   readonly operationTypes: readonly string[];
   readonly outcome?: ExecutorTransactionOutcome;
@@ -1084,6 +1090,8 @@ function parseAttemptRecord(
     "sourceAccount",
     "sourceAlias",
     "targetAddress",
+    "claimableBalanceIdHex",
+    "claimableCreatedAt",
     "transactionSequence",
     "operationTypes",
     "outcome",
@@ -1121,6 +1129,16 @@ function parseAttemptRecord(
   const sourceAccount = readRequiredString(raw, "sourceAccount", path, issues);
   const sourceAlias = readOptionalString(raw, "sourceAlias", path, issues);
   const targetAddress = readOptionalString(raw, "targetAddress", path, issues);
+  const claimableBalanceIdHex = readOptionalString(raw, "claimableBalanceIdHex", path, issues);
+  if (claimableBalanceIdHex !== undefined &&
+      (!/^00000000[0-9a-f]{64}$/.test(claimableBalanceIdHex) || stepKind !== "claimableBalance" ||
+        actionKind !== "createClaimableBalance")) {
+    pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.claimableBalanceIdHex`, "Invalid claimable balance identity.");
+  }
+  const claimableCreatedAt = readOptionalNonNegativeInteger(raw, "claimableCreatedAt", path, issues);
+  if (claimableCreatedAt !== undefined && (claimableCreatedAt === 0 || stepKind !== "claimableBalance" || stage !== "success")) {
+    pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.claimableCreatedAt`, "Creation time requires a successful claimable balance creation.");
+  }
   const transactionSequence = readRequiredString(raw, "transactionSequence", path, issues);
   const resultCode = readOptionalString(raw, "resultCode", path, issues);
   const recordedAt = readRequiredString(raw, "recordedAt", path, issues);
@@ -1202,6 +1220,9 @@ function parseAttemptRecord(
   if (stepKind !== undefined && stepKind !== "payment" && payment !== undefined) {
     pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.payment`, "Only payment attempts may carry payment evidence details.");
   }
+  if (stepKind !== undefined && actionKind !== undefined && (stepKind === "offer") !== (actionKind === "offer")) {
+    pushHistoryIssue(issues, "INVALID_ATTEMPT_RECORD", `${path}.actionKind`, "Offer attempts require an offer step and action.");
+  }
 
   if (
     issues.length > startIssueCount ||
@@ -1262,6 +1283,8 @@ function parseAttemptRecord(
     sourceAccount,
     ...(sourceAlias !== undefined ? { sourceAlias } : {}),
     ...(targetAddress !== undefined ? { targetAddress } : {}),
+    ...(claimableBalanceIdHex !== undefined ? { claimableBalanceIdHex } : {}),
+    ...(claimableCreatedAt !== undefined ? { claimableCreatedAt } : {}),
     transactionSequence,
     operationTypes,
     ...(outcome !== undefined ? { outcome } : {}),
@@ -1516,6 +1539,7 @@ export interface AttemptTransitionIssue {
 }
 
 export interface AttemptTransitionInput {
+  readonly claimableCreatedAt?: number;
   readonly stage: ExecutorAttemptStage;
   readonly outcome?: ExecutorTransactionOutcome;
   readonly sendStatus?: ExecutorSendStatus;
@@ -1609,6 +1633,7 @@ export function transitionAttempt(
   }
   const next: TransactionAttemptEvidence = {
     ...base,
+    ...(input.claimableCreatedAt !== undefined ? { claimableCreatedAt: input.claimableCreatedAt } : {}),
     stage: input.stage,
     pollAttempts: input.pollAttempts,
     updatedAt: input.updatedAt,
@@ -1620,6 +1645,11 @@ export function transitionAttempt(
     ...(input.latestLedger !== undefined ? { latestLedger: input.latestLedger } : {}),
   };
 
+  if (input.claimableCreatedAt !== undefined &&
+      (!Number.isSafeInteger(input.claimableCreatedAt) || input.claimableCreatedAt <= 0 ||
+        current.stepKind !== "claimableBalance" || input.stage !== "success")) {
+    issues.push({ code: "INVALID_STAGE_EVIDENCE", message: "Creation time requires a successful claimable balance creation." });
+  }
   for (const message of collectStageEvidenceIssues(next)) {
     issues.push({ code: "INVALID_STAGE_EVIDENCE", message });
   }
@@ -1912,6 +1942,8 @@ export interface ExecutorReconciliationView {
 }
 
 export interface ScheduleExecutionWavesInput {
+  /** Offer steps authorized by the caller after validating attempt history. */
+  readonly authorizedOfferSteps?: ReadonlySet<string>;
   readonly plan: ExecutionPlan;
   readonly reconciliation: ExecutorReconciliationView;
   /**
@@ -2128,6 +2160,24 @@ export function scheduleExecutionWaves(
       continue;
     }
 
+    if (step.kind === "offer" && reconciled.action.kind !== "none" &&
+        (!input.authorizedOfferSteps?.has(step.id) || !input.policy.allowPayments ||
+          reconciled.action.kind !== "offer")) {
+      // Offer requests require attempt-history authorization before execution.
+      // Reject caller-supplied actions without authorization and payment opt-in.
+      diagnostics.push(createExecutorDiagnostic(
+        "EXECUTOR_UNACTIONABLE_RESOURCE", "error",
+        `Offer step "${step.id}" requires offer attempt-history scheduling before mutation.`,
+        { stepId: step.id, path: step.path, blocksRun: true },
+      ));
+      decisions.push({
+        stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
+        actionKind: reconciled.action.kind, disposition: "blocked",
+        blockReason: "EXECUTOR_UNACTIONABLE_RESOURCE",
+      });
+      continue;
+    }
+
     if (step.kind === "pathPayment") {
       // Payment-family (ADR-0011 D3): value-moving, but no three-part payment
       // identity is required. Without opt-in the step is blocked (not
@@ -2250,7 +2300,7 @@ export function scheduleExecutionWaves(
       continue;
     }
 
-    if (reconciled.action.kind === "payment") {
+    if (reconciled.action.kind === "payment" || reconciled.action.kind === "offer" && step.kind !== "offer") {
       diagnostics.push(
         createExecutorDiagnostic(
           "EXECUTOR_INCONSISTENT_INPUT",

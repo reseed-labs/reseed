@@ -22,6 +22,7 @@ import {
   type ResolvedClaimableClaim,
   type ResolvedIssuedAsset,
   type ResolvedManifest,
+  type ResolvedOffer,
   type ResolvedPathPayment,
   type ResolvedPayment,
   type ResolvedSacDeclaration,
@@ -40,6 +41,7 @@ export type ExecutionPlanStepKind =
   | "sac"
   | "payment"
   | "pathPayment"
+  | "offer"
   | "claimableBalance"
   | "claimableClaim";
 
@@ -54,6 +56,7 @@ const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
   sac: 7,
   payment: 8,
   pathPayment: 9,
+  offer: 12,
   claimableBalance: 10,
   claimableClaim: 11,
 };
@@ -140,6 +143,16 @@ export interface PathPaymentPlanStep {
   readonly pathPayment: ResolvedPathPayment;
 }
 
+export interface OfferPlanStep {
+  readonly id: string;
+  readonly kind: "offer";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly offer: ResolvedOffer;
+}
+
 export interface ClaimableBalancePlanStep {
   readonly id: string;
   readonly kind: "claimableBalance";
@@ -189,6 +202,7 @@ export type ExecutionPlanStep =
   | SacPlanStep
   | PaymentPlanStep
   | PathPaymentPlanStep
+  | OfferPlanStep
   | ClaimableBalancePlanStep
   | ClaimableClaimPlanStep
   | BumpSequencePlanStep
@@ -230,6 +244,7 @@ type DraftStep = (
   | Omit<SacPlanStep, "wave" | "dependsOn">
   | Omit<PaymentPlanStep, "wave" | "dependsOn">
   | Omit<PathPaymentPlanStep, "wave" | "dependsOn">
+  | Omit<OfferPlanStep, "wave" | "dependsOn">
 ) & {
   readonly rawDeps: readonly string[];
 };
@@ -240,6 +255,11 @@ function finalizePlanStep(
   wave: number,
 ): ExecutionPlanStep {
   switch (draft.kind) {
+    case "offer":
+      return {
+        id: draft.id, kind: draft.kind, path: draft.path,
+        declarationIndex: draft.declarationIndex, dependsOn, wave, offer: draft.offer,
+      };
     case "account":
       return {
         id: draft.id,
@@ -393,6 +413,10 @@ export function pathPaymentNodeId(index: number): string {
   return `path-payment:${String(index)}`;
 }
 
+export function offerNodeId(alias: string): string {
+  return `offer:${alias}`;
+}
+
 export function dataEntryNodeId(index: number): string {
   return `data:${String(index)}`;
 }
@@ -472,6 +496,59 @@ function findDeterministicCycle(
     }
   }
   return [];
+}
+
+type DownstreamThreshold = "low" | "medium";
+
+// Stellar checks the envelope source at low, then the operation source
+// at the category below. Reseed uses the same source for both.
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/signatures-multisig
+function operationSource(
+  step: ExecutionPlanStep,
+  firstAccount: string | undefined,
+): readonly [string | undefined, DownstreamThreshold] | undefined {
+  switch (step.kind) {
+    case "account":
+      return step.account.funding?.method === "createAccount"
+        ? [step.account.funding.from, "medium"] : undefined;
+    case "accountOptions":
+    case "asset":
+      return undefined;
+    case "bumpSequence": return [step.bump.account, "low"];
+    case "trustlineFlags": return [step.change.issuer, "low"];
+    case "claimableClaim": return [step.claim.claimant, "low"];
+    case "trustline": return [step.trustline.account, "medium"];
+    case "dataEntry": return [step.entry.account, "medium"];
+    case "payment": return [step.payment.from, "medium"];
+    case "pathPayment": return [step.pathPayment.from, "medium"];
+    case "offer": return [step.offer.seller, "medium"];
+    case "sac": return [step.sac.source ?? firstAccount, "medium"];
+    case "claimableBalance": return [firstAccount, "medium"];
+  }
+}
+
+/** Match executor order (ascending wave, then stable plan order within a wave). */
+export function downstreamAuthorizationRequirements(
+  plan: Pick<ExecutionPlan, "steps" | "manifest">,
+): readonly {
+  readonly options: AccountOptionsPlanStep;
+  readonly step: ExecutionPlanStep;
+  readonly category: DownstreamThreshold;
+}[] {
+  const prior = new Map<string, AccountOptionsPlanStep>();
+  const requirements = [];
+  for (const step of [...plan.steps].sort((a, b) => a.wave - b.wave)) {
+    if (step.kind === "accountOptions") {
+      prior.set(step.accountAlias, step);
+      continue;
+    }
+    const source = operationSource(step, plan.manifest.accounts[0]?.alias);
+    if (source === undefined || source[0] === undefined) continue;
+    const options = prior.get(source[0]);
+    if (options !== undefined) requirements.push({ options, step, category: source[1] });
+  }
+  return requirements;
 }
 
 function isRecordLike(value: unknown): value is Record<string, unknown> {
@@ -775,6 +852,32 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
     });
   }
 
+  // Offer assets and seller trustlines must exist before the operation can execute.
+  for (const offer of canonical.offers) {
+    const path = `offers[${String(offer.index)}]`;
+    const deps = [accountNodeId(offer.seller)];
+    for (const field of ["selling", "buying"] as const) {
+      const ref = field === "selling" ? offer.resolvedSelling : offer.resolvedBuying;
+      if (ref.kind !== "issued") continue;
+      const asset = ref.asset;
+      deps.push(assetNodeId(asset.alias));
+      if (offer.seller === asset.issuer) continue;
+      const trustline = activeTrustlineIdByHolderAsset.get(`${offer.seller}->${asset.canonicalIdentity}`);
+      if (trustline === undefined) {
+        prerequisiteDiagnostics.push(createPlanDiagnostic(
+          "PLAN_MISSING_DEPENDENCY", `${path}.${field}`,
+          `Offer seller "${offer.seller}" must declare an active trustline for "${asset.alias}".`,
+        ));
+      } else {
+        deps.push(trustline);
+      }
+    }
+    draftSteps.push({
+      id: offerNodeId(offer.alias), kind: "offer", path,
+      declarationIndex: offer.index, rawDeps: deps, offer,
+    });
+  }
+
   // 6. Data entries depend on their target account (creation/funding first).
   for (const entry of canonical.dataEntries) {
     draftSteps.push({
@@ -822,83 +925,6 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
       rawDeps: claimDeps,
       claim,
     });
-  }
-
-  // 9. Downstream lockout guard (ADR-0010 D4.2): accountOptions execute in an
-  // earlier wave than the steps sourced by the same account, so a manifest
-  // whose declared resulting signer set cannot reach a declared threshold
-  // category needed downstream would strand those steps. The guard is
-  // provable-only: it fires only when masterWeight and the relevant
-  // threshold category are both declared, using an upper bound on protocol
-  // reachable weight (desired master + every declared positive signer
-  // weight, all signer types — matching the reconciler's protocol tier).
-  // Targets reachable only via non-ed25519 signers are protocol-valid; the
-  // Reseed-signable limitation is surfaced at reconciliation
-  // (NON_ED25519_AUTHORIZATION_REQUIRED) and enforced fail-closed by the
-  // sequential authorization simulation in the execution layer.
-  const firstAccountAlias = canonical.accounts[0]?.alias;
-  const downstreamSources = new Map<string, Set<"low" | "medium">>();
-  const noteDownstreamSource = (alias: string | undefined, category: "low" | "medium") => {
-    if (alias === undefined) {
-      return;
-    }
-    const categories = downstreamSources.get(alias) ?? new Set<"low" | "medium">();
-    categories.add(category);
-    downstreamSources.set(alias, categories);
-  };
-  for (const trustline of canonical.trustlines) {
-    noteDownstreamSource(trustline.account, "medium");
-  }
-  for (const payment of canonical.payments) {
-    noteDownstreamSource(payment.from, "medium");
-  }
-  for (const sac of canonical.sacs) {
-    noteDownstreamSource(sac.source ?? firstAccountAlias, "medium");
-  }
-  for (const entry of canonical.dataEntries) {
-    noteDownstreamSource(entry.account, "medium");
-  }
-  if (canonical.claimableBalances.length > 0) {
-    noteDownstreamSource(firstAccountAlias, "medium");
-  }
-  for (const claim of canonical.claimableClaims) {
-    noteDownstreamSource(claim.claimant, "low");
-  }
-
-  for (const account of canonical.accounts) {
-    const thresholds = account.options?.thresholds;
-    if (thresholds?.masterWeight === undefined) {
-      continue;
-    }
-    const categories = downstreamSources.get(account.alias);
-    if (categories === undefined) {
-      continue;
-    }
-    let required: number | undefined;
-    for (const category of categories) {
-      const declared = category === "low" ? thresholds.low : thresholds.medium;
-      if (declared !== undefined) {
-        required = required === undefined ? declared : Math.max(required, declared);
-      }
-    }
-    if (required === undefined) {
-      continue;
-    }
-    let reachableUpperBound = thresholds.masterWeight;
-    for (const signer of account.options?.signers ?? []) {
-      if (signer.weight > 0) {
-        reachableUpperBound += signer.weight;
-      }
-    }
-    if (reachableUpperBound < required) {
-      prerequisiteDiagnostics.push(
-        createPlanDiagnostic(
-          "PLAN_INVALID_INPUT",
-          `accounts[${String(account.index)}].options.thresholds`,
-          `SIGNER_LOCKOUT_RISK: account "${account.alias}" downstream operations require weight ${String(required)} but the declared resulting signer set reaches at most ${String(reachableUpperBound)} (master ${String(thresholds.masterWeight)} + declared signers of all types); applying these options would strand downstream steps.`,
-        ),
-      );
-    }
   }
 
   if (prerequisiteDiagnostics.length > 0) {
@@ -1008,6 +1034,29 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
     };
   }
 
+  // ADR-0010 D4.2. Check the declared set only. Unlisted signer weights
+  // and the keys available locally are unknown until ledger observation.
+  const requiredBySource = new Map<AccountOptionsPlanStep, number>();
+  const requirements = downstreamAuthorizationRequirements({ steps: orderedSteps, manifest: resolved.manifest });
+  for (const { options, category } of requirements) {
+    const thresholds = options.options.thresholds;
+    if (thresholds?.masterWeight === undefined) continue;
+    const required = Math.max(thresholds.low ?? 0, thresholds[category] ?? 0);
+    requiredBySource.set(options, Math.max(requiredBySource.get(options) ?? 0, required));
+  }
+  for (const [step, required] of requiredBySource) {
+    const master = step.options.thresholds?.masterWeight ?? 0;
+    const declared = (step.options.signers ?? []).reduce((total, signer) => total + signer.weight, master);
+    if (declared < required) {
+      diagnostics.push(createPlanDiagnostic(
+        "PLAN_INVALID_INPUT",
+        `${step.path}.thresholds`,
+        `SIGNER_LOCKOUT_RISK: account "${step.accountAlias}" downstream operations require weight ${String(required)} but the declared master and signers reach only ${String(declared)}. Check the declared thresholds and signer weights.`,
+      ));
+    }
+  }
+  if (diagnostics.length > 0) return { ok: false, diagnostics };
+
   const stepById: Record<string, ExecutionPlanStep> = {};
   let maxWave = -1;
   for (const step of orderedSteps) {
@@ -1033,7 +1082,7 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
 /**
  * Validates, resolves, and builds a deterministic {@link ExecutionPlan} from a
  * raw manifest payload, throwing {@link ManifestValidationError} on schema/reference
- * errors or {@link PlanBuildError} on DAG dependency errors.
+ * errors or {@link PlanBuildError} on unsupported resources or DAG dependency errors.
  */
 export function validateAndBuildExecutionPlan(rawManifest: unknown): ExecutionPlan {
   const resolved = validateAndResolveManifest(rawManifest);

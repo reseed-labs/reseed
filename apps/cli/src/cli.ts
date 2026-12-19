@@ -1,9 +1,20 @@
+import { constants as fsConstants } from "node:fs";
+import { open, realpath } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   buildExecutionPlan,
+  buildExecutionReport,
+  type ExecutionReport,
+  buildExecutionPlanPreview,
+  compareExecutionPlans,
+  validateAndBuildExecutionPlan,
+  buildEvidenceRecoveryReport,
   inspectNetworkForReset,
   isUnresolvedAttemptStage,
   reconcileExecutionPlan,
   resolveManifestReferences,
+  resolveProjectProfile,
+  ProjectResolutionError,
   validateManifestSchema,
   type ExecutionPlan,
   type LedgerCheckpoint,
@@ -24,6 +35,7 @@ import {
   NetworkMismatchError,
   StellarRpcClient,
   assertNotMainnetPassphrase,
+  assertNetworkPassphraseMatches,
   assertSupportedNetworkName,
   getExpectedPassphrase,
   isSupportedNetworkName,
@@ -48,7 +60,13 @@ import {
   type ExecutorEvidenceStore,
 } from "./executor-evidence-store.js";
 import { ExecutionRequestMappingError } from "./execution-requests.js";
-import { ExecutorTransactionAdapterError } from "./executor-transaction-adapter.js";
+import { loadOfferExecutionEvidence, loadVerifiedOfferResults } from "./offer-evidence.js";
+import { createProjectDocumentReader } from "./project-files.js";
+import { checkRuntime, initializeProject } from "./project-tooling.js";
+import { recoverClaimableBalanceIds } from "./claimable-evidence.js";
+import { recordRecoveryObservations } from "./recovery-resolution.js";
+import { formatExecutionPlanPreview } from "./plan-preview.js";
+import { createExecutorTransactionPortAdapter, ExecutorTransactionAdapterError } from "./executor-transaction-adapter.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
 import { CLI_EXIT_CODES, type CliExitCode } from "./exit-codes.js";
 import {
@@ -160,6 +178,19 @@ async function derivePredictedIdsSafe(
   }
 }
 
+async function resolveClaimableIds(
+  plan: ExecutionPlan,
+  addresses: ReadonlyMap<string, string>,
+  rpcClient: CliRpcClient,
+  store?: ExecutorEvidenceStore,
+): ReturnType<typeof recoverClaimableBalanceIds> {
+  const predicted = await derivePredictedIdsSafe(plan, addresses, rpcClient);
+  if (store === undefined || !plan.steps.some((step) => step.kind === "claimableBalance")) {
+    return { ids: predicted, confirmed: new Set(), creationTimes: new Map() };
+  }
+  return recoverClaimableBalanceIds({ plan, addresses, predicted, history: await store.load() });
+}
+
 function defaultCreateRpcClient(network: SupportedNetwork, rpcUrl?: string): CliRpcClient {
   return new StellarRpcClient(network, rpcUrl !== undefined ? { rpcUrl } : {});
 }
@@ -171,6 +202,7 @@ function defaultCreateFriendbotClient(
 ): CliFriendbotClient {
   return new FriendbotClient(network, {
     rpcClient,
+    maxRetries: 0,
     ...(friendbotUrl !== undefined ? { friendbotUrl } : {}),
   });
 }
@@ -195,6 +227,7 @@ const VALUE_TAKING_FLAGS: ReadonlySet<string> = new Set([
   "--checkpoint",
   "--write-checkpoint",
   "--evidence-store",
+  "--profile",
 ]);
 
 /**
@@ -249,6 +282,14 @@ function toStructuredDiagnostics(
   }));
 }
 
+interface ReportContext {
+  readonly command: "apply" | "seed";
+  readonly startedAt: string;
+  readonly start: number;
+  report?: ExecutionReport;
+}
+const reportContexts = new WeakMap<CliIoStreams, ReportContext>();
+
 function emitOutput(
   io: CliIoStreams,
   json: boolean,
@@ -257,6 +298,16 @@ function emitOutput(
   isError: boolean,
   rootSeed?: string,
 ): void {
+  const context = reportContexts.get(io);
+  if (context !== undefined) {
+    const safe = sanitizeCliOutput(payload, rootSeed);
+    const record = safe !== null && typeof safe === "object" ? safe as Record<string, unknown> : {};
+    context.report = buildExecutionReport({ command: context.command, payload: safe, startedAt: context.startedAt,
+      completedAt: new Date().toISOString(), durationMs: performance.now() - context.start,
+      exitCode: typeof record["exitCode"] === "number" ? record["exitCode"] : 1 });
+    payload = { ...record, executionReport: context.report };
+    humanLines = [...humanLines, `Execution report: ${String(context.report.durationMs)}ms, exit ${String(context.report.exitCode)}.`];
+  }
   if (json) {
     const clean = sanitizeCliOutput(payload, rootSeed);
     io.stdout(JSON.stringify(clean, null, 2));
@@ -286,6 +337,9 @@ function hasRpcOrSeedError(report: ReconciliationReport): boolean {
 function mapCaughtErrorToCliError(err: unknown, rootSeed?: string): CliOperationError {
   if (err instanceof CliOperationError) {
     return err;
+  }
+  if (err instanceof ExecutorEvidenceStoreError) {
+    return new CliOperationError(CLI_EXIT_CODES.RPC_OR_IO_ERROR, err.code, err.message);
   }
   if (err instanceof MainnetRefusedError) {
     return new CliOperationError(
@@ -333,11 +387,64 @@ function createSafeRpcClient(
   return { client, ...(safeRpcUrl !== undefined ? { safeRpcUrl } : {}) };
 }
 
+/** Execute the CLI, optionally reserving a new report file before any side effects. */
+export async function runCli(
+  argv: readonly string[],
+  io: CliIoStreams = { stdout: (line) => { console.log(line); }, stderr: (line) => { console.error(line); } },
+  deps: CliRuntimeDeps = {},
+): Promise<CliExitCode> {
+  if (!argv.some((arg) => arg === "--report" || arg.startsWith("--report="))) return runCliInternal(argv, io, deps);
+  let parsed: ReturnType<typeof parseCliArgs>;
+  try { parsed = parseCliArgs(argv); } catch { return runCliInternal(argv, io, deps); }
+  if (parsed.kind !== "command" || (parsed.command !== "apply" && parsed.command !== "seed") || !parsed.reportPath) {
+    return runCliInternal(argv, io, deps);
+  }
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    const canonical = async (path: string): Promise<string> => {
+      const absolute = resolve(path);
+      try { return join(await realpath(dirname(absolute)), basename(absolute)); } catch { return absolute; }
+    };
+    const reportPath = await canonical(parsed.reportPath);
+    for (const path of [parsed.manifestPath, parsed.evidenceStorePath, parsed.checkpointPath, parsed.writeCheckpointPath]) {
+      if (path !== undefined && await canonical(path) === reportPath) throw new Error("Report path conflicts with an input.");
+    }
+    handle = await open(parsed.reportPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600);
+  } catch {
+    emitOutput(io, parsed.json, { ok: false, exitCode: CLI_EXIT_CODES.RPC_OR_IO_ERROR,
+      error: { code: "REPORT_CREATE_FAILED", message: "Report must be a new writable file." } },
+      ["Error [REPORT_CREATE_FAILED]: Report must be a new writable file."], true);
+    return CLI_EXIT_CODES.RPC_OR_IO_ERROR;
+  }
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const buffered: CliIoStreams = { stdout: (line) => stdout.push(line), stderr: (line) => stderr.push(line) };
+  const context: ReportContext = { command: parsed.command, startedAt: new Date().toISOString(), start: performance.now() };
+  reportContexts.set(buffered, context);
+  try {
+    const exit = await runCliInternal(argv, buffered, deps);
+    if (context.report === undefined) throw new Error("Report unavailable.");
+    await handle.writeFile(JSON.stringify(context.report, null, 2) + "\n");
+    await handle.sync();
+    stdout.forEach((line) => { io.stdout(line); });
+    stderr.forEach((line) => { io.stderr(line); });
+    return exit;
+  } catch {
+    emitOutput(io, parsed.json, { ok: false, exitCode: CLI_EXIT_CODES.RPC_OR_IO_ERROR,
+      error: { code: "REPORT_WRITE_FAILED", message: "Report writing failed. Execution may have occurred. Inspect the evidence store." } },
+      ["Error [REPORT_WRITE_FAILED]: Report writing failed. Execution may have occurred. Inspect the evidence store."], true);
+    return CLI_EXIT_CODES.RPC_OR_IO_ERROR;
+  } finally {
+    reportContexts.delete(buffered);
+    await handle.close();
+  }
+}
+
 /**
  * Executes the Reseed CLI (`validate`, `plan`, `seed`, `verify`) without mutating
  * global `process.exitCode` or leaking secrets, returning the stable documented exit code.
  */
-export async function runCli(
+async function runCliInternal(
   argv: readonly string[],
   io: CliIoStreams = {
     stdout: (line) => {
@@ -370,8 +477,92 @@ export async function runCli(
       return CLI_EXIT_CODES.SUCCESS;
     }
 
-    activeCommand = parsed.command;
     jsonRequested = parsed.json;
+    if (parsed.kind === "init") {
+      activeCommand = "init";
+      const files = await initializeProject(parsed.directory, parsed.network);
+      emitOutput(io, parsed.json, { ok: true, command: "init", exitCode: 0, network: parsed.network, files },
+        files.map((file) => `Created ${file}`), false);
+      return CLI_EXIT_CODES.SUCCESS;
+    }
+    if (parsed.kind === "doctor") {
+      activeCommand = "doctor";
+      const checks: { name: string; ok: boolean; detail: string }[] = [
+        { name: "node", ok: checkRuntime(), detail: `Node ${process.versions.node}; requires >=22.12.0.` },
+      ];
+      if (parsed.rpcUrl !== undefined && parsed.network !== undefined) {
+        try {
+          const { client } = createSafeRpcClient(createRpcClient, parsed.network, parsed.rpcUrl);
+          const network = await client.getNetwork();
+          assertNotMainnetPassphrase(network.passphrase);
+          assertNetworkPassphraseMatches(parsed.network, network.passphrase);
+          checks.push({ name: "rpc", ok: true, detail: "RPC network passphrase matches the selected network." });
+        } catch {
+          checks.push({ name: "rpc", ok: false, detail: "RPC unavailable or network verification failed." });
+        }
+      }
+      const exitCode = checks.every((check) => check.ok) ? CLI_EXIT_CODES.SUCCESS : CLI_EXIT_CODES.RPC_OR_IO_ERROR;
+      emitOutput(io, parsed.json, { ok: exitCode === 0, command: "doctor", exitCode, checks },
+        checks.map((check) => `${check.ok ? "OK" : "FAIL"} ${check.name}: ${check.detail}`), exitCode !== 0);
+      return exitCode;
+    }
+    activeCommand = parsed.command;
+
+    if (parsed.kind === "evidence") {
+      const store = createFilesystemExecutorEvidenceStore({
+        path: parsed.evidenceStorePath, network: parsed.network,
+      });
+      if (parsed.migrate) await store.migrateToV2();
+      let { format, history, funding } = await store.snapshot();
+      if (!format.exists) {
+        throw new CliOperationError(CLI_EXIT_CODES.RPC_OR_IO_ERROR, "STORE_MISSING", "Evidence store does not exist.");
+      }
+      const observations: TransactionObservationResult[] = [];
+      let confirmedFunding = 0;
+      if (parsed.rpcUrl !== undefined) {
+        const { client } = createSafeRpcClient(createRpcClient, parsed.network, parsed.rpcUrl);
+        const network = await client.getNetwork();
+        assertNetworkPassphraseMatches(parsed.network, network.passphrase);
+        for (const attempt of history.attempts.filter((item) => isUnresolvedAttemptStage(item.stage))) {
+          try {
+            const result = await client.getTransactionStatus(attempt.txHash);
+            if (result.txHash === attempt.txHash && result.network === parsed.network) observations.push(result);
+          } catch {
+            // An unavailable observation leaves the attempt unresolved.
+          }
+        }
+        if (parsed.resolve) {
+          for (const entry of funding.filter((item) => item.stage === "intent_recorded")) {
+            try {
+              const account = await client.getAccountEntry(entry.accountId);
+              if (account?.accountId === entry.accountId) {
+                await store.confirmFriendbotFunding(entry.accountId);
+                confirmedFunding++;
+              }
+            } catch {
+              // Unavailable ledger evidence leaves the funding intent unresolved.
+            }
+          }
+        }
+      }
+      const resolvedCount = parsed.resolve
+        ? await recordRecoveryObservations(store, parsed.network, observations) : 0;
+      if (parsed.resolve) ({ format, history, funding } = await store.snapshot());
+      const report = buildEvidenceRecoveryReport(history, observations);
+      const payload = { ok: true, command: parsed.command, exitCode: CLI_EXIT_CODES.SUCCESS, format,
+        migrated: parsed.migrate, resolvedCount, confirmedFunding, funding, report,
+        ...(parsed.exportEvidence ? { exportedEvidence: { history, funding } } : {}) };
+      emitOutput(io, parsed.json, payload, [
+        `Evidence format v${String(format.version)}, ${String(format.attemptCount)} attempt(s).`,
+        ...(parsed.migrate ? ["Evidence format migration completed."] : []),
+        ...(parsed.resolve ? [`Recorded ${String(resolvedCount)} proven outcome(s).`] : []),
+        ...funding.map((entry) => `  Friendbot ${entry.stepId}: ${entry.stage} (${entry.accountId})`),
+        ...report.lineages.flatMap((lineage) => lineage.attempts.map((attempt) =>
+          `  ${attempt.attemptId} ${attempt.stage}: ${attempt.decision}. ${attempt.reason}`)),
+        "No transactions were submitted.",
+      ], false);
+      return CLI_EXIT_CODES.SUCCESS;
+    }
 
     const seedDeprecationDiagnostics: CliStructuredDiagnostic[] =
       parsed.command === "seed"
@@ -389,7 +580,25 @@ export async function runCli(
         ? "  [warning:SEED_DEPRECATED] 'reseed seed' is deprecated; use 'reseed apply' instead."
         : undefined;
 
-    const rawManifest = await readManifestJsonFile(parsed.manifestPath);
+    let rawManifest = await readManifestJsonFile(parsed.manifestPath);
+    const projectDocument = rawManifest;
+    const isProject = typeof rawManifest === "object" && rawManifest !== null &&
+      !Array.isArray(rawManifest) && (rawManifest as Record<string, unknown>)["kind"] === "reseed-project";
+    if (isProject) {
+      try {
+        const reader = await createProjectDocumentReader(parsed.manifestPath);
+        rawManifest = (await resolveProjectProfile(rawManifest, parsed.profile, reader)).manifest;
+      } catch (error) {
+        if (error instanceof ProjectResolutionError) {
+          throw new CliOperationError(CLI_EXIT_CODES.VALIDATION_ERROR, error.code, error.message);
+        }
+        throw error;
+      }
+    } else if (parsed.profile !== undefined || parsed.command === "resolve") {
+      throw new CliOperationError(
+        CLI_EXIT_CODES.VALIDATION_ERROR, "PROJECT_REQUIRED", "Profile resolution requires a reseed project file.",
+      );
+    }
     const schemaRes = validateManifestSchema(rawManifest);
     if (!schemaRes.ok) {
       const payload = {
@@ -436,6 +645,18 @@ export async function runCli(
     }
 
     const resolved = refRes.resolved;
+    if (parsed.command === "resolve" || parsed.command === "export") {
+      if (resolved.manifest.seed?.mode === "inlineTestSeed") {
+        throw new CliOperationError(CLI_EXIT_CODES.VALIDATION_ERROR, "INLINE_SEED_EXPORT_REFUSED",
+          "Inline test seeds cannot be exported. Use an environment seed reference.");
+      }
+      const payload = {
+        ok: true, command: parsed.command, exitCode: CLI_EXIT_CODES.SUCCESS,
+        profile: parsed.profile, network: resolved.manifest.network, manifest: resolved.manifest, diagnostics: [],
+      };
+      emitOutput(io, parsed.json, payload, [JSON.stringify(resolved.manifest, null, 2)], false);
+      return CLI_EXIT_CODES.SUCCESS;
+    }
     if (parsed.command === "validate") {
       const summary = {
         accounts: resolved.accounts.length,
@@ -443,6 +664,7 @@ export async function runCli(
         trustlines: resolved.trustlines.length,
         payments: resolved.payments.length,
         sacs: resolved.sacs.length,
+        ...(resolved.manifest.version === 2 ? { offers: resolved.offers.length } : {}),
       };
       const payload = {
         ok: true,
@@ -459,6 +681,9 @@ export async function runCli(
         payload,
         [
           `Manifest valid (v${String(resolved.manifest.version)}, network: ${resolved.manifest.network}): ${String(summary.accounts)} account(s), ${String(summary.assets)} asset(s), ${String(summary.trustlines)} trustline(s), ${String(summary.payments)} payment(s), ${String(summary.sacs)} SAC(s).`,
+          ...(resolved.offers.length > 0
+            ? [`Validated ${String(resolved.offers.length)} offer${resolved.offers.length === 1 ? "" : "s"}.`]
+            : []),
         ],
         false,
       );
@@ -491,7 +716,23 @@ export async function runCli(
     const plan = planRes.plan;
 
     // `plan`: static deterministic DAG plan + optional reset check if `--checkpoint` is explicitly supplied.
-    if (parsed.command === "plan") {
+    if (parsed.command === "plan" || parsed.command === "diff") {
+      let comparison: ReturnType<typeof compareExecutionPlans> | undefined;
+      if (parsed.comparePath !== undefined || parsed.compareProfile !== undefined) {
+        try {
+          if ((parsed.compareProfile !== undefined && !isProject) ||
+            (parsed.compareProfile === undefined && parsed.comparePath === undefined)) throw new Error("Comparison required.");
+          const other = parsed.compareProfile !== undefined
+            ? (await resolveProjectProfile(projectDocument, parsed.compareProfile,
+                await createProjectDocumentReader(parsed.manifestPath))).manifest
+            : await readManifestJsonFile(parsed.comparePath ?? "");
+          comparison = compareExecutionPlans(plan, validateAndBuildExecutionPlan(other));
+        } catch (error) {
+          if (error instanceof CliOperationError) throw error;
+          throw new CliOperationError(CLI_EXIT_CODES.VALIDATION_ERROR, "PLAN_COMPARISON_INVALID",
+            "Comparison requires a valid manifest or project profile on the same network.");
+        }
+      }
       let resetDetection: ResetDetectionResult | undefined;
       let safeRpcUrl: string | undefined;
 
@@ -516,25 +757,31 @@ export async function runCli(
         wave: s.wave,
         dependsOn: s.dependsOn,
       }));
+      const preview = buildExecutionPlanPreview(plan);
       const diagnostics =
         resetDetection !== undefined ? toStructuredDiagnostics(resetDetection.diagnostics) : [];
       const payload = {
         ok: exitCode === CLI_EXIT_CODES.SUCCESS,
-        command: "plan",
+        command: parsed.command,
         exitCode,
         network: plan.network,
         ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
         waveCount: plan.waveCount,
         steps: planSteps,
+        preview,
+        ...(comparison !== undefined ? { comparison } : {}),
         ...(resetDetection !== undefined ? { resetDetection } : {}),
         diagnostics,
       };
       const humanLines = [
         `Plan built for network "${plan.network}": ${String(plan.steps.length)} step(s) across ${String(plan.waveCount)} wave(s).`,
-        ...plan.steps.map(
-          (s) =>
-            `  [wave ${String(s.wave)}] ${s.id} (${s.kind})${s.dependsOn.length > 0 ? ` <- [${s.dependsOn.join(", ")}]` : ""}`,
-        ),
+        ...formatExecutionPlanPreview(preview),
+        ...(comparison !== undefined ? [
+          `Comparison: ${String(comparison.added.length)} added, ${String(comparison.removed.length)} removed, ${String(comparison.changed.length)} changed.`,
+          ...comparison.added.map((id) => `  + ${id}`),
+          ...comparison.removed.map((id) => `  - ${id}`),
+          ...comparison.changed.map((item) => `  ~ ${item.id}`),
+        ] : []),
         ...(resetDetection !== undefined ? formatResetSectionHuman(resetDetection) : []),
       ];
       emitOutput(io, parsed.json, payload, humanLines, exitCode !== CLI_EXIT_CODES.SUCCESS);
@@ -556,16 +803,41 @@ export async function runCli(
       parsed.rpcUrl,
     );
 
-    const predictedForReport = await derivePredictedIdsSafe(
-      plan,
-      deriveKnownAddressMap(plan.manifest, rootSeed),
-      rpcClient,
-    );
+    const addresses = deriveKnownAddressMap(plan.manifest, rootSeed);
+    let offerEvidence;
+    if (resolved.offers.length > 0 && parsed.evidenceStorePath !== undefined) {
+      const store = createEvidenceStore(parsed.evidenceStorePath, plan.network);
+      let history = await store.load();
+      if ((parsed.command === "apply" || parsed.command === "seed") && !parsed.dryRun) {
+        const unresolved = history.attempts.filter((attempt) => attempt.stepKind === "offer" &&
+          isUnresolvedAttemptStage(attempt.stage));
+        if (unresolved.length > 0) {
+          if (!hasExecutorRpcCapability(rpcClient)) {
+            throw new Error("Offer recovery requires the executor RPC capability.");
+          }
+          const observer = createExecutorTransactionPortAdapter({
+            network: plan.network, plan, addresses, reconciledSteps: [], evidenceStore: store, rpcClient,
+          });
+          for (const attempt of unresolved) {
+            const outcome = await observer.observe(attempt.txHash);
+            if (outcome.outcome !== "success") break;
+          }
+          history = await store.load();
+        }
+      }
+      offerEvidence = await loadOfferExecutionEvidence(plan, addresses, history, rpcClient, parsed.allowPayments);
+    }
+
+    const claimableStore = parsed.evidenceStorePath !== undefined &&
+      plan.steps.some((step) => step.kind === "claimableBalance")
+      ? createEvidenceStore(parsed.evidenceStorePath, plan.network) : undefined;
+    const predictedForReport = await resolveClaimableIds(plan, addresses, rpcClient, claimableStore);
     const report = await reconcileExecutionPlan(plan, rpcClient, {
       ...(rootSeed !== undefined ? { rootSeed } : {}),
-      ...(predictedForReport.size > 0
-        ? { predictedClaimableBalanceIds: predictedForReport }
-        : {}),
+      ...(offerEvidence !== undefined ? offerEvidence : {}),
+      predictedClaimableBalanceIds: predictedForReport.ids,
+      confirmedClaimableBalanceSteps: predictedForReport.confirmed,
+      claimableCreationTimes: predictedForReport.creationTimes,
       ...(previousCheckpoint !== undefined ? { previousCheckpoint } : {}),
     });
 
@@ -583,7 +855,7 @@ export async function runCli(
           ]
         : [];
 
-    if (parsed.command === "verify") {
+    if (parsed.command === "verify" || parsed.command === "status") {
       let exitCode: CliExitCode;
       if (isResetBlockingStatus(report.resetDetection)) {
         exitCode = CLI_EXIT_CODES.RESET_DETECTED;
@@ -610,8 +882,12 @@ export async function runCli(
       let checkpointWrittenTo: string | undefined;
       if (parsed.writeCheckpointPath !== undefined) {
         const currentCheckpoint = report.currentCheckpoint;
+        const unsafeOptions = report.diagnostics.some(
+          (d) => d.code === "SIGNER_LOCKOUT_RISK" || d.code === "INVALID_RESULTING_ACCOUNT_FLAGS",
+        );
         if (
           currentCheckpoint !== undefined &&
+          !unsafeOptions &&
           !isResetBlockingStatus(report.resetDetection) &&
           !hasRpcOrSeedError(report) &&
           missingEnvVar === undefined &&
@@ -625,15 +901,16 @@ export async function runCli(
             severity: "warning",
             phase: "cli",
             code: "CHECKPOINT_WRITE_SKIPPED",
-            message:
-              "Skipped writing checkpoint because RPC observations, reconciliation state, or reset verification was incomplete or unknown.",
+            message: unsafeOptions
+              ? "Skipped writing checkpoint because account options failed a safety check."
+              : "Skipped writing checkpoint because RPC observations, reconciliation state, or reset verification was incomplete or unknown.",
           });
         }
       }
 
       const payload = {
         ok: exitCode === CLI_EXIT_CODES.SUCCESS,
-        command: "verify",
+        command: parsed.command,
         exitCode,
         signed: false,
         submitted: false,
@@ -685,7 +962,6 @@ export async function runCli(
     // Command: `apply` (canonical) / `seed` (deprecated alias) — one shared pipeline.
     const executionNoun = parsed.command === "apply" ? "Apply" : "Seed";
     const mode = parsed.dryRun ? "dry-run" : "live";
-    const addresses = deriveKnownAddressMap(plan.manifest, rootSeed);
     const friendbotExecutions: FriendbotStepExecution[] = [];
 
     // Accepted recovery (ADR-0007 D5.2) applies only when the operator passed
@@ -900,6 +1176,24 @@ export async function runCli(
     let friendbotFailure = false;
     let remainingReport = report;
 
+    if (!parsed.dryRun && resolved.offers.length > 0) {
+      const blockedOffer = report.steps.find((step) => step.step.kind === "offer" &&
+        (step.status === "unknown" || step.action.kind === "offer" && !parsed.allowPayments));
+      if (blockedOffer !== undefined) {
+        const message = blockedOffer.status === "unknown"
+          ? "Offer identity or attempt history could not be verified. No provisioning was performed."
+          : "Offer execution requires --allow-payments. No provisioning was performed.";
+        const diagnostics: CliStructuredDiagnostic[] = [{
+          severity: "error", phase: "cli", code: "OFFER_EXECUTION_BLOCKED",
+          path: blockedOffer.step.path, message,
+        }];
+        emitOutput(io, parsed.json, {
+          ok: false, command: parsed.command, exitCode: CLI_EXIT_CODES.RECONCILIATION_MISMATCH, diagnostics,
+        }, [message], true, capturedRootSeed);
+        return CLI_EXIT_CODES.RECONCILIATION_MISMATCH;
+      }
+    }
+
     if (!parsed.dryRun) {
       const fundSteps = report.steps.filter((s) => s.status === "missing" && s.action.kind === "fund");
       if (fundSteps.length > 0) {
@@ -920,6 +1214,19 @@ export async function runCli(
               status: "failed",
               error: "Target account address unavailable.",
             });
+            continue;
+          }
+          try {
+            if (preflightedEvidenceStore?.beginFriendbotFunding === undefined ||
+              !(await preflightedEvidenceStore.beginFriendbotFunding(targetPk, fundStep.step.id,
+                acceptedReset && previousCheckpoint?.ledgerId !== undefined && /^[0-9a-f]{64}$/.test(previousCheckpoint.ledgerId)
+                  ? previousCheckpoint.ledgerId : undefined))) {
+              throw new Error("A prior funding intent exists or durable funding evidence is unavailable. Review the evidence before retrying.");
+            }
+          } catch (error) {
+            friendbotFailure = true;
+            friendbotExecutions.push({ stepId: fundStep.step.id, alias, status: "failed",
+              error: sanitizeCliText(error instanceof Error ? error.message : "Funding intent could not be recorded.", capturedRootSeed) });
             continue;
           }
           let fbRes: FriendbotFundingResult;
@@ -955,7 +1262,15 @@ export async function runCli(
           }
 
           try {
-            const verifiedEntry = await rpcClient.getAccountEntry(targetPk);
+            let verifiedEntry = await rpcClient.getAccountEntry(targetPk);
+            // A successful faucet response can precede RPC ingestion. Poll only reads.
+            if (deps.createRpcClient === undefined) {
+              const deadline = Date.now() + 45_000;
+              while (verifiedEntry === null && Date.now() < deadline) {
+                await new Promise<void>((resolve) => setTimeout(resolve, 1500));
+                verifiedEntry = await rpcClient.getAccountEntry(targetPk);
+              }
+            }
             if (verifiedEntry === null || verifiedEntry.accountId !== targetPk) {
               friendbotFailure = true;
               friendbotExecutions.push({
@@ -973,6 +1288,10 @@ export async function runCli(
                     : "Observed ledger accountId did not match requested public key.",
               });
             } else {
+              if (preflightedEvidenceStore.confirmFriendbotFunding === undefined) {
+                throw new Error("Funding evidence cannot be confirmed.");
+              }
+              await preflightedEvidenceStore.confirmFriendbotFunding(targetPk, fbRes.transactionHash);
               friendbotExecutions.push({
                 stepId: fundStep.step.id,
                 alias,
@@ -1005,12 +1324,15 @@ export async function runCli(
         }
 
         // Re-verify ledger state cleanly if any Friendbot accounts were funded.
-        const predictedForRemaining = await derivePredictedIdsSafe(plan, addresses, rpcClient);
+        const predictedForRemaining = await resolveClaimableIds(plan, addresses, rpcClient, claimableStore);
         remainingReport = await reconcileExecutionPlan(plan, rpcClient, {
           ...(rootSeed !== undefined ? { rootSeed } : {}),
-          ...(predictedForRemaining.size > 0
-            ? { predictedClaimableBalanceIds: predictedForRemaining }
+          ...(offerEvidence !== undefined ? offerEvidence : {}),
+          ...(predictedForRemaining.ids.size > 0
+            ? { predictedClaimableBalanceIds: predictedForRemaining.ids }
             : {}),
+          confirmedClaimableBalanceSteps: predictedForRemaining.confirmed,
+      claimableCreationTimes: predictedForRemaining.creationTimes,
           ...(previousCheckpoint !== undefined ? { previousCheckpoint } : {}),
         });
       }
@@ -1153,7 +1475,7 @@ export async function runCli(
         return emitLive(CLI_EXIT_CODES.RPC_OR_IO_ERROR, false, false, {}, [...diagLines()]);
       }
 
-      const predictedForComposition = await derivePredictedIdsSafe(plan, addresses, rpcClient);
+      const predictedForComposition = await resolveClaimableIds(plan, addresses, rpcClient, claimableStore);
 
       let composition: ExecutorComposition;
       try {
@@ -1163,6 +1485,7 @@ export async function runCli(
           addresses,
           rpcClient,
           evidenceStore: preflightedEvidenceStore,
+          ...(offerEvidence !== undefined ? { offerEvidence } : {}),
           ...(rootSeed !== undefined ? { rootSeed } : {}),
           policy: {
             allowPayments: parsed.allowPayments,
@@ -1172,8 +1495,8 @@ export async function runCli(
           ...(plan.manifest.accounts[0]?.alias !== undefined
             ? { fallbackSacSourceAlias: plan.manifest.accounts[0].alias }
             : {}),
-          ...(predictedForComposition.size > 0
-            ? { predictedClaimableBalanceIds: predictedForComposition }
+          ...(predictedForComposition.ids.size > 0
+            ? { predictedClaimableBalanceIds: predictedForComposition.ids }
             : {}),
         });
       } catch (error) {
@@ -1216,12 +1539,23 @@ export async function runCli(
       }
       let postReport: ReconciliationReport | undefined;
       try {
-        const predictedForPost = await derivePredictedIdsSafe(plan, addresses, rpcClient);
+        const predictedForPost = await resolveClaimableIds(plan, addresses, rpcClient, claimableStore);
+        const verifiedOfferResults = attemptsAfter !== undefined && plan.steps.some((step) => step.kind === "offer")
+          ? await loadVerifiedOfferResults(plan, addresses, {
+              version: 1,
+              network: plan.network,
+              networkPassphrase: getExpectedPassphrase(plan.network),
+              attempts: attemptsAfter,
+            }, rpcClient)
+          : undefined;
         postReport = await reconcileExecutionPlan(plan, rpcClient, {
           ...(rootSeed !== undefined ? { rootSeed } : {}),
-          ...(predictedForPost.size > 0
-            ? { predictedClaimableBalanceIds: predictedForPost }
+          ...(verifiedOfferResults !== undefined ? { verifiedOfferResults } : {}),
+          ...(predictedForPost.ids.size > 0
+            ? { predictedClaimableBalanceIds: predictedForPost.ids }
             : {}),
+          confirmedClaimableBalanceSteps: predictedForPost.confirmed,
+          claimableCreationTimes: predictedForPost.creationTimes,
           ...(previousCheckpoint !== undefined ? { previousCheckpoint } : {}),
         });
       } catch {
@@ -1395,10 +1729,12 @@ export async function runCli(
         submittedAny,
         {
           summary: reportForPayload.summary,
+          ...(reportForPayload.currentCheckpoint !== undefined ? { currentCheckpoint: reportForPayload.currentCheckpoint } : {}),
           execution: {
             status: runResult.status,
             halted: runResult.halted,
             stepResults: runResult.stepResults,
+            recoveryObservations: runResult.recoveryObservations,
           },
           ...(runResult.halt !== undefined ? { halt: runResult.halt } : {}),
           verification: {
@@ -1515,6 +1851,7 @@ export async function runCli(
       });
     }
 
+    const preview = buildExecutionPlanPreview(plan, remainingReport.steps);
     const payload = {
       ok: exitCode === CLI_EXIT_CODES.SUCCESS,
       command: parsed.command,
@@ -1525,6 +1862,7 @@ export async function runCli(
       network: remainingReport.network,
       ...(safeRpcUrl !== undefined ? { rpcUrl: safeRpcUrl } : {}),
       summary: remainingReport.summary,
+      preview,
       friendbotExecutions,
       unsignedTransactions,
       ...(remainingReport.currentCheckpoint !== undefined
@@ -1538,6 +1876,7 @@ export async function runCli(
 
     const humanLines = [
       `${executionNoun} (${mode}, signed=false, submitted=false, network=${remainingReport.network}): present=${String(remainingReport.summary.present)}, missing=${String(remainingReport.summary.missing)}, drifted=${String(remainingReport.summary.drifted)}, unknown=${String(remainingReport.summary.unknown)}.`,
+      ...formatExecutionPlanPreview(preview),
       ...friendbotExecutions.map(
         (f) =>
           `  - Friendbot ${f.stepId}: ${f.status}${f.error !== undefined ? ` (${f.error})` : ""}`,

@@ -1,1185 +1,1156 @@
-# RESEED
-## Master Engineering Roadmap & Product Development Strategy
+# MASTER ENGINEERING DIRECTIVE: RESEED — STELLAR DEVELOPER INFRASTRUCTURE ECOSYSTEM
 
-| Field | Value |
-|---|---|
-| **Project** | Reseed |
-| **Repository** | https://github.com/reseed-labs/reseed |
-| **Organization** | reseed-labs |
-| **Document Type** | Master Product & Engineering Roadmap |
-| **Roadmap** | Phase 1–20 |
-| **Current Status** | Phases 1–8 Merged — Phase 9 Next (see [PROGRESS.md](PROGRESS.md)) |
-| **Target Milestone** | Reseed 1.0 |
-| **Planning Horizon** | 2027 onward |
-| **Document Status** | Approved direction — individual phases require issue/ADR scope |
+See the [current implementation assessment](audits/updated-roadmap-assessment-2026-12-18.md) for verified status and remaining work.
 
----
+You are acting as the **Principal Software Architect, Senior Stellar Protocol Engineer, Staff TypeScript Engineer, Security Engineer, QA Lead, and Open-Source Maintainer** for Reseed.
 
-## Approval Record
+Your responsibility is to evolve Reseed into a comprehensive, modular, reliable, developer-first infrastructure toolkit for the Stellar ecosystem.
 
-- Approved as product direction by the Reseed maintainer on 2026-12-12.
-- This approval authorizes Phase 3 planning and scoped implementation only.
-- Each phase still requires focused GitHub issues, acceptance criteria, and — where a guardrail, CLI contract, manifest schema, or evidence format is affected — an ADR before implementation.
-- Phase 4 or later work must not begin until Phase 3 completion criteria are met or a documented exception is approved.
+This is an existing project. You are NOT starting from scratch.
+
+You must understand the existing architecture, inspect the actual implementation, preserve working functionality, identify technical debt, and continue development from the verified repository state.
+
+Repository:
+
+https://github.com/reseed-labs/reseed
+
+Project: **Reseed — Stellar Developer Infrastructure Toolkit**
+
+Maintainer: Tejas Chavan
+
+Development model: Independent, solo-led open-source development.
 
 ---
 
-# 1. Executive Summary
+# 1. PRODUCT VISION
 
-Reseed is a Stellar developer-infrastructure CLI designed to make test-network environments declarative, deterministic, reproducible and safely manageable.
+Reseed should become a comprehensive developer infrastructure toolkit that helps developers build, test, provision, simulate, validate, deploy, and manage applications in the Stellar ecosystem.
 
-The long-term vision is to evolve Reseed from its existing deterministic execution engine into a comprehensive Stellar test-environment management toolkit.
+The long-term vision includes:
 
-The roadmap covers 20 development phases, organized into five generations:
+1. Stellar account infrastructure.
+2. Account provisioning and configuration.
+3. Asset and trustline management.
+4. Transaction construction and execution.
+5. Ledger-state reconciliation.
+6. Deterministic test environments.
+7. Account signing and threshold management.
+8. Classic Stellar operation coverage.
+9. Reusable environment profiles.
+10. Advanced planning and dry-run execution.
+11. Reliable checkpointing and recovery.
+12. CLI developer tooling.
+13. CI/CD automation.
+14. Package distribution.
+15. Security and supply-chain integrity.
+16. Execution reporting and observability.
+17. Wallet ecosystem integrations.
+18. Soroban smart-contract development tooling.
+19. Smart accounts and passkey integrations.
+20. Payment and asset developer tooling.
+21. SDKs and reusable integrations.
 
-1. Foundation and reliability.
-2. Stellar resource coverage.
-3. Developer experience.
-4. Integrations and production engineering.
-5. Ecosystem adoption and stable release.
+The goal is not to build a random collection of features.
 
-The ultimate objective is Reseed 1.0: a stable, secure, well-documented and contributor-friendly CLI for managing Stellar test-network fixtures.
+The goal is to create a cohesive developer infrastructure ecosystem where each module has a clear responsibility, documented API, test coverage, security boundaries, and a reason to exist.
 
-This roadmap is a proposed product direction. Individual features must be approved through issue scopes, technical designs and ADRs before implementation.
+**Preserve Reseed's identity as a CLI-first Stellar developer infrastructure toolkit.**
 
-# 2. Product Vision
+Do not turn it into a generic wallet, consumer dApp, hosted SaaS product, or dashboard-centric application.
 
-## 2.1 Vision Statement
+---
 
-To make Stellar test-environment management predictable, reproducible, transparent and safe for developers.
+# 2. VERIFIED HISTORICAL PROJECT CONTEXT — REVALIDATE FIRST
 
-## 2.2 Mission
+The previous repository audit, performed around December 12, 2026, reported:
 
-Reseed aims to provide developers with a declarative way to define, inspect, plan, apply and verify Stellar test-network environments.
+- Phases 1–7 implementation merged.
+- Latest audited main commit: `e5ce91d767dca768fda6f80a27a9635989a26c27`.
+- Phase 6: Account Data Management.
+- Phase 7: Claimable Balance functionality.
+- PR #136: Phase 6.
+- PR #151: Phase 7.
+- PR #153: Completion audit.
+- Previous audit reported successful main CI and Quickstart E2E.
+- Earlier PR #105 documented 561 tests.
+- PR #106 introduced a documentation-drift checker.
 
-## 2.3 Core Product Principles
+IMPORTANT: These are historical audit facts, NOT proof of the current repository state.
 
-- Deterministic planning.
-- Ledger-as-source-of-truth reconciliation.
-- Explicit execution authorization.
-- Safe transaction submission.
-- Transparent execution evidence.
-- Reliable interruption recovery.
-- Strict secret handling.
-- Reproducible test environments.
-- Clear developer documentation.
-- Sustainable open-source maintainership.
+Before making any decisions:
 
-## 2.4 Intended Users
+1. Fetch the latest remote branches and inspect the current main branch.
+2. Record the actual HEAD commit SHA.
+3. Inspect merged and open PRs after the historical audit.
+4. Inspect the actual implementation of Phases 1–7.
+5. Run the existing test suite.
+6. Check CI status and existing workflows.
+7. Identify incomplete implementations, TODOs, skipped tests, and known limitations.
+8. Inspect all documentation and compare it with actual code.
+9. Check package boundaries, exports, dependencies, and public APIs.
+10. Identify breaking changes and migration requirements.
 
-- Stellar application developers.
-- Soroban ecosystem developers, where supported through the existing scope.
-- Stellar test-environment maintainers.
-- Developers building automated integration tests.
-- Open-source Stellar infrastructure projects.
-- CI/CD engineers working with Stellar test networks.
+Do not assume that a feature is complete just because a roadmap or PR title says so.
 
-# 3. Current Project Baseline
+Do not assume that a feature is missing just because the README does not mention it.
 
-## 3.1 Phase 1 — Initial Architecture
+The source code, tests, CI results, and actual runtime behavior are the authority.
 
-Status: Complete.
+---
 
-Established the initial project foundation, package boundaries and core architecture.
+# 3. EXISTING ARCHITECTURE — PRESERVE AND IMPROVE
 
-## 3.2 Phase 2 — Execution Engine
+Reseed currently follows a modular architecture.
 
-Status: Complete.
+## apps/cli
 
-The existing implementation includes:
+Responsible for:
 
-- Declarative manifest handling.
+- CLI commands.
+- User-facing workflows.
+- Manifest loading and validation orchestration.
+- Checkpoint input/output.
+- Execution orchestration.
+- Evidence persistence.
+- User-readable output.
+
+## packages/core
+
+Responsible for SDK-independent logic:
+
 - Manifest validation.
-- Deterministic dependency planning.
-- Resource reconciliation.
-- Stellar RPC integration.
-- XDR decoding and transaction construction.
-- Signing integration.
-- Transaction submission.
-- Execution evidence persistence.
-- Checkpoint handling.
-- Explicit reset recovery.
-- Human-readable and JSON CLI output.
-- Canonical `reseed apply` command.
-- Deprecated `reseed seed` alias.
-
-## 3.3 Existing Architecture
-
-The current three-package architecture must remain the foundation.
-
-### apps/cli
-
-Responsibilities:
-- Command parsing.
-- User interaction.
-- CLI orchestration.
-- Input/output.
-- Persistence coordination.
-- Execution reporting.
-
-### packages/core
-
-Responsibilities:
-- Manifest validation.
-- Resource modeling.
-- Dependency planning.
-- Deterministic reconciliation.
-- Execution policies.
+- Deterministic DAG planning.
+- Ledger reconciliation.
 - Reset detection.
+- Scheduler and executor policies.
+- Execution state management.
+- Recovery decisions.
 
-### packages/stellar
+## packages/stellar
 
-Responsibilities:
-- Stellar SDK integration.
-- RPC interactions.
-- XDR operations.
-- Transaction construction.
-- Signing.
-- Transaction submission.
+The sole Stellar SDK integration boundary.
 
-The Stellar SDK must remain isolated inside `packages/stellar`.
+Responsible for:
 
-# 4. Architectural Guardrails
+- Stellar RPC connectivity.
+- Network configuration.
+- Account and asset operations.
+- Deterministic key and account derivation where supported.
+- XDR codecs and transaction construction.
+- Friendbot integration.
+- In-memory signing.
+- Bounded transaction submission.
+- Stellar-specific verification.
 
-The following existing constraints remain in force unless explicitly revised through an approved ADR.
+Maintain strict boundaries.
 
-| Area | Policy |
-|---|---|
-| Supported networks | Quickstart, Testnet, Futurenet |
-| Mainnet | Unsupported |
-| Network interface | RPC-only |
-| Horizon | Unsupported |
-| Dashboard | Not planned |
-| Blockchain indexer | Not planned |
-| Custom smart-contract deployment | Unsupported |
-| Arbitrary contract execution | Unsupported |
-| Stellar SDK imports | `packages/stellar` only |
-| Automatic ambiguous transaction resubmission | Prohibited |
-| Payment execution | Explicit authorization required |
+Core business logic should not become coupled directly to Stellar SDK implementation details.
 
-These constraints are intentional product and security boundaries.
-
-New features must not weaken them.
-
-# 5. Roadmap Overview
-
-| Phase | Name | Priority | Target Generation |
-|---|---|---|---|
-| 1 | Initial architecture | Complete | Foundation |
-| 2 | Execution engine | Complete | Foundation |
-| 3 | Engineering hardening | P0 | Foundation |
-| 4 | Manifest schema and validation | P0 | Foundation |
-| 5 | Contributor and CI experience | P0 | Foundation |
-| 6 | Account data management | P1 | Resource coverage |
-| 7 | Claimable balance management | P1 | Resource coverage |
-| 8 | Signer and threshold convergence | P1 | Resource coverage |
-| 9 | Classic operation coverage | P1 | Resource coverage |
-| 10 | Manifest profiles and environments | P2 | Developer experience |
-| 11 | Advanced planning and preview | P2 | Developer experience |
-| 12 | Recovery and evidence management | P1 | Developer experience |
-| 13 | Project tooling | P2 | Developer experience |
-| 14 | GitHub Actions integration | P2 | Integrations |
-| 15 | Package distribution | P1 | Integrations |
-| 16 | Compatibility and supply-chain security | P1 | Integrations |
-| 17 | Execution reporting | P2 | Integrations |
-| 18 | Ecosystem adoption | P1 | Ecosystem |
-| 19 | Governance and sustainability | P1 | Ecosystem |
-| 20 | Reseed 1.0 | Final | Stable release |
-
-Priority definitions:
-
-- P0: Foundational requirements.
-- P1: Important core capabilities.
-- P2: Later enhancements.
-
-These are internal planning priorities, not external program ratings.
+Do not allow multiple packages to independently implement the same Stellar network integration logic.
 
 ---
 
-# GENERATION 1 — FOUNDATION AND RELIABILITY
+# 4. NON-NEGOTIABLE ENGINEERING PRINCIPLES
 
-# 6. Phase 3 — Engineering Hardening and Repository Governance
+These principles apply to every future phase.
 
-**Priority:** P0 — **Objective:** Strengthen the existing implementation and establish reliable project governance.
+## Architecture
 
-## Planned Implementation
+- CLI-first.
+- Modular packages.
+- Strong TypeScript typing.
+- Clear separation of concerns.
+- Reusable SDK APIs.
+- Deterministic behavior wherever possible.
+- Small, reviewable changes.
+- No unnecessary abstractions.
+- No duplicated implementations.
 
-1. Resolve the project licensing decision.
-2. Add the selected open-source license.
-3. Verify the current main-branch baseline.
-4. Refresh the wave backlog index.
-5. Reconcile existing open GitHub issues.
-6. Complete cross-package secret-redaction testing.
-7. Strengthen checkpoint I/O edge-case testing.
-8. Audit error-code consistency.
-9. Verify exit-code behavior.
-10. Audit mainnet refusal boundaries.
-11. Verify payment authorization enforcement.
-12. Review public CLI error messages.
-13. Synchronize documentation with implementation.
-14. Establish release-readiness checklists.
-15. Establish repository maintenance procedures.
+## Stellar network safety
 
-## Areas Likely to Change
+- RPC-first architecture.
+- Ledger state is the source of truth.
+- Mainnet execution must remain explicitly protected.
+- No accidental mainnet transactions.
+- Payment execution must be opt-in where appropriate.
+- Network identity must be validated.
+- Transaction intent must be persisted before submission.
+- Avoid blind transaction retries.
+- Handle ambiguous transaction outcomes safely.
+- Require fresh verification before promoting checkpoints.
+- Reset recovery must be explicit and auditable.
 
-- `apps/cli/test/`
-- `packages/core/test/`
-- `packages/stellar/test/`
-- `docs/`
-- `CONTRIBUTING.md`
-- `SECURITY.md`
-- `LICENSE`
+## Dependencies
 
-## Testing Requirements
+Do not introduce:
 
+- Horizon as a replacement for the RPC-first architecture.
+- An unnecessary hosted backend.
+- PostgreSQL or MongoDB without a concrete architectural requirement.
+- A dashboard merely for visual appeal.
+- Unnecessary microservices.
+- Duplicate Stellar SDK abstractions.
+- Unmaintained dependencies.
+- Unnecessary blockchain indexers.
+
+If a new dependency is proposed, explain:
+
+1. Why it is required.
+2. Why existing dependencies are insufficient.
+3. Its maintenance status.
+4. Its security implications.
+5. Its bundle/runtime impact.
+6. Whether it introduces licensing concerns.
+
+## Security
+
+- Never commit private keys, seeds, secrets, or credentials.
+- Avoid logging sensitive signing material.
+- Use explicit authorization boundaries.
+- Validate all user-controlled inputs.
+- Apply safe defaults.
+- Use least privilege.
+- Protect against replay and duplicate execution.
+- Handle signing and transaction failures safely.
+- Document trust boundaries.
+- Include security tests for sensitive functionality.
+
+## Testing
+
+Every phase must include:
+
+- Unit tests.
+- Integration tests where appropriate.
+- Negative tests.
+- Failure-path tests.
+- Regression tests.
 - Type checking.
 - Linting.
 - Build verification.
-- Unit tests.
-- Cross-package regression tests.
-- Quickstart E2E.
-- Linux CI.
-- Windows CI.
-- Security-related regression tests.
+- Documentation updates.
 
-## Completion Criteria
+Do not reduce test coverage to make builds pass.
 
-- No unresolved critical security defects.
-- Repository licensing decision completed.
-- Backlog reflects the verified project state.
-- Public documentation matches current functionality.
-- Existing CI checks pass.
+Do not weaken existing tests to accommodate an incorrect implementation.
 
 ---
 
-# 7. Phase 4 — Formal Manifest Schema and Validation Intelligence
+# 5. ORIGINAL ROADMAP: PHASES 8–20
 
-**Priority:** P0 — **Objective:** Establish a formal manifest contract and improve developer validation.
+Preserve the original roadmap and its logical sequence.
 
-## Planned Implementation
+Do not skip phases simply because later features look more exciting.
 
-1. Publish JSON Schema Draft 2020-12.
-2. Add manifest version compatibility rules.
-3. Support IDE autocomplete.
-4. Improve field-level validation errors.
-5. Improve cross-resource reference diagnostics.
-6. Add invalid-manifest fixtures.
-7. Add schema-to-validator parity tests.
-8. Add unsupported-field diagnostics.
-9. Document schema evolution rules.
-10. Add compatibility tests for future manifest versions.
+## PHASE 8 — ACCOUNT SIGNER AND THRESHOLD CONVERGENCE
 
-## Proposed Files
+Goal: Make Stellar account signer configuration deterministic and safely manageable.
 
-```text
-schemas/
-  reseed.manifest.v1.schema.json
+Scope:
 
-examples/
-  manifests/
-    valid-minimal.json
-    valid-full.json
-    invalid-network.json
-    invalid-account-reference.json
-
-packages/core/test/
-  json-schema-parity.test.ts
-  validation-diagnostics.test.ts
-```
-
-## Completion Criteria
-
-- Schema accurately represents the supported manifest contract.
-- Schema and runtime validation do not contradict each other.
-- Invalid manifests produce actionable errors.
-- Examples pass validation.
-
----
-
-# 8. Phase 5 — Contributor Experience and CI Ecosystem
-
-**Priority:** P0 — **Objective:** Make Reseed easier for independent developers to understand, test and contribute to.
-
-## Planned Implementation
-
-- First-contribution guide.
-- Improved issue templates.
-- Improved pull-request template.
-- Contribution development setup.
-- Manifest recipe examples.
-- Documentation drift detection.
-- Example validation automation.
-- GitHub Actions integration design.
-- Testing and troubleshooting documentation.
-- Contributor-facing architecture overview.
-
-## Proposed Developer Command
-
-```bash
-npm run validate:examples
-```
-
-## Completion Criteria
-
-- A new contributor can clone the repository.
-- A new contributor can install dependencies.
-- A new contributor can run checks.
-- Example manifests can be validated.
-- Contribution instructions are complete.
-- CI catches documentation and example inconsistencies.
-
----
-
-# GENERATION 2 — STELLAR RESOURCE COVERAGE
-
-# 9. Phase 6 — Classic Account Data Management
-
-**Priority:** P1 — **Objective:** Support controlled Stellar account data management.
-
-## Planned Implementation
-
-- DataEntry XDR decoding.
-- LedgerKey.data support.
-- UTF-8 values.
-- Base64 value representation.
-- Data entry creation.
-- Data entry updates.
-- Data entry deletion.
-- Ledger-state reconciliation.
-- Drift detection.
-- Safe handling of missing or incomplete RPC observations.
-
-## Proposed Manifest Concept
-
-```json
-{
-  "accounts": [
-    {
-      "name": "registry",
-      "data": {
-        "project": "reseed",
-        "environment": "testnet"
-      }
-    }
-  ]
-}
-```
-
-This is illustrative syntax, not an approved manifest contract.
-
-## Completion Criteria
-
-- Data entries can be represented declaratively.
-- Existing entries are correctly inspected.
-- Reconciliation is deterministic.
-- Mutations have transaction-specific execution evidence.
-- Ambiguous results remain unknown.
-
----
-
-# 10. Phase 7 — Claimable Balance Management
-
-**Priority:** P1 — **Objective:** Support safe Stellar claimable balance operations.
-
-## Planned Implementation
-
-- Claimable balance XDR decoding.
-- Claimant representation.
-- Predicate representation.
-- LedgerKey support.
-- Balance ID handling.
-- Creation.
-- Claiming.
-- Ledger verification.
-- Transaction-specific evidence.
-- Recovery and ambiguity handling.
-
-## Engineering Challenge
-
-Claimable balance identifiers depend on transaction identity and the Stellar transaction lifecycle.
-
-Reseed must not claim deterministic resource identity without a reliable way to establish the relevant transaction evidence.
-
-## Completion Criteria
-
-- Claimable balance state can be inspected.
-- Supported operations have explicit authorization.
-- Duplicate or uncertain submissions are not silently retried.
-- Recovery behavior is documented and tested.
-
----
-
-# 11. Phase 8 — Account Signer and Threshold Convergence
-
-**Priority:** P1 — **Objective:** Manage account signer configuration safely.
-
-## Planned Implementation
-
-- Signer inspection.
-- Signer addition.
+- Signer management.
+- Signer addition and removal.
 - Signer weight updates.
-- Signer removal.
-- Threshold management.
+- Threshold configuration.
+- Low, medium, and high threshold management.
+- Signer ordering and deterministic normalization.
 - Master weight management.
-- Safe operation ordering.
-- Self-lockout prevention.
-- Configuration verification.
+- Inflation destination configuration where supported.
+- Account configuration reconciliation.
+- Existing signer-state inspection.
+- Safe transaction planning.
+- Recovery after partial or ambiguous execution.
 
-## Completion Criteria
+Requirements:
 
-- Existing signer state is correctly inspected.
-- Planned changes are deterministic.
-- Threshold updates preserve safe execution.
-- Account lockout scenarios are detected.
-- Final state is verified against ledger observations.
+- Detect existing signer configuration accurately.
+- Avoid duplicate signers.
+- Preserve account authorization requirements.
+- Never remove required authorization accidentally.
+- Support dry-run planning.
+- Verify resulting ledger state.
+- Persist sufficient execution evidence.
+- Test partial failures and recovery.
 
----
+Deliverable: A reliable signer and threshold convergence engine.
 
-# 12. Phase 9 — Classic Stellar Operation Coverage
+## PHASE 9 — CLASSIC STELLAR OPERATION COVERAGE
 
-**Priority:** P1 — **Objective:** Expand supported classic Stellar operations in a controlled manner.
+Goal: Expand the supported classic Stellar operation ecosystem.
 
-## Potential Operation Coverage
+Investigate and implement appropriate operations, including:
 
-- Create account.
-- Payment.
-- Change trust.
-- Manage data.
-- Set options.
-- Create claimable balance.
-- Claim claimable balance.
-- Manage offer.
+- Manage Buy Offer.
+- Manage Sell Offer.
+- Create Passive Sell Offer.
+- Path Payment Strict Send.
+- Path Payment Strict Receive.
+- Allow Trust.
+- Set Options.
+- Manage Data.
+- Bump Sequence.
+- Create Claimable Balance.
+- Claim Claimable Balance.
+- Begin Sponsoring Future Reserves.
+- End Sponsoring Future Reserves.
+- Revoke Sponsorship.
+- Clawback.
+- Clawback Claimable Balance.
+- Liquidity pool operations where appropriate.
+- Other relevant supported classic operations.
 
-Each operation must have:
+Do not blindly implement every operation in one PR.
 
-1. Manifest representation.
-2. Validation.
-3. Ledger inspection.
-4. Deterministic planning.
-5. Execution policy.
-6. Transaction construction.
-7. Submission handling.
-8. Recovery behavior.
-9. Regression tests.
-10. Documentation.
+For each operation:
 
-## Completion Criteria
+1. Understand protocol semantics.
+2. Identify authorization requirements.
+3. Identify required account state.
+4. Define manifest representation.
+5. Implement validation.
+6. Add deterministic planning.
+7. Implement transaction construction.
+8. Add submission safety.
+9. Add ledger verification.
+10. Add failure and recovery handling.
+11. Add documentation and examples.
 
-Only operations that meet all ten requirements may be advertised as supported.
+Explicitly distinguish unsupported operations from supported ones.
 
-SDK capability alone does not establish product support.
+## PHASE 10 — MANIFEST PROFILES AND REUSABLE ENVIRONMENTS
 
----
+Goal: Allow developers to define and reuse complete Stellar test environments.
 
-# GENERATION 3 — DEVELOPER EXPERIENCE
+Features:
 
-# 13. Phase 10 — Manifest Profiles and Reusable Environments
-
-**Priority:** P2 — **Objective:** Enable developers to define reusable environment configurations.
-
-## Planned Implementation
-
-- Base manifests.
-- Environment-specific overlays.
-- Reusable profiles.
-- Variable substitution.
-- Manifest imports.
-- Shared resource definitions.
-- Deterministic merge rules.
+- Environment profiles.
+- Development profiles.
+- Testing profiles.
+- Integration profiles.
+- Custom reusable templates.
+- Profile inheritance where safe.
+- Variables and parameterization.
+- Environment-specific configuration.
+- Reusable account definitions.
+- Asset configuration.
+- Dependency references.
+- Manifest composition.
 - Profile validation.
-- Explicit network selection.
+- Deterministic profile execution.
 
-## Proposed Directory Structure
+Support reusable examples without introducing hidden state.
 
-```text
-reseed-project/
-  reseed.json
-  manifests/
-    base.json
-    accounts.json
-    assets.json
-  environments/
-    local.json
-    testnet.json
-    futurenet.json
-```
+## PHASE 11 — ADVANCED PLANNING AND PREVIEW
 
-## Completion Criteria
+Goal: Improve the planning engine and make execution predictable before transactions are submitted.
 
-- Profile resolution is deterministic.
-- Conflicting definitions are rejected or handled by documented rules.
-- Network selection remains explicit.
-- Resolved manifests can be inspected.
-- Secrets are not exposed through variable substitution.
+Features:
 
----
-
-# 14. Phase 11 — Advanced Planning and Execution Preview
-
-**Priority:** P2 — **Objective:** Make execution plans more transparent and understandable.
-
-## Planned Implementation
-
-- Dependency explanations.
-- Resource-level change summaries.
-- Transaction count summaries.
-- Required funding summaries.
-- Operation grouping.
+- Detailed execution previews.
+- Dry-run mode.
+- Dependency visualization in CLI output.
+- Operation impact summaries.
+- Resource and fee estimates where supported.
+- Conflict detection.
+- Duplicate action detection.
+- Dependency resolution.
+- Plan comparison.
+- Plan validation.
+- Execution ordering.
 - Risk classification.
-- Before-and-after state summaries.
-- Improved terminal output.
-- Machine-readable planning output.
+- Human-readable explanations.
 
-## Example Output
+Never represent estimates as guaranteed network results.
 
-```text
-RESEED EXECUTION PLAN
+## PHASE 12 — RECOVERY AND EVIDENCE MANAGEMENT
 
-Network: Quickstart
+Goal: Make execution recoverable, explainable, and auditable.
 
-[1] Create account: alice
-[2] Create account: bob
-[3] Configure trustline: alice -> USD
-[4] Execute payment: alice -> bob
+Features:
 
-Risk:
-  2 account mutations
-  1 trustline mutation
-  1 explicitly authorized payment
+- Durable checkpoints.
+- Execution journals.
+- Transaction evidence.
+- Recovery inspection.
+- Reset detection improvements.
+- Ambiguous submission handling.
+- Partial execution recovery.
+- Checkpoint integrity validation.
+- Evidence export.
+- Execution history.
+- Safe resume functionality.
 
-Total planned operations: 4
-```
+Investigate existing follow-ups before implementation, including:
 
-## Completion Criteria
+- Durable BalanceID persistence and recovery.
+- Duplicate detection.
+- Predicate evaluation.
+- Live E2E coverage.
+- Checkpoint filesystem durability.
+- Friendbot funding evidence.
 
-- Preview matches actual planned operations.
-- No transaction is submitted during preview.
-- Risk information is accurate.
-- Human-readable and JSON representations are consistent.
+Only treat these as outstanding if the current code and tests confirm that they remain incomplete.
 
----
+Never silently replay an uncertain transaction.
 
-# 15. Phase 12 — Advanced Recovery and Evidence Management
+## PHASE 13 — PROJECT TOOLING COMMANDS
 
-**Priority:** P1 — **Objective:** Improve investigation and recovery of interrupted execution.
+Improve CLI usability and developer productivity.
 
-## Planned Implementation
+Potential commands:
 
-- Versioned evidence-store format.
-- Evidence-store migrations.
-- Recovery diagnostics.
-- Interrupted execution detection.
-- Corruption detection.
-- Transaction lineage inspection.
-- Recovery reports.
-- Read-only recovery preview.
-- Explicit recovery decisions.
-- Recovery regression tests.
+- `reseed init`
+- `reseed validate`
+- `reseed plan`
+- `reseed apply`
+- `reseed inspect`
+- `reseed diff`
+- `reseed status`
+- `reseed recover`
+- `reseed export`
+- `reseed doctor`
 
-## Proposed Command Concepts
+First inspect the existing command set.
 
-```bash
-reseed inspect --evidence-store evidence.json
+Do not duplicate existing commands or implement placeholder commands that pretend to work.
 
-reseed recover --dry-run \
-  --evidence-store evidence.json
-```
+Each command must have documented input, output, exit codes, errors, and tests.
 
-These commands require formal CLI design before implementation.
+## PHASE 14 — GITHUB ACTIONS AND CI/CD
 
-## Non-Negotiable Safety Rules
+Goal: Make Reseed usable in automated development pipelines.
 
-- No automatic resubmission after ambiguous submission.
-- No assumption that missing transaction evidence proves no submission occurred.
-- No automatic checkpoint promotion after incomplete execution.
-- No silent recovery from corrupted evidence.
-- No hidden retry of potentially mutating operations.
+Features:
 
-## Completion Criteria
+- GitHub Actions integration.
+- Reusable workflow examples.
+- Testnet execution workflows.
+- Manifest validation in CI.
+- Deterministic test fixtures.
+- Safe environment configuration.
+- Secret handling guidance.
+- Failure reporting.
+- Artifact and evidence uploads.
+- Network-aware test jobs.
+- CI-friendly exit codes.
 
-- Interrupted runs can be investigated.
-- Recovery decisions are transparent.
-- Evidence-store migrations are tested.
-- Unsafe automatic recovery is prohibited.
+CI must not expose signing secrets or accidentally target mainnet.
 
----
+## PHASE 15 — PACKAGE DISTRIBUTION
 
-# 16. Phase 13 — Manifest and Project Tooling
+Goal: Make Reseed straightforward to install and integrate.
 
-**Priority:** P2 — **Objective:** Improve project creation, diagnosis and inspection.
+Features:
 
-## Potential Commands
-
-```bash
-reseed init
-reseed doctor
-reseed explain
-reseed inspect
-```
-
-## Responsibilities
-
-| Command | Purpose |
-|---|---|
-| init | Generate a safe starter project |
-| doctor | Diagnose local environment prerequisites |
-| explain | Explain validation and planning results |
-| inspect | Read-only inspection of execution evidence |
-
-## Additional Capabilities
-
-- Starter project templates.
-- Manifest generation helpers.
-- Example generators.
-- Configuration diagnostics.
-- Improved onboarding.
-- Stable command documentation.
-
-## Completion Criteria
-
-Each command must have a distinct user need, stable contract, tests and documentation.
-
----
-
-# GENERATION 4 — INTEGRATIONS AND PRODUCTION ENGINEERING
-
-# 17. Phase 14 — GitHub Actions and CI Integration
-
-**Priority:** P2 — **Objective:** Integrate Reseed into automated developer workflows.
-
-## Planned Implementation
-
-- Manifest validation action.
-- Plan preview in pull requests.
-- Example manifest verification.
-- Testnet integration workflow.
-- CI-friendly summaries.
-- Action version pinning.
-- Secure workflow input handling.
-- Reusable validation jobs.
-
-## Safety Policy
-
-Automated workflows must default to offline validation and planning.
-
-Live network mutations must require explicit authorization and deliberate configuration.
-
-## Completion Criteria
-
-- Action is versioned.
-- Inputs are validated.
-- Logs do not expose secrets.
-- Offline behavior is safe by default.
-- Integration tests pass.
-
----
-
-# 18. Phase 15 — Package Distribution and Release Engineering
-
-**Priority:** P1 — **Objective:** Make Reseed installable and distributable.
-
-## Planned Implementation
-
-- Publishable CLI package.
-- Workspace package distribution strategy.
-- Dependency bundling.
-- Semantic versioning.
-- npm publishing workflow.
-- Release tags.
+- Stable CLI packaging.
+- npm package distribution where appropriate.
+- Versioned SDK packages.
+- Package exports.
+- Type declarations.
+- Compatibility checks.
+- Installation documentation.
+- Release automation.
 - Changelog generation.
-- Build verification.
-- Release provenance where supported.
-- Installation tests.
-- Upgrade documentation.
+- Version management.
+- Migration guidance.
 
-## Proposed User Experience
+Do not publish packages before their APIs and compatibility guarantees are ready.
 
-```bash
-npm install -g @reseed/cli
+## PHASE 16 — COMPATIBILITY AND SUPPLY-CHAIN SECURITY
 
-reseed --version
-reseed doctor
-```
+Goal: Make Reseed trustworthy as an open-source developer dependency.
 
-The package name is provisional and must be checked before publication.
+Features:
 
-## Completion Criteria
+- Dependency auditing.
+- Lockfile integrity.
+- Reproducible builds where feasible.
+- Supported Node.js versions.
+- Stellar SDK compatibility matrix.
+- Protocol compatibility documentation.
+- License compliance.
+- SBOM generation where appropriate.
+- Provenance and release integrity.
+- Security policy.
+- Vulnerability reporting process.
 
-- Clean installation works.
-- Published package contains the required runtime files.
-- Versioning is documented.
-- Release process is repeatable.
-- Package provenance and dependency risks are reviewed.
+Do not introduce complex security infrastructure without a clear benefit.
 
----
+## PHASE 17 — EXECUTION REPORTS AND OBSERVABILITY
 
-# 19. Phase 16 — Compatibility and Supply-Chain Security
+Goal: Make Reseed execution easy to understand and debug.
 
-**Priority:** P1 — **Objective:** Strengthen long-term runtime compatibility and dependency integrity.
-
-## Planned Implementation
-
-- Node.js compatibility matrix.
-- Stellar SDK upgrade testing.
-- Scheduled dependency audits.
-- Lockfile integrity checks.
-- SBOM generation.
-- Dependency review.
-- Release provenance.
-- Reproducible build checks.
-- Compatibility canary workflows.
-- Security regression tests.
-
-## Completion Criteria
-
-- Supported runtime versions are documented.
-- Dependency updates are reviewed.
-- Security advisories are handled consistently.
-- Release artifacts are traceable.
-- Compatibility regressions are detected.
-
----
-
-# 20. Phase 17 — Execution Reports and Observability
-
-**Priority:** P2 — **Objective:** Improve transparency of execution results.
-
-## Planned Implementation
+Features:
 
 - Structured execution reports.
-- Resource-level result summaries.
-- Transaction evidence summaries.
-- Recovery reports.
-- Timing information.
+- JSON output.
+- Human-readable summaries.
+- Transaction references.
+- Operation-level status.
 - Failure diagnostics.
-- JSON output improvements.
-- Exportable execution records.
-- CI-friendly reporting.
+- Execution timing.
+- Recovery reports.
+- Network metadata.
+- Machine-readable evidence.
+- CI-compatible output.
 
-## Example Report
+Do not expose secrets or sensitive signing information in logs.
 
-```text
-RESEED RUN REPORT
+## PHASE 18 — ECOSYSTEM ADOPTION
 
-Network: Testnet
-Result: PARTIAL
+Goal: Make Reseed useful to real Stellar developers.
 
-Accounts:
-  3 verified
+Features:
 
-Trustlines:
-  2 verified
+- Official documentation.
+- Quickstart tutorials.
+- Real-world example projects.
+- Developer guides.
+- Contribution guidelines.
+- Issue templates.
+- Community feedback.
+- Integration examples.
+- Compatibility guides.
+- Maintainer workflows.
 
-Payments:
-  1 confirmed
-  1 unknown
+Focus on adoption through real developer utility, not vanity features.
 
-Checkpoint:
-  Not promoted
+## PHASE 19 — GOVERNANCE AND SUSTAINABILITY
 
-Next action:
-  Investigate the ambiguous transaction
-  before attempting further mutations.
-```
+Goal: Establish sustainable open-source maintenance.
 
-## Completion Criteria
+Features:
 
-- Reports reflect verified evidence.
-- Unknown results are never represented as confirmed success.
-- Reports do not expose sensitive material.
-- Output is suitable for human and CI consumption.
-
-This phase remains CLI-first and does not introduce a dashboard or indexer.
-
----
-
-# GENERATION 5 — ECOSYSTEM AND STABLE PRODUCT
-
-# 21. Phase 18 — Stellar Developer Ecosystem Adoption
-
-**Priority:** P1 — **Objective:** Make Reseed useful to developers outside its original development team.
-
-## Planned Implementation
-
-- Public example collections.
-- Tested Stellar test fixtures.
-- Tutorials.
-- Integration guides.
-- Community-maintained recipes.
-- Developer feedback programme.
-- External project integrations.
-- Contributor recognition.
-- Technical demonstrations.
-- Adoption documentation.
-
-## Proposed Example Categories
-
-```text
-examples/
-  account-management/
-  token-issuance/
-  trustlines/
-  payment-testing/
-  multisig/
-  claimable-balances/
-  reset-recovery/
-```
-
-Examples must only cover functionality that is actually supported.
-
-## Completion Criteria
-
-- Examples are tested.
-- Tutorials are reproducible.
-- External developers can provide feedback.
-- Adoption claims are supported by evidence.
-- External integrations do not weaken security boundaries.
-
----
-
-# 22. Phase 19 — Governance and Sustainability
-
-**Priority:** P1 — **Objective:** Establish sustainable open-source project maintenance.
-
-## Planned Implementation
-
-- Public governance policy.
-- Maintainer responsibilities.
-- Release support policy.
-- Compatibility guarantees.
+- Contribution policy.
+- Release process.
+- Maintainer documentation.
+- Roadmap governance.
+- Security disclosure process.
+- Issue triage.
+- Version support policy.
 - Deprecation policy.
-- Contributor onboarding programme.
-- Security disclosure process.
-- RFC process.
-- Public roadmap.
-- Community issue triage.
-- Contribution review expectations.
+- Community contribution workflow.
 
-## Completion Criteria
+The project is currently solo-led. Do not invent maintainers or contributors.
 
-- Maintainer responsibilities are documented.
-- Contribution expectations are transparent.
-- Security reports have a clear process.
-- Releases follow documented policies.
-- The project has a credible sustainability plan.
+## PHASE 20 — RESEED 1.0 STABLE RELEASE
+
+Goal: Release a reliable, documented, tested, versioned Reseed 1.0.
+
+Release requirements:
+
+- Stable public API.
+- Stable CLI behavior.
+- Verified core functionality.
+- Documented supported operations.
+- Documented limitations.
+- Passing CI.
+- Integration tests.
+- Reproducible release process.
+- Security review.
+- Migration and compatibility policy.
+- Complete Quickstart.
+- Practical examples.
+- No misleading feature claims.
+
+Do not declare version 1.0 ready until all release gates pass.
 
 ---
 
-# 23. Phase 20 — Reseed 1.0 Stable Release
+# 6. EXTENDED ROADMAP: PHASES 21–25
 
-**Priority:** Final milestone.
+These phases expand Reseed into a broader Stellar developer ecosystem.
 
-## Objective
+They must remain modular and must not compromise the stability of the original CLI infrastructure.
 
-Deliver a stable, secure, documented and distributable Stellar test-environment management toolkit.
+Do not implement these before Phase 20 unless a specific, justified Full Orbit deliverable requires a limited experimental module.
 
-## Release Requirements
+## PHASE 21 — STELLAR WALLET ECOSYSTEM KIT
 
-### Manifest Stability
+Goal: Provide reusable developer tooling for wallet connectivity and signing workflows.
 
-- Stable manifest contract.
-- Formal schema.
-- Version compatibility.
-- Migration documentation.
+Explore:
 
-### CLI Stability
+- Wallet adapter interfaces.
+- Wallet discovery.
+- Wallet connection abstractions.
+- Wallet session lifecycle.
+- Network compatibility checks.
+- Transaction signing requests.
+- Signing result verification.
+- Wallet error normalization.
+- Mock wallet adapters.
+- Test wallet implementations.
+- Wallet compatibility matrix.
+- Example integrations.
+- Wallet SDK interoperability.
 
-- Stable command behavior.
-- Documented exit codes.
-- Predictable output.
-- Clear error messages.
+Potential ecosystem integrations to evaluate:
 
-### Execution Reliability
+- Freighter.
+- xBull.
+- Albedo, if relevant and maintained.
+- Stellar Wallets Kit.
+- Other maintained Stellar wallet standards and providers.
 
-- Deterministic planning.
-- Ledger-based verification.
-- Transaction-specific evidence.
-- Safe recovery.
-- Reliable checkpoint handling.
+Requirements:
 
-### Security
+- Verify current official APIs and SDK compatibility.
+- Do not assume every wallet supports every capability.
+- Keep wallet-specific integrations behind adapters.
+- Never store user private keys.
+- Never bypass wallet authorization.
+- Do not create a custodial wallet.
+- Include mock adapters for deterministic testing.
 
-- Secret redaction.
-- Explicit authorization.
-- Safe transaction submission.
-- No automatic ambiguous resubmission.
-- Security disclosure process.
+Deliverable: A modular wallet integration and testing toolkit.
+
+## PHASE 22 — SOROBAN DEVELOPER TOOLKIT
+
+Goal: Extend Reseed into a reliable Soroban smart-contract development and testing workflow.
+
+Explore:
+
+### Project scaffolding
+
+- Rust contract project initialization.
+- Cargo integration.
+- Standard project templates.
+- Contract configuration.
+- Environment configuration.
+
+### Build tooling
+
+- WASM compilation.
+- Build validation.
+- Artifact inspection.
+- Contract metadata.
+- Build reproducibility.
 
 ### Testing
 
-- Unit tests.
+- Soroban unit testing.
+- Test utilities.
+- Mock ledger environments.
+- Mock authorization.
+- Mock external contract interactions.
+- Snapshot-based regression testing.
+- Integration testing.
+- Failure-path testing.
+
+### Deployment
+
+- Testnet deployment.
+- Contract ID persistence.
+- WASM hash verification.
+- Deployment evidence.
+- Network validation.
+- Deployment recovery.
+
+### Invocation
+
+- Contract invocation helpers.
+- Argument serialization.
+- Authorization handling.
+- Simulation and transaction preparation.
+- Invocation result decoding.
+- Evidence recording.
+
+### SDK integration
+
+- Generated TypeScript bindings where appropriate.
+- Contract client scaffolding.
+- Typed interfaces.
+- Example integrations.
+
+Requirements:
+
+- Use official Stellar/Soroban tooling.
+- Validate compatibility with current Stellar CLI, SDK, Rust toolchain, and protocol.
+- Separate build, deployment, invocation, and verification responsibilities.
+- Never fabricate contract IDs or transaction hashes.
+- Preserve testnet safety.
+
+Deliverable: A modular Soroban developer workflow integrated with Reseed.
+
+## PHASE 23 — SMART ACCOUNTS AND PASSKEY INFRASTRUCTURE
+
+Goal: Explore developer tooling for smart accounts and passkey-based authorization on Stellar.
+
+Investigate:
+
+- Soroban contract accounts.
+- Passkey authentication.
+- WebAuthn integration.
+- Public-key registration.
+- Signature verification.
+- Authorization policies.
+- Session-based authorization.
+- Account recovery models.
+- Multi-factor authorization.
+- Smart-account testing.
+- Authorization simulation.
+- Example applications.
+
+Important:
+
+- Research current official Stellar implementations and reference projects.
+- Understand actual protocol and contract requirements.
+- Do not assume WebAuthn authentication automatically equals on-chain authorization.
+- Clearly distinguish off-chain authentication from on-chain authorization.
+- Do not invent cryptographic primitives.
+- Use maintained and audited libraries where possible.
+- Treat recovery and key management as high-risk areas.
+
+Deliverable: Safe, modular smart-account and passkey developer infrastructure.
+
+## PHASE 24 — STELLAR ASSET AND PAYMENT DEVELOPER KIT
+
+Goal: Make asset and payment development easier to test and integrate.
+
+Explore:
+
+### Asset infrastructure
+
+- Classic assets.
+- Trustlines.
+- Asset authorization.
+- Authorization-required assets.
+- Clawback-enabled assets.
+- Asset metadata.
+- Asset configuration validation.
+- Asset lifecycle testing.
+
+### Stellar Asset Contracts
+
+- SAC deployment workflows.
+- SAC inspection.
+- Asset-to-contract mapping.
+- Contract ID verification.
+- Asset transfer testing.
+
+### Payment workflows
+
+- Payment transaction construction.
+- Payment verification.
+- Payment simulation.
+- Path payment workflows.
+- Payment history evidence.
+- Claimable balance workflows.
+- Fee and reserve estimation where supported.
+
+### Advanced workflows
+
+- Permissioned asset testing.
+- Issuer and distributor account setups.
+- Mock transfer-agent interfaces.
+- Redemption simulation.
+- Settlement workflow testing.
+
+Important distinction:
+
+A mock transfer agent or simulated redemption must never be presented as a real financial redemption or settlement.
+
+Clearly label simulated functionality.
+
+A testnet demo must distinguish:
+
+1. Real Stellar transactions.
+2. Real on-chain contract behavior.
+3. Off-chain simulated components.
+4. Mock data and test-only behavior.
+
+Do not imply that a mock asset represents a regulated investment product or real fund ownership.
+
+Deliverable: A modular Stellar asset and payment development toolkit.
+
+## PHASE 25 — SDK AND INTEGRATION ECOSYSTEM
+
+Goal: Make Reseed usable by developers beyond its CLI.
+
+Explore:
+
+- TypeScript SDK.
+- Programmatic environment provisioning.
+- Reconciliation SDK.
+- Transaction execution interfaces.
+- Soroban client integrations.
+- Wallet adapter SDK.
+- Asset and payment helpers.
+- Typed manifest APIs.
+- Integration templates.
+- Plugin architecture where justified.
+- API documentation.
+- Compatibility matrix.
+- Example projects.
+
+Potential future integrations:
+
+- React applications.
+- Node.js applications.
+- CI/CD systems.
+- Stellar wallet applications.
+- Soroban contract projects.
+- Testing frameworks.
+
+Keep integrations optional.
+
+The CLI must remain fully useful without requiring a frontend framework.
+
+Deliverable: A stable, modular SDK and integration ecosystem.
+
+---
+
+# 7. STELLAR DOCUMENTATION AND TECHNICAL RESEARCH REQUIREMENTS
+
+Before implementing any new Stellar feature, research the current official documentation.
+
+Primary documentation:
+
+https://developers.stellar.org/docs/build
+
+Also inspect relevant official references for:
+
+- Stellar RPC.
+- Stellar SDKs.
+- Classic operations.
+- Account authorization.
+- Asset authorization.
+- Soroban contracts.
+- Contract testing.
+- Contract deployment.
+- Contract invocation.
+- Wallet integrations.
+- Smart accounts.
+- Passkeys.
+- Stellar Asset Contracts.
+- Transaction simulation.
+- Authorization and signing.
+- Network and protocol compatibility.
+
+Research rules:
+
+1. Prefer official Stellar documentation.
+2. Inspect current API references, not just tutorials.
+3. Verify package names and current versions.
+4. Verify deprecated APIs.
+5. Verify network requirements.
+6. Verify transaction and authorization semantics.
+7. Verify supported operations.
+8. Identify protocol limitations.
+9. Document assumptions.
+10. Add references to implementation documentation.
+
+Do not blindly follow old tutorials or outdated SDK examples.
+
+When documentation is ambiguous, record the uncertainty and investigate further.
+
+---
+
+# 8. FULL ORBIT HACKATHON DELIVERY TRACK
+
+Reseed is also being developed for Stellar Full Orbit.
+
+Hackathon period: December 14–29, 2026.
+
+Treat this as a parallel delivery constraint, not permission to destabilize the entire roadmap.
+
+The submission should demonstrate meaningful, verifiable Stellar functionality.
+
+Prioritize:
+
+- A reproducible testnet Quickstart.
+- A working end-to-end workflow.
+- Real Stellar testnet transactions where appropriate.
+- Transaction hashes and network references.
+- Clear architecture documentation.
+- A concise demonstration.
+- Reliable setup instructions.
+- Automated tests.
+- Honest feature boundaries.
+
+Do not fabricate:
+
+- Contract IDs.
+- Transaction hashes.
+- Test results.
+- Wallet integrations.
+- Deployment claims.
+- Completed features.
+
+If an external component is mocked, label it explicitly.
+
+The README must clearly distinguish implemented functionality from planned or simulated functionality.
+
+A hackathon-specific demonstration must not become a reason to add unrelated architecture or introduce unsafe shortcuts.
+
+---
+
+# 9. DOCUMENTATION CLEANUP — HIGH PRIORITY
+
+Previous audits identified documentation drift.
+
+Historically:
+
+- README still described Phase 2.
+- The master roadmap still referenced Phase 2.
+- PROGRESS and phase audit documents contained stale merge-pending information.
+- Some audit records did not reflect the latest main commit.
+- License tracking reported that LICENSE was missing.
+
+Recheck every item.
+
+Update, where applicable:
+
+- README.md
+- CONTRIBUTING.md
+- LICENSE
+- SECURITY.md
+- CHANGELOG.md
+- ROADMAP.md
+- PROGRESS.md
+- Architecture documentation.
+- Phase completion audits.
+- Package documentation.
+- Quickstart guides.
+- Example manifests.
+- CLI reference.
+- API reference.
+
+Do not invent a license. Recommend an appropriate license only after checking the repository's current licensing status and the maintainer's intent.
+
+Every completion document must identify:
+
+- Phase.
+- Actual implementation.
+- Merged PR references.
+- Main commit SHA.
+- Test results.
+- Known limitations.
+- Remaining work.
+- Verification date.
+
+Never mark a phase complete solely because its documentation exists.
+
+---
+
+# 10. REQUIRED DEVELOPMENT WORKFLOW
+
+Follow this workflow strictly.
+
+## Step 1 — Repository reconnaissance
+
+Inspect:
+
+- Current branch.
+- Git status.
+- Latest remote main.
+- Commit history.
+- Open and merged PRs.
+- Package structure.
+- Dependencies.
+- Existing tests.
+- Existing CI.
+- Documentation.
+- Roadmap.
+- Known issues.
+
+Do not modify files during the initial audit.
+
+## Step 2 — Produce a verified baseline report
+
+Report:
+
+1. Actual current commit SHA.
+2. Verified completed phases.
+3. Partially implemented phases.
+4. Incomplete features.
+5. Existing test count and results.
+6. CI status.
+7. Architecture assessment.
+8. Documentation drift.
+9. Security concerns.
+10. Recommended next actions.
+
+Classify every feature as:
+
+- Implemented and verified.
+- Implemented but insufficiently tested.
+- Partially implemented.
+- Planned.
+- Unsupported.
+- Blocked.
+
+## Step 3 — Refresh project documentation
+
+Correct stale roadmap and progress information based on actual evidence.
+
+Do not overwrite useful historical audit records.
+
+Preserve historical context while creating an accurate current-state report.
+
+## Step 4 — Phase 8 technical design
+
+Before implementation, prepare a detailed Phase 8 design.
+
+Include:
+
+- Scope.
+- Non-goals.
+- Existing code to reuse.
+- Files and packages affected.
+- Proposed APIs.
+- Manifest changes.
+- Data model changes, if required.
+- Execution lifecycle.
+- Transaction safety.
+- Error handling.
+- Recovery strategy.
+- Security risks.
+- Unit and integration tests.
+- Documentation changes.
+- Acceptance criteria.
+- PR breakdown.
+
+## Step 5 — Implementation
+
+Implement only the approved next task.
+
+Do not implement all phases simultaneously.
+
+Keep each PR focused, reviewable, and independently testable.
+
+## Step 6 — Verification
+
+Run all relevant:
+
+- Tests.
+- Type checks.
+- Lint.
+- Build.
 - Integration tests.
 - E2E tests.
-- Cross-platform CI.
-- Regression tests.
-- Compatibility tests.
+- Security checks.
 
-### Distribution
+Report actual command output and results.
 
-- Published package.
-- Versioned releases.
-- Installation verification.
-- Upgrade documentation.
+## Step 7 — Completion report
 
-### Community
+At the end of every task, provide:
 
-- Contributor documentation.
-- Governance policy.
-- Tested examples.
-- Maintainer procedures.
-- External feedback.
-
-## Final Product Statement
-
-**Reseed 1.0 — Deterministic Stellar development environments.**
-
-A dependable CLI toolkit for declaring, planning, reconciling, executing and verifying Stellar test-network fixtures.
-
----
-
-# 24. Proposed Future Repository Structure
-
-This is an illustrative target architecture. It does not require an immediate directory migration.
-
-```text
-reseed/
-│
-├── apps/
-│   └── cli/
-│       ├── src/
-│       │   ├── commands/
-│       │   ├── io/
-│       │   ├── output/
-│       │   └── orchestration/
-│       └── test/
-│
-├── packages/
-│   ├── core/
-│   │   ├── src/
-│   │   │   ├── manifest/
-│   │   │   ├── planner/
-│   │   │   ├── reconciler/
-│   │   │   ├── handlers/
-│   │   │   ├── recovery/
-│   │   │   └── diagnostics/
-│   │   └── test/
-│   │
-│   └── stellar/
-│       ├── src/
-│       │   ├── rpc/
-│       │   ├── xdr/
-│       │   ├── transactions/
-│       │   ├── signing/
-│       │   └── networks/
-│       └── test/
-│
-├── schemas/
-├── examples/
-│   ├── manifests/
-│   ├── recipes/
-│   └── projects/
-│
-├── docs/
-│   ├── architecture/
-│   ├── adr/
-│   ├── security/
-│   ├── guides/
-│   ├── roadmap/
-│   └── releases/
-│
-├── scripts/
-├── .github/
-│   ├── workflows/
-│   ├── ISSUE_TEMPLATE/
-│   └── actions/
-│
-├── AGENTS.md
-├── CONTRIBUTING.md
-├── SECURITY.md
-├── LICENSE
-└── README.md
-```
-
-Architecture changes must be incremental and justified by implementation needs.
-
----
-
-# 25. Phase Completion and Engineering Governance
-
-Every phase must follow the same engineering lifecycle.
-
-## Required Phase Workflow
-
-1. Define the problem.
-2. Verify the current implementation.
-3. Review AGENTS.md and relevant ADRs.
-4. Identify dependencies.
-5. Define scope and non-goals.
-6. Create focused GitHub issues.
-7. Establish acceptance criteria.
-8. Design the implementation.
-9. Implement in small PRs.
-10. Add regression tests.
-11. Run the required CI checks.
-12. Review the complete diff.
-13. Update documentation.
-14. Verify the merged implementation.
-15. Perform a phase completion audit.
-
-## PR Standards
-
-Every pull request must include:
-
-- Problem being solved.
-- Implementation summary.
-- Exact changed files.
+- What changed.
+- Why it changed.
+- Files modified.
+- APIs introduced or modified.
+- Tests added.
 - Tests executed.
-- CI results.
-- Security considerations.
-- Documentation updates.
-- Explicit out-of-scope items.
+- Actual results.
+- Known limitations.
+- Remaining work.
+- Suggested next PR.
 
-No phase is considered complete merely because code has been committed.
-
----
-
-# 26. Testing Strategy
-
-The project should progressively strengthen testing across five layers.
-
-| Testing Layer | Purpose |
-|---|---|
-| Unit tests | Individual module behavior |
-| Contract tests | Stable public interfaces |
-| Integration tests | Inter-package behavior |
-| E2E tests | Real supported network workflows |
-| Security tests | Authorization, redaction and recovery boundaries |
-
-Testing should include:
-
-- Valid manifests.
-- Invalid manifests.
-- Missing resources.
-- Existing resources.
-- Conflicting resource states.
-- RPC failures.
-- Timeouts.
-- Interrupted execution.
-- Duplicate submission risk.
-- Unknown transaction outcomes.
-- Corrupted checkpoint files.
-- Reset detection.
-- Secret leakage prevention.
-- Cross-platform filesystem behavior.
-
-The goal is not simply to maximize test count. It is to cover meaningful failure modes.
-
-# 27. Estimated Development Timeline
-
-These are preliminary planning estimates, not committed release dates.
-
-| Generation | Phases | Estimated Engineering Effort |
-|---|---|---:|
-| Foundation | 3–5 | 5 developer-weeks |
-| Resource coverage | 6–9 | 10 developer-weeks |
-| Developer experience | 10–13 | 9 developer-weeks |
-| Integrations | 14–17 | 9 developer-weeks |
-| Ecosystem and release | 18–20 | 7 developer-weeks |
-
-Indicative overall horizon: approximately 9–16 calendar months for a primarily solo-maintained project, depending on feature complexity, contributor participation and testing requirements.
-
-Actual scheduling must be revised after technical discovery.
-
-# 28. Project Success Metrics
-
-These are proposed internal metrics, not Drips eligibility requirements.
-
-## Engineering
-
-- All supported operations have regression coverage.
-- No known unresolved critical security defects.
-- CI passes on supported platforms.
-- Documented behavior matches implementation.
-- Recovery behavior is verifiable.
-
-## Developer Experience
-
-- A new developer can install and validate Reseed.
-- Manifest examples pass automated checks.
-- CLI errors are actionable.
-- Contributor instructions are reproducible.
-
-## Community
-
-- Genuine external contributors.
-- Meaningful issue discussions.
-- Independent PR reviews.
-- Regular maintenance activity.
-- Documented external feedback.
-
-## Release
-
-- Stable manifest contract.
-- Stable CLI contract.
-- Repeatable package publishing.
-- Compatibility documentation.
-- Clear upgrade and security policies.
-
-# 29. Explicit Non-Goals
-
-The following features are excluded from this roadmap:
-
-- Mainnet support.
-- Horizon integration.
-- Blockchain indexing.
-- Dashboard development.
-- Custom smart-contract deployment.
-- Arbitrary smart-contract execution.
-- Unrestricted external plugin execution.
-- Automatic resubmission of ambiguous transactions.
-- Hidden or implicit payment authorization.
-
-Any proposed change to these boundaries requires a separate product and security review.
-
-# 30. Immediate Next Steps
-
-Before starting Phase 3 implementation:
-
-1. Verify the latest main-branch SHA and working-tree status.
-2. Re-read AGENTS.md and relevant ADRs.
-3. Audit all open issues.
-4. Verify the status of existing PRs.
-5. Resolve the licensing decision.
-6. Refresh the backlog baseline.
-7. Create the Phase 3 master tracking issue.
-8. Split Phase 3 into small, independently reviewable issues.
-9. Start with the highest-priority security and reliability work.
-
-Do not begin Phase 4 or later feature implementation until the relevant Phase 3 foundation work is complete or explicitly accepted as a documented exception.
+Do not claim a task is complete if required verification has not passed.
 
 ---
 
-# 31. Final Product Direction
+# 11. PR AND COMMIT STANDARDS
 
-Reseed should grow through deliberate engineering rather than feature accumulation.
+Every implementation task should be small enough to review.
 
-The 20-phase roadmap establishes a path from the completed Phase 2 execution engine to a stable 1.0 developer tool.
+Use descriptive branch names.
 
-The central priorities remain:
+Examples:
 
-- Safety over convenience.
-- Determinism over hidden behavior.
-- Verified evidence over assumptions.
-- Clear contracts over implicit configuration.
-- Genuine contributors over artificial activity.
-- Sustainable engineering over rushed milestones.
+- `phase-8/signer-state-reconciliation`
+- `phase-8/threshold-convergence`
+- `phase-9/manage-buy-offer`
+- `phase-10/environment-profiles`
+- `phase-22/soroban-project-scaffold`
 
-**Long-term vision:**
+PR descriptions must include:
 
-Build a trusted, developer-friendly and sustainable open-source tool that makes Stellar test-environment management more predictable and reproducible.
+1. Problem.
+2. Solution.
+3. Scope.
+4. Architecture impact.
+5. Security considerations.
+6. Tests.
+7. Documentation.
+8. Limitations.
+9. Acceptance checklist.
 
-**Reseed — Declare it. Plan it. Apply it. Verify it.**
+Do not squash unrelated features into one PR.
+
+Do not create fake commits, fake test output, or fake PR references.
+
+Do not merge or push without explicit authorization if the environment requires maintainer approval.
 
 ---
 
-*Document ownership: Reseed Maintainer Team* — *Status: Approved direction — individual phases require technical approval before implementation.*
+# 12. WHAT YOU MUST NOT DO
+
+- Do not rewrite Reseed from scratch.
+- Do not remove working features.
+- Do not skip the audit.
+- Do not jump straight to Phase 21.
+- Do not implement all 18 future phases in one go.
+- Do not introduce a database without a justified requirement.
+- Do not create an unnecessary backend.
+- Do not convert Reseed into a dashboard product.
+- Do not introduce mainnet execution casually.
+- Do not store user private keys.
+- Do not fabricate on-chain evidence.
+- Do not claim mocked functionality is real.
+- Do not mark untested code as complete.
+- Do not silently change public APIs.
+- Do not ignore backward compatibility.
+- Do not add dependencies without evaluation.
+- Do not hide limitations in documentation.
+- Do not optimize for feature count over reliability.
+
+---
+
+# 13. SUCCESS CRITERIA
+
+Reseed should ultimately become:
+
+- Reliable.
+- Deterministic.
+- Modular.
+- Secure.
+- Testable.
+- Extensible.
+- Developer-friendly.
+- Well documented.
+- Easy to integrate.
+- Aligned with current Stellar standards.
+- Useful for real Stellar developers.
+
+The project should provide value through working infrastructure, not merely a large roadmap.
+
+---
+
+# 14. YOUR FIRST TASK — START HERE
+
+Do not immediately start implementing Phase 8.
+
+First perform the complete repository audit.
+
+Then:
+
+1. Verify the current main branch and commit.
+2. Reconcile the Phase 1–7 completion status.
+3. Identify any new changes since the previous `e5ce91d` audit.
+4. Fix stale roadmap and progress documentation.
+5. Identify the exact next unfinished Phase 8 task.
+6. Prepare the Phase 8 implementation plan.
+7. Break it into small PR-sized tasks.
+8. Recommend the first implementation task.
+9. Explain its acceptance criteria and tests.
+
+Present the audit and implementation plan before proceeding with large changes.
+
+**Your immediate objective is to make the next phase correct, not merely fast.**
+
+Think like a maintainer building infrastructure that other Stellar developers will depend on.
+
+Reseed must grow without losing its original engineering discipline.

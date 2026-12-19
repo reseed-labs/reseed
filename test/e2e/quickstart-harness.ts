@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { promisify } from "node:util";
-import { StellarRpcClient, type RpcHealth, type RpcLatestLedger } from "@reseed/stellar";
+import { deriveAccountPublicKey, FriendbotClient, StellarRpcClient, type RpcHealth, type RpcLatestLedger } from "@reseed/stellar";
 
 const execFileAsync = promisify(execFile);
 
@@ -184,6 +184,10 @@ export async function startDisposableQuickstart(
     await removeDockerContainerQuietly(containerName);
   };
 
+  let faucetReady = false;
+  // Disposable test-only accounts probe faucet readiness without replaying an uncertain request.
+  const probeSeed = randomBytes(32).toString("hex");
+  let probeNumber = 0;
   const waitForReady = async (
     options: { readonly minLedgerSequence?: number; readonly timeoutMs?: number } = {},
   ): Promise<{ readonly health: RpcHealth; readonly latestLedger: RpcLatestLedger }> => {
@@ -199,6 +203,13 @@ export async function startDisposableQuickstart(
           rpcClient.getLatestLedger(),
         ]);
         if (latestLedger.sequence >= minLedgerSequence) {
+          if (!faucetReady) {
+            const publicKey = deriveAccountPublicKey({
+              rootSeed: probeSeed, network: "quickstart", alias: `probe-${String(++probeNumber)}`,
+            }).publicKey;
+            await new FriendbotClient("quickstart", { friendbotUrl, maxRetries: 0 }).fundAccount(publicKey);
+            faucetReady = true;
+          }
           return { health, latestLedger };
         }
         lastError = `RPC status=${health.status}, sequence=${String(latestLedger.sequence)}`;

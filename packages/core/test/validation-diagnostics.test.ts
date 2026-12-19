@@ -66,10 +66,10 @@ interface SchemaCase {
 const schemaCases: readonly SchemaCase[] = [
   {
     name: "rejects unsupported manifest versions",
-    manifest: base({ version: 2 }),
+    manifest: base({ version: 3 }),
     code: "UNSUPPORTED_VERSION",
     path: "version",
-    message: "Unsupported manifest version 2; expected 1.",
+    message: "Unsupported manifest version 3; expected 1 or 2.",
   },
   {
     name: "rejects non-integer versions",
