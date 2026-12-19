@@ -41,4 +41,8 @@ jobs:
         run: |
           npm run release:test
           npm run release:api
+          npm run release:contract
+          npm run release:contract:test
           npm run release:verify
+          npm run security:test
+          npm run security:verify

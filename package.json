@@ -1,16 +1,16 @@
 {
   "name": "reseed-monorepo",
-  "version": "0.1.0",
+  "version": "1.0.0-rc.1",
   "private": true,
   "license": "Apache-2.0",
-  "description": "Reseed \u2014 deterministic, RPC-only Stellar/Soroban fixture seeder for quickstart, testnet, and futurenet.",
+  "description": "Reseed — deterministic, RPC-only Stellar/Soroban fixture seeder for quickstart, testnet, and futurenet.",
   "type": "module",
   "workspaces": [
     "packages/*",
     "apps/*"
   ],
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "build": "tsc -b tsconfig.json",
@@ -25,7 +25,12 @@
     "release:test": "node --test scripts/release-lib.test.mjs",
     "release:version": "node scripts/set-release-version.mjs",
     "release:changelog": "node scripts/generate-changelog.mjs",
-    "release:api": "node scripts/check-public-api.mjs"
+    "release:api": "node scripts/check-public-api.mjs",
+    "security:verify": "node scripts/security-verify.mjs",
+    "security:test": "node --test scripts/security-lib.test.mjs",
+    "release:contract": "node scripts/check-release-contract.mjs",
+    "release:contract:test": "node --test scripts/contract-snapshot-lib.test.mjs",
+    "release:check": "npm run check && npm run validate:examples && node scripts/check-docs-drift.mjs && npm run release:test && npm run release:api && npm run release:contract && npm run release:contract:test && npm run release:verify && npm run security:test"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

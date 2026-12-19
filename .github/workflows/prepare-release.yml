@@ -20,9 +20,13 @@ jobs:
       - run: npm run release:api
       - run: npm run release:verify
       - run: npm run release:pack
+      - run: npm run security:test
+      - run: npm run security:verify -- --release artifacts/packages
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: reseed-release-candidates
-          path: artifacts/packages/
+          path: |
+            artifacts/packages/
+            artifacts/security/
           if-no-files-found: error
           retention-days: 7
