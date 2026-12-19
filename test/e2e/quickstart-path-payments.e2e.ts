@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { CLI_EXIT_CODES } from "@reseed/cli";
+import { CLI_EXIT_CODES, createFilesystemExecutorEvidenceStore, runCli } from "@reseed/cli";
 import { StellarRpcClient, deriveAccountPublicKey } from "@reseed/stellar";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -257,5 +257,56 @@ describe("Phase 9 T2 — Disposable Quickstart path payment E2E", () => {
     expect(BigInt(afterAgain?.balanceStroops ?? "0")).toBe(
       BigInt(afterReceive?.balanceStroops ?? "0"),
     );
+  });
+
+  it("recovers a lost send response by the original hash without a second transfer", async () => {
+    const fund = await writeManifest("recovery-fund", baseManifest([]));
+    const funded = await runPath(fund, join(workDir, "recovery-fund-evidence.json"));
+    expect(funded.exitCode).toBe(CLI_EXIT_CODES.SUCCESS);
+    await settleLedgers();
+    const before = await rpc.getAccountEntry(receiverPk);
+    const manifest = await writeManifest("recovery", baseManifest([{
+      type: "strictSend", from: "sender", to: "receiver", sendAsset: "native",
+      sendAmount: "2", destAsset: "native", destMin: "2",
+    }]));
+    const store = join(workDir, "recovery-evidence.json");
+    const checkpoint = store + ".checkpoint.json";
+    // Test-only interruption. Submit to the real disposable ledger, then
+    // lose the response and block observation until the next process.
+    const interrupted = new StellarRpcClient("quickstart", { rpcUrl: instance.rpcUrl });
+    const send = interrupted.sendSignedTransaction.bind(interrupted);
+    let sendCalls = 0;
+    let originalHash: string | undefined;
+    interrupted.sendSignedTransaction = async (input) => {
+      sendCalls += 1;
+      if (sendCalls > 1) throw new Error("Unexpected retry");
+      const result = await send(input);
+      originalHash = result.txHash;
+      throw new Error("Test-only lost submission response");
+    };
+    interrupted.getTransactionStatus = () => Promise.reject(new Error("Test-only observation outage"));
+    const exit = await runCli([
+      "apply", "--evidence-store", store, manifest, "--rpc-url", instance.rpcUrl,
+      "--friendbot-url", instance.friendbotUrl, "--allow-payments", "--write-checkpoint", checkpoint, "--json",
+    ], { stdout: () => {}, stderr: () => {} }, {
+      env: { RESEED_TEST_SEED: TEST_ONLY_E2E_ROOT_SEED }, createRpcClient: () => interrupted,
+    });
+    expect(exit).not.toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(sendCalls).toBe(1);
+    expect(originalHash).toMatch(/^[a-f0-9]{64}$/);
+    await expect(readFile(checkpoint)).rejects.toMatchObject({ code: "ENOENT" });
+    const journal = createFilesystemExecutorEvidenceStore({ path: store, network: "quickstart" });
+    expect((await journal.load()).attempts).toMatchObject([{ txHash: originalHash, stage: "ambiguous" }]);
+    await settleLedgers();
+    const retry = await runPath(manifest, store);
+    expect(retry.exitCode, retry.stdout + retry.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect(JSON.parse(retry.stdout)).toMatchObject({
+      signed: false, submitted: false, checkpointWrittenTo: checkpoint,
+      verification: { paymentEvidenceDischarge: { discharged: true } },
+    });
+    expect((await journal.load()).attempts).toMatchObject([{ txHash: originalHash, stage: "success" }]);
+    await settleLedgers();
+    const after = await rpc.getAccountEntry(receiverPk);
+    expect(BigInt(after?.balanceStroops ?? "0") - BigInt(before?.balanceStroops ?? "0")).toBe(20_000_000n);
   });
 });
