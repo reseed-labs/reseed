@@ -135,7 +135,7 @@ their `unknown` state is discharged **for checkpoint promotion only** when
 every payment step has verified terminal-success evidence for its exact
 current identity (current run or prior recorded lineage) and all non-payment
 resources verify `present`. Verified `verify` cannot discharge payments
-because it does not use the executor evidence store.
+even when evidence is loaded for other resources.
 
 Network-reset recovery is explicit: the safe-abort default applies unless
 `--accept-reset` (live `apply`/`seed` with `--checkpoint`) accepts a blocking
@@ -144,22 +144,16 @@ reset detection. Checkpoint promotion requires an explicit
 incomplete run preserves the previous checkpoint bytes.
 
 SAC deployment and multi-request steps remain unsupported in live execution
-and halt safely with `UNSUPPORTED_EXECUTION` (`7`). The `heal` and `export`
-commands are not implemented. Custom `.wasm` contract deployment and
-invocation remain non-goals and out of scope.
+and stop with exit 7. Earlier steps may already have mutated ledger state.
+The offline `export` command refuses inline test seeds. `heal` is absent.
+Custom contract deployment and invocation remain outside scope.
 
-Two limitations are explicitly disclosed:
+The funding journal persists intent before a Friendbot request. Account
+existence cannot establish the origin of funds. Keep the journal together
+with transaction evidence. A checksum detects accidental corruption alone.
 
-- **Friendbot evidence:** Friendbot funding is submitted by the external
-  faucet service, not by Reseed's executor, and is **not** recorded as durable
-  transaction-attempt evidence. Funding is proven by returned account ID plus
-  post-funding on-ledger `getAccountEntry` verification only.
-- **Checkpoint durability:** checkpoint writes use a restrictive (`0600`)
-  temporary file in the destination directory, file `fsync`, and atomic
-  rename, but the checkpoint writer does **not** guarantee parent-directory
-  metadata durability after power loss (directory synchronization is a
-  separate hardening task). Atomic rename alone is not a power-loss
-  durability guarantee.
+Checkpoint writes use restrictive temporary files, file sync and atomic
+rename. Directory sync is best effort. Keep backups against power loss.
 
 ## Pre-1.0 status
 
