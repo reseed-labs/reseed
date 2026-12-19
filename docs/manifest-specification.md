@@ -390,3 +390,7 @@ The same `--profile` selection works with `validate`, `verify` and `apply`. Impo
 Manifest v2 accepts `clawbacks` declarations with a unique `alias`, an `issuer` account alias and a `type`. An `asset` declaration also requires `from`, an issued `asset` alias and a positive `amount`. A `claimableBalance` declaration requires `balance`, a declared balance alias or a 72 character v0 balance ID. The issuer must match the asset issuer when the declaration identifies it.
 
 Plans include issuer and target dependencies for each clawback. Use `--allow-payments` and the same `--evidence-store` for execution and verification. Reseed checks the live issuer and clawback flags before submission and verifies successful transaction evidence before treating a burn as complete. A changed or unresolved attempt blocks another burn. For a balance alias, first create and confirm the balance using the same evidence store. See the [Stellar clawback guide](https://developers.stellar.org/docs/build/guides/transactions/clawbacks).
+
+### Sponsored reserves
+
+Manifest sponsorship is not yet available. The Stellar package provides unsigned atomic sponsorship and exact-target revoke builders for integration work. See the [sponsored reserves guide](https://developers.stellar.org/docs/build/guides/transactions/sponsored-reserves).
