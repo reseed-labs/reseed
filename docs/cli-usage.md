@@ -119,7 +119,7 @@ node apps/cli/dist/bin.js verify manifest.json \
    - Executes `FriendbotClient.fundAccount` for each `missing` account with `funding.method === "friendbot"` (automatically handling Quickstart HTTP `502`/`503` warmup retries).
    - Verifies both `FriendbotFundingResult.accountId` and post-funding on-ledger `AccountEntry.accountId` via RPC `getAccountEntry`. **Every** Friendbot operation must reach `funded_and_verified`; any `failed`/`funded_unverified` result halts before execution composition (exit `4`).
    - Re-reconciles ledger state cleanly and re-applies the reset/RPC/seed/blocking gates to the refreshed report (an accepted reset bypasses only the reset-status check). Payment steps reconciling `unknown` (balance-unverifiable by design) pass this gate to scheduler policy; unknown non-payment steps and unactionable `missing`/`drifted` steps still block.
-   - Executes scheduled steps sequentially with durable intent before submission. Supported operations include account creation, atomic option changes, trustlines, data entries, claimable creation and receipt, bump sequence, trustline flags, payments, explicit strict paths, offers, clawbacks, sponsored reserves, revocations, pool share limits, deposits and withdrawals. See [classic operation boundaries](roadmap/audits/phase-9-completion-audit.md).
+   - Executes scheduled steps sequentially with durable intent before submission and a bounded wait for fresh pending hashes. Supported operations include account creation, atomic option changes, trustlines, data entries, claimable creation and receipt, bump sequence, trustline flags, payments, explicit strict paths, offers, clawbacks, sponsored reserves, revocations, pool share limits, deposits and withdrawals. See [classic operation boundaries](roadmap/audits/phase-9-completion-audit.md).
    - Use `--allow-payments` only after reviewing payments, strict paths, claimable creation, offers, clawbacks, sponsorships, revocations and pool operations. A path transfer can settle with a nonzero CLI exit. Reconciliation stays unknown and path attempts do not discharge ordinary payment checkpoints. Inspect the transaction before taking further action. SAC deployment and steps requiring several transactions stop with exit 7. Earlier work may already have succeeded.
    - Re-verifies against live RPC after execution and reloads validated evidence. Exit `0` means every scheduled step succeeded with terminal evidence, non-payment resources verify `present`, and every payment has exact terminal-success evidence for its current identity — it does **not** mean universal ledger convergence: payment steps remain canonically `unknown`, and `ledgerConverged` stays `false` for payment manifests.
    - **Checkpoint promotion with payments (ADR-0007 D6.4):** `--write-checkpoint` promotes only when *all* of the following hold: exit `0`; a fresh post-execution report with a current checkpoint exists; no RPC/root-seed errors; no unaccepted blocking reset and reset status not `inconclusive`; every non-payment step verifies `present` and every payment step remains canonically `unknown`; `evaluatePaymentDischarge()` over the reloaded validated evidence reports `applicable === true` and `discharged === true` (terminal success — stage/outcome/`getStatus`/`resultCode` agreeing, exact logical intent + occurrence + payload fingerprint — for *every* payment step, from this run or prior recorded lineage in the same evidence store); and no unresolved attempts remain. Discharge affects checkpoint eligibility only: it never rewrites a payment's reconciliation status and never makes `ledgerConverged` true. Any failed condition preserves the existing checkpoint bytes exactly and emits `CHECKPOINT_WRITE_SKIPPED` naming the actual failed condition. Reuse the same `--evidence-store` path across runs/reset recovery so prior lineage is recognized and previously succeeded payments are never resubmitted. `verify` cannot discharge payments (it does not use the executor evidence store), so payment manifests always exit non-zero under `verify` and never promote there. For non-payment manifests the same gate applies with the discharge conditions vacuous (zero `unknown` steps required).
@@ -211,6 +211,17 @@ reseed plan examples/projects/basic/reseed.json --profile test
 ```
 
 `resolve` validates the selected profile offline and prints the resulting manifest. The same selection is available to `validate`, `plan`, `verify` and `apply`. See [ADR-0013](adr/0013-project-profiles.md) for import, overlay and variable rules.
+
+## Waiting for a newly submitted transaction
+
+After a fresh RPC `PENDING` or `DUPLICATE` response, the CLI observes the
+same hash. If RPC reports `NOT_FOUND` while that attempt is pending, the
+CLI waits one second between reads and starts at most 30 reads within
+30 seconds. An in-flight RPC can take longer. Each observation is journaled.
+There is no additional send. A failed or unknown result, hash mismatch or
+exhausted wait stops execution. Earlier unresolved attempts still get one
+read per recovery pass. Retain the evidence file and inspect it before
+resuming. RPC history can expire.
 
 ## Execution previews
 

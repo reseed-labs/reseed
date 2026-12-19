@@ -39,10 +39,14 @@ import {
   type ExecutionPlan,
   type ExecutorReconciliationView,
   type ExecutorSchedulingPolicy,
+  type ExecutorTransactionPort,
   type PaymentIdentity,
   type TransactionAttemptEvidence,
 } from "@reseed/core";
-import { sanitizeErrorMessage } from "@reseed/stellar";
+import {
+  DEFAULT_TX_POLL_INTERVAL_MS, DEFAULT_TX_POLL_MAX_ATTEMPTS, DEFAULT_TX_POLL_TIMEOUT_MS,
+  sanitizeErrorMessage,
+} from "@reseed/stellar";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
 import {
   createExecutorTransactionPortAdapter,
@@ -128,6 +132,37 @@ function compositionFail(code: ExecutorCompositionErrorCode, message: string): n
   throw new ExecutorCompositionError(code, message);
 }
 
+// Only a fresh, acknowledged send can start a wait. The adapter persists each
+// observation outside the delay. Recovery of earlier attempts stays single-read.
+// https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getTransaction
+function observeFreshSubmissions(port: ExecutorTransactionPort): ExecutorTransactionPort {
+  let pending: string | undefined;
+  return {
+    prepare: (request) => port.prepare(request),
+    async submit(request) {
+      const result = await port.submit(request);
+      pending = result.outcome === "pending" &&
+        (result.sendStatus === "PENDING" || result.sendStatus === "DUPLICATE")
+        ? result.txHash : undefined;
+      return result;
+    },
+    async observe(hash) {
+      const fresh = pending === hash;
+      pending = undefined;
+      const deadline = Date.now() + DEFAULT_TX_POLL_TIMEOUT_MS;
+      let result = await port.observe(hash);
+      for (let reads = 1; fresh && reads < DEFAULT_TX_POLL_MAX_ATTEMPTS &&
+        result.txHash === hash && result.outcome === "pending" && result.getStatus === "NOT_FOUND"; reads++) {
+        if (Date.now() + DEFAULT_TX_POLL_INTERVAL_MS >= deadline) break;
+        await new Promise<void>((resolve) => setTimeout(resolve, DEFAULT_TX_POLL_INTERVAL_MS));
+        if (Date.now() >= deadline) break;
+        result = await port.observe(hash);
+      }
+      return result;
+    },
+  };
+}
+
 export function createExecutorComposition(
   input: ExecutorCompositionInput,
 ): ExecutorComposition {
@@ -204,7 +239,7 @@ export function createExecutorComposition(
       ...(input.clawbackEvidence !== undefined ? { authorizedClawbackSteps: input.clawbackEvidence.authorizedClawbackSteps } : {}),
       ...(input.offerEvidence !== undefined ? { authorizedOfferSteps: input.offerEvidence.authorizedOfferSteps } : {}),
       policy: input.policy,
-      transactionPort,
+      transactionPort: observeFreshSubmissions(transactionPort),
       loadAttempts,
     });
 
