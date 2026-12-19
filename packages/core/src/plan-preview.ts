@@ -123,12 +123,11 @@ function dependencyReason(kind: ExecutionPlanStepKind): string {
 }
 
 function disposition(step: ExecutionPlanStep, observed?: ReconciledPlanStep): PreviewDisposition {
-  if (step.kind === "poolOperation") return "blocked";
   if (observed?.status === "present") return "present";
   if (step.sponsorship !== undefined) return observed?.action.kind === "sponsor" ? "evidence_required" : "blocked";
   if (step.kind === "sponsorshipRevocation") return observed?.action.kind === "revokeSponsorship" ? "evidence_required" : "blocked";
   if (step.kind === "asset") return "observe";
-  if (step.kind === "payment" || step.kind === "pathPayment") return "evidence_required";
+  if (step.kind === "payment" || step.kind === "pathPayment" || step.kind === "poolOperation") return "evidence_required";
   if (observed !== undefined && (observed.status === "unknown" || observed.action.kind === "none")) return "blocked";
   if (step.kind === "account") {
     if (step.account.funding?.method === "friendbot") return "external";
