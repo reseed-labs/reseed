@@ -117,7 +117,7 @@ export type ExecutionRequestMappingErrorCode =
  */
 const SAFE_STEP_ID_PATTERN = /^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$/;
 const SAFE_STEP_PATH_PATTERN =
-  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags|pathPayments|offers)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
+  /^(accounts|assets|trustlines|payments|sacs|dataEntries|claimableBalances|claimableClaims|bumpSequences|trustlineFlags|pathPayments|offers|clawbacks)(\[\d+\])?(\.[a-zA-Z][a-zA-Z0-9]*)?$/;
 
 function safeStepId(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 128 && SAFE_STEP_ID_PATTERN.test(value)
@@ -693,6 +693,9 @@ function assertRecognizedStatusAction(
     case "pathPayment":
       allowed = status === "unknown" && action === "none";
       break;
+    case "clawback":
+      allowed = status === "unknown" && action === "none";
+      break;
     case "offer":
       allowed = (status === "missing" || status === "drifted") && action === "offer" ||
         (status === "present" || status === "unknown") && action === "none";
@@ -1093,6 +1096,8 @@ function mapStep(
   assertRecognizedStatusAction(step, reconciled);
 
   switch (step.kind) {
+    case "clawback":
+      return fail("NOT_EXECUTABLE", "Clawback execution requires verified attempt evidence.", step);
     case "offer": {
       if (context.allowPayments !== true) {
         return fail("PAYMENT_OPT_IN_REQUIRED", "Offers require explicit payment authorization.", step);

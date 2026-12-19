@@ -70,6 +70,7 @@ function describe(step: ExecutionPlanStep): string {
     case "sac": return `Deploy asset contract for ${step.sac.asset} (live deployment unsupported)`;
     case "payment": return `Pay ${step.payment.amount} ${step.payment.asset} from ${step.payment.from} to ${step.payment.to}`;
     case "pathPayment": return `Execute ${step.pathPayment.type} from ${step.pathPayment.from} to ${step.pathPayment.to}`;
+    case "clawback": return `Claw back ${step.clawback.alias} as ${step.clawback.issuer}`;
     case "offer": return `${step.offer.type} ${step.offer.alias} for ${step.offer.seller}: ${step.offer.selling} → ${step.offer.buying}`;
     case "claimableBalance": return `Create claimable balance of ${step.balance.amount} ${step.balance.asset}`;
     case "claimableClaim": return `Claim balance for ${step.claim.claimant}`;
@@ -82,6 +83,7 @@ function risk(step: ExecutionPlanStep): readonly [PreviewRisk, string] {
     case "accountOptions":
     case "trustlineFlags":
       return ["high", "Changes account or asset authorization."];
+    case "clawback":
     case "payment":
     case "pathPayment":
     case "offer":
