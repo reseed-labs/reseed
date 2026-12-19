@@ -1064,6 +1064,7 @@ function mapStep(
   allocation: SequenceAllocationState,
 ): readonly ExecutionRequest[] {
   const step = reconciled.step;
+  if (step.sponsorship !== undefined) return fail("NOT_EXECUTABLE", "Sponsored steps require atomic sponsorship execution.", step);
   if (safeStepId(step.id) === undefined || safeStepPath(step.path) === undefined) {
     fail("INVALID_INPUT", "Plan step identifier or path is not a recognized planner identifier.", step);
   }

@@ -20,15 +20,28 @@
     "bumpSequences": { "$ref": "reseed.manifest.v1.schema.json#/properties/bumpSequences" },
     "trustlineFlags": { "$ref": "reseed.manifest.v1.schema.json#/properties/trustlineFlags" },
     "pathPayments": { "$ref": "reseed.manifest.v1.schema.json#/properties/pathPayments" },
+    "sponsorships": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["alias", "sponsor", "targetStep"],
+        "additionalProperties": false,
+        "properties": {
+          "alias": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+          "sponsor": { "$ref": "reseed.manifest.v1.schema.json#/$defs/alias" },
+          "targetStep": { "type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$" }
+        }
+      }
+    },
     "clawbacks": {
       "type": "array",
       "items": { "$ref": "#/$defs/clawback" },
-      "description": "Issuer burns. Planning is blocked until evidence-aware execution is available."
+      "description": "Issuer burns with durable execution evidence."
     },
     "offers": {
       "type": "array",
       "items": { "$ref": "#/$defs/offer" },
-      "description": "Any nonempty list blocks planning and execution for the entire manifest."
+      "description": "Offers require durable execution evidence."
     }
   },
   "$defs": {

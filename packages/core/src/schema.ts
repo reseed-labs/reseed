@@ -31,6 +31,7 @@ import {
   type ManifestIssuedAsset,
   type ManifestOffer,
   type ManifestClawback,
+  type ManifestSponsorship,
   type ManifestPathPayment,
   type ManifestPayment,
   type ManifestSacDeclaration,
@@ -71,7 +72,7 @@ const V1_KEYS = new Set([
   "pathPayments",
 ]);
 
-const V2_KEYS = new Set([...V1_KEYS, "offers", "clawbacks"]);
+const V2_KEYS = new Set([...V1_KEYS, "offers", "clawbacks", "sponsorships"]);
 
 const ENV_SEED_KEYS = new Set(["mode", "envVar", "testOnly"]);
 const INLINE_SEED_KEYS = new Set(["mode", "value", "testOnly"]);
@@ -1761,6 +1762,43 @@ function validateClawbacksArray(raw: unknown, diagnostics: ManifestDiagnostic[])
   return parsed;
 }
 
+// https://developers.stellar.org/docs/build/guides/transactions/sponsored-reserves
+function validateSponsorships(raw: unknown, diagnostics: ManifestDiagnostic[]): ManifestSponsorship[] {
+  if (raw === undefined) return [];
+  const items = asUnknownArray(raw);
+  if (items === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "sponsorships", "Sponsorships must be an array.");
+    return [];
+  }
+  const result: ManifestSponsorship[] = [];
+  const aliases = new Set<string>();
+  const targets = new Set<string>();
+  for (const [index, item] of items.entries()) {
+    const path = `sponsorships[${String(index)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(diagnostics, "INVALID_TYPE", path, "Sponsorship must be an object.");
+      continue;
+    }
+    rejectUnknownKeys(item, new Set(["alias", "sponsor", "targetStep"]), path, diagnostics);
+    const alias = requiredAlias(item, "alias", "sponsorship alias", path, diagnostics);
+    const sponsor = requiredAlias(item, "sponsor", "sponsor account", path, diagnostics);
+    const target = item["targetStep"];
+    if (typeof target !== "string" || target.length > 128 || !/^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9-]*$/.test(target)) {
+      addDiag(diagnostics, "INVALID_TYPE", `${path}.targetStep`, "Target must be a planner step identifier.");
+      continue;
+    }
+    if (alias === undefined || sponsor === undefined) continue;
+    if (aliases.has(alias) || targets.has(target)) {
+      addDiag(diagnostics, "INVALID_MANIFEST", path, "Sponsorship aliases and targets must be unique.");
+      continue;
+    }
+    aliases.add(alias);
+    targets.add(target);
+    result.push({ alias, sponsor, targetStep: target });
+  }
+  return result;
+}
+
 function validateBumpSequencesArray(
   rawBumpSequences: unknown,
   diagnostics: ManifestDiagnostic[],
@@ -2495,6 +2533,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   const pathPayments = validatePathPaymentsArray(raw["pathPayments"], diagnostics);
   const offers = validVersion === 2 ? validateOffersArray(raw["offers"], diagnostics) : [];
   const clawbacks = validVersion === 2 ? validateClawbacksArray(raw["clawbacks"], diagnostics) : [];
+  const sponsorships = validVersion === 2 ? validateSponsorships(raw["sponsorships"], diagnostics) : [];
 
   if (diagnostics.length > 0 || validVersion === undefined || validNetwork === undefined) {
     return { ok: false, diagnostics };
@@ -2503,7 +2542,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   return {
     ok: true,
     manifest: {
-      ...(validVersion === 2 ? { version: validVersion, offers, ...(raw["clawbacks"] !== undefined ? { clawbacks } : {}) } : { version: validVersion }),
+      ...(validVersion === 2 ? { version: validVersion, offers, ...(raw["clawbacks"] !== undefined ? { clawbacks } : {}), ...(raw["sponsorships"] !== undefined ? { sponsorships } : {}) } : { version: validVersion }),
       network: validNetwork,
       ...(seed !== undefined ? { seed } : {}),
       accounts,

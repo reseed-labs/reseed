@@ -394,3 +394,7 @@ Plans include issuer and target dependencies for each clawback. Use `--allow-pay
 ### Sponsored reserves
 
 Manifest sponsorship is not yet available. The Stellar package provides unsigned atomic sponsorship and exact-target revoke builders for integration work. See the [sponsored reserves guide](https://developers.stellar.org/docs/build/guides/transactions/sponsored-reserves).
+
+Manifest v2 can describe a sponsorship window with `sponsorships`. Each item has a unique `alias`, a declared `sponsor` account alias and a `targetStep` planner identifier, such as `trustline:0`. Supported targets are account creation funded by the sponsor, a nonzero trustline, a data entry, a single signer addition, a new offer or a claimable balance. The target retains its step identifier and depends on the sponsor account. The sponsor and beneficiary must differ.
+
+Sponsorship execution is currently blocked until atomic execution and sponsorship evidence are integrated. Check the plan after changing declaration order because indexed step identifiers can change.

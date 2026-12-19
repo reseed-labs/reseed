@@ -249,6 +249,13 @@ export type ManifestClawback = {
   | { readonly type: "claimableBalance"; readonly balance: string }
 );
 
+/** An atomic sponsorship window around one declared planner step. */
+export interface ManifestSponsorship {
+  readonly alias: string;
+  readonly sponsor: string;
+  readonly targetStep: string;
+}
+
 /** Shared v1 resources. The v1 parser never emits a v2-only field. */
 interface ManifestResources {
   readonly network: SupportedNetwork;
@@ -267,6 +274,6 @@ interface ManifestResources {
 }
 
 export type ReseedManifest = ManifestResources & (
-  | { readonly version: 1; readonly offers?: never; readonly clawbacks?: never }
-  | { readonly version: typeof RESEED_MANIFEST_VERSION; readonly offers: readonly ManifestOffer[]; readonly clawbacks?: readonly ManifestClawback[] }
+  | { readonly version: 1; readonly offers?: never; readonly clawbacks?: never; readonly sponsorships?: never }
+  | { readonly version: typeof RESEED_MANIFEST_VERSION; readonly offers: readonly ManifestOffer[]; readonly clawbacks?: readonly ManifestClawback[]; readonly sponsorships?: readonly ManifestSponsorship[] }
 );
