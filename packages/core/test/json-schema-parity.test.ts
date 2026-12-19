@@ -158,7 +158,7 @@ describe("manifest v2 JSON Schema", () => {
     expect(schemaV2["required"]).toEqual(schema["required"]);
     expect(schemaV2["additionalProperties"]).toBe(false);
     expect(rootProperties).not.toHaveProperty("offers");
-    expect(Object.keys(properties).sort()).toEqual([...Object.keys(rootProperties), "offers", "clawbacks"].sort());
+    expect(Object.keys(properties).sort()).toEqual([...Object.keys(rootProperties), "offers", "clawbacks", "sponsorships"].sort());
     expect(properties["version"]).toEqual({ const: RESEED_MANIFEST_VERSION });
     for (const key of Object.keys(rootProperties)) {
       if (key === "version") continue;

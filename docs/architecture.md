@@ -150,3 +150,5 @@ The Stellar package exposes `buildSponsoredTransaction` for a single reserve-cre
 `buildRevokeSponsorshipTransaction` accepts an exact account, trustline, offer, data, claimable balance, pool or signer target. Its caller must verify the current sponsor and ledger entry before submission. Both builders require `allowPayments` and the signing and submission boundaries enforce the same opt-in. The manifest executor does not yet expose sponsorship.
 
 See the [Stellar sponsored reserves guide](https://developers.stellar.org/docs/build/guides/transactions/sponsored-reserves).
+
+Manifest v2 sponsorship declarations attach sponsor and beneficiary metadata to an existing reserve-creating plan step. The planner preserves its identifier and adds the sponsor dependency. Execution remains blocked until the atomic transaction and evidence path is integrated. RPC `getLedgerEntries` returns `LedgerEntryData`, which does not expose the enclosing ledger entry's sponsorship extension. See [getLedgerEntries](https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries).

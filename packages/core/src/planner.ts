@@ -12,6 +12,7 @@ import type {
   ManifestAccount,
   ManifestAccountOptions,
   ManifestDataEntry,
+  ManifestSponsorship,
   ReseedManifest,
 } from "./manifest.js";
 import {
@@ -206,7 +207,7 @@ export interface TrustlineFlagsPlanStep {
   readonly change: ResolvedTrustlineFlagChange;
 }
 
-export type ExecutionPlanStep =
+export type ExecutionPlanStep = (
   | AccountPlanStep
   | AccountOptionsPlanStep
   | AssetPlanStep
@@ -220,7 +221,8 @@ export type ExecutionPlanStep =
   | ClaimableClaimPlanStep
   | ClawbackPlanStep
   | BumpSequencePlanStep
-  | TrustlineFlagsPlanStep;
+  | TrustlineFlagsPlanStep
+) & { readonly sponsorship?: ManifestSponsorship & { readonly beneficiary: string } };
 
 /**
  * Deterministic, side-effect-free execution plan produced by the DAG planner.
@@ -973,6 +975,49 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
     });
   }
 
+  // Sponsorship wraps a declared reserve-creating step. Its identity remains
+  // unchanged so downstream dependencies continue to reference the same step.
+  const sponsorshipByTarget = new Map<string, ManifestSponsorship & { readonly beneficiary: string }>();
+  for (const [index, sponsorship] of (canonical.manifest.sponsorships ?? []).entries()) {
+    const path = `sponsorships[${String(index)}]`;
+    const targetIndex = draftSteps.findIndex((step) => step.id === sponsorship.targetStep);
+    const target = draftSteps[targetIndex];
+    let beneficiary: string | undefined;
+    if (target !== undefined) {
+      switch (target.kind) {
+        case "account":
+          if (target.account.funding?.method === "createAccount" &&
+              target.account.funding.from === sponsorship.sponsor) beneficiary = target.account.alias;
+          break;
+        case "trustline":
+          if (target.trustline.limit === undefined || !/^0(?:\.0+)?$/.test(target.trustline.limit)) beneficiary = target.trustline.account;
+          break;
+        case "dataEntry":
+          if (target.entry.value !== null) beneficiary = target.entry.account;
+          break;
+        case "accountOptions":
+          if (target.options.signers?.length === 1 && (target.options.signers[0]?.weight ?? 0) > 0 &&
+              Object.keys(target.options).every((key) => key === "signers")) beneficiary = target.accountAlias;
+          break;
+        case "offer":
+          if (target.offer.type === "createPassiveSellOffer" || target.offer.offerId === "0") beneficiary = target.offer.seller;
+          break;
+        case "claimableBalance":
+          beneficiary = canonical.accounts[0]?.alias;
+          break;
+        default: break;
+      }
+    }
+    if (!canonical.accounts.some((account) => account.alias === sponsorship.sponsor) ||
+        target === undefined || beneficiary === undefined || beneficiary === sponsorship.sponsor) {
+      prerequisiteDiagnostics.push(createPlanDiagnostic("PLAN_INVALID_INPUT", path,
+        "Sponsorship requires a distinct declared sponsor and a supported reserve-creating target step. Account creation must use the sponsor as its funding source."));
+      continue;
+    }
+    sponsorshipByTarget.set(target.id, { ...sponsorship, beneficiary });
+    draftSteps[targetIndex] = { ...target, rawDeps: [...target.rawDeps, accountNodeId(sponsorship.sponsor)] };
+  }
+
   if (prerequisiteDiagnostics.length > 0) {
     return { ok: false, diagnostics: prerequisiteDiagnostics };
   }
@@ -1042,7 +1087,8 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
     waveById.set(current.id, wave);
 
     const finalizedStep = finalizePlanStep(current, sortedDeps, wave);
-    orderedSteps.push(finalizedStep);
+    const sponsorship = sponsorshipByTarget.get(current.id);
+    orderedSteps.push(sponsorship === undefined ? finalizedStep : { ...finalizedStep, sponsorship });
 
     const dependents = [...(dependentsById.get(current.id) ?? [])].sort((a, b) =>
       a < b ? -1 : a > b ? 1 : 0,

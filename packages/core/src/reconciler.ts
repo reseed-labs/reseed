@@ -2082,6 +2082,12 @@ export async function reconcileExecutionPlan(
       }
     }
 
+    if (step.sponsorship !== undefined) {
+      status = "unknown";
+      action = stepAction(step, "none", "Sponsorship requires atomic execution and verified sponsorship evidence.");
+      reasons.push("Ledger entry data alone cannot establish the current sponsor.");
+    }
+
     if (action.kind !== "none") {
       actions.push(action);
     }

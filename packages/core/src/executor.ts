@@ -2078,6 +2078,15 @@ export function scheduleExecutionWaves(
       continue;
     }
 
+    if (step.sponsorship !== undefined) {
+      diagnostics.push(createExecutorDiagnostic("EXECUTOR_UNACTIONABLE_RESOURCE", "error",
+        `Sponsored step "${step.id}" requires atomic sponsorship evidence.`,
+        { stepId: step.id, path: step.path, blocksRun: true }));
+      decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
+        actionKind: reconciled.action.kind, disposition: "blocked", blockReason: "EXECUTOR_UNACTIONABLE_RESOURCE" });
+      continue;
+    }
+
     if (step.kind === "clawback" && reconciled.status !== "present") {
       if (input.authorizedClawbackSteps?.has(step.id) && input.policy.allowPayments &&
           reconciled.action.kind === "clawback" && reconciled.status === "missing") {
