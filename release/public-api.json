@@ -196,6 +196,7 @@
     "signTransactionInMemory",
     "validateFriendbotUrl",
     "verifyClawbackEvidence",
+    "verifyPoolOperationEvidence",
     "verifySponsorshipEvidence",
     "verifySponsorshipRevocationEvidence"
   ],
