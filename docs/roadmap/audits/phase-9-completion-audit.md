@@ -17,6 +17,8 @@ This follow-up records the classic operation coverage added after the [initial a
 
 The sponsorship and clawback implementation is in [#225](https://github.com/reseed-labs/reseed/pull/225) through [#230](https://github.com/reseed-labs/reseed/pull/230). Pool decoding, builders, manifest validation, planning, evidence and execution are covered by [#231](https://github.com/reseed-labs/reseed/pull/231), [#232](https://github.com/reseed-labs/reseed/pull/232), [#233](https://github.com/reseed-labs/reseed/pull/233), [#234](https://github.com/reseed-labs/reseed/pull/234), [#235](https://github.com/reseed-labs/reseed/pull/235), [#236](https://github.com/reseed-labs/reseed/pull/236) and [#237](https://github.com/reseed-labs/reseed/pull/237).
 
+The integrated [#230](https://github.com/reseed-labs/reseed/pull/230) merged to `main` at `ffccf0575b1ae5874c28f10eb3411f0e97b594f1`. The merged tree matched the reviewed candidate. The feature slices and audit were merged through their dependency branches. [#239](https://github.com/reseed-labs/reseed/pull/239) corrected the Quickstart workflow time budget.
+
 ## Evidence and recovery
 
 The executor checks the network, signing authority and value-movement opt-in. Destructive or value-moving operations use durable attempt records and verify the matching transaction envelope and result before treating an intent as complete. Changed, unresolved or renamed intents fail closed. A pool share balance or an asset balance change alone cannot establish an operation's identity.
@@ -29,7 +31,7 @@ RPC ledger entry data does not expose the enclosing sponsorship extension. A ver
 - The full disposable Quickstart suite passed 36 tests across 11 files locally and in hosted test execution. The hosted step exceeded its previous 10-minute limit, so the workflow now allows 20 minutes and the job allows 30 minutes for setup and cleanup.
 - Disposable Quickstart tests cover sponsored creation and revocation, clawback execution, pool share trustline creation, deposits and withdrawals, and repeated application without duplicate submissions.
 - The pool lifecycle also checks payment opt-in and changed-intent rejection.
-- Hosted checks and merge commits are recorded in the linked PRs.
+- The [final hosted Quickstart run](https://github.com/reseed-labs/reseed/actions/runs/50480833512) passed. Linux, Windows, CodeQL, dependency review and runtime checks also passed on the integration PR.
 
 ## Scope limits
 
