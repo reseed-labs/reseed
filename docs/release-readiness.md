@@ -2,7 +2,7 @@
 
 Gates that must be true before any Reseed tag, release, or package publication, plus the routine maintenance procedures used between releases. This document records readiness requirements only — it never authorizes publishing. Phase 15 prepares review archives and compatibility checks. Publication governance remains a separate release gate.
 
-Reseed is pre-1.0. Until a maintainer explicitly approves a release, nothing is tagged, released, or published.
+The 1.0 release candidate is under review. Until a maintainer explicitly approves a release, nothing is tagged, released, or published.
 
 ## 1. Release-readiness checklist
 

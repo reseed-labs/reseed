@@ -1,6 +1,6 @@
 {
   "name": "@reseed/core",
-  "version": "0.1.0",
+  "version": "1.0.0-rc.1",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -11,6 +11,6 @@
     }
   },
   "dependencies": {
-    "@reseed/stellar": "0.1.0"
+    "@reseed/stellar": "1.0.0-rc.1"
   }
 }

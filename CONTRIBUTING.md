@@ -1,6 +1,6 @@
 # Contributing to Reseed
 
-Contributions are welcome. Reseed is an independent, pre-1.0 community project
+Contributions are welcome. Reseed is an independent community project awaiting its first stable release
 for deterministic Stellar fixtures on `quickstart`, `testnet`, and `futurenet`.
 
 ## Scope and non-goals

@@ -25,3 +25,4 @@
 
 - [Maintainer guide](maintainer-guide.md)
 - [Release readiness](release-readiness.md)
+- [Stable release candidate](stable-release-candidate.md)
