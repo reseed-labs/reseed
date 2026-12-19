@@ -31,6 +31,7 @@ function payload(step: ExecutionPlanStep): unknown {
     case "payment": return step.payment;
     case "pathPayment": return step.pathPayment;
     case "offer": return step.offer;
+    case "clawback": return step.clawback;
     case "claimableBalance": return step.balance;
     case "claimableClaim": return step.claim;
     case "bumpSequence": return step.bump;
@@ -55,7 +56,7 @@ export function compareExecutionPlans(before: ExecutionPlan, after: ExecutionPla
   }
   const duplicates = new Map<string, { kind: string; stepIds: string[] }>();
   for (const step of after.steps) {
-    if (!["payment", "pathPayment", "claimableBalance", "offer"].includes(step.kind)) continue;
+    if (!["payment", "pathPayment", "claimableBalance", "offer", "clawback"].includes(step.kind)) continue;
     const data = payload(step);
     const intent = Object.fromEntries(Object.entries(data as Record<string, unknown>).filter(([key]) => key !== "alias"));
     const key = `${step.kind}:${canonical(intent)}`;

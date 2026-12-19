@@ -2072,6 +2072,17 @@ export function scheduleExecutionWaves(
       continue;
     }
 
+    if (step.kind === "clawback") {
+      diagnostics.push(createExecutorDiagnostic(
+        "EXECUTOR_UNACTIONABLE_RESOURCE", "error",
+        `Clawback step "${step.id}" requires verified attempt-history authorization.`,
+        { stepId: step.id, path: step.path, blocksRun: true },
+      ));
+      decisions.push({ stepId: step.id, stepKind: step.kind, path: step.path, wave: step.wave,
+        actionKind: reconciled.action.kind, disposition: "blocked", blockReason: "EXECUTOR_UNACTIONABLE_RESOURCE" });
+      continue;
+    }
+
     if (step.kind === "asset") {
       decisions.push({
         stepId: step.id,

@@ -1130,6 +1130,10 @@ export async function reconcileExecutionPlan(
     let resolvedTargetAddress: string | undefined;
 
     switch (step.kind) {
+      case "clawback":
+        status = "unknown";
+        reasons.push("Clawback execution requires verified attempt evidence.");
+        break;
       case "offer":
       {
         const evidence = options.verifiedOfferResults?.get(step.id);

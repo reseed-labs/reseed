@@ -16,7 +16,13 @@ describe("clawback manifest contract", () => {
       { alias: "balance-burn", type: "claimableBalance", issuer: "issuer", balance: balanceId }] });
     expect(resolved.clawbacks[0]?.resolvedAsset?.issuer).toBe("issuer");
     expect(resolved.clawbacks[1]?.resolvedBalance).toEqual({ kind: "balanceId", balanceIdHex: balanceId });
-    expect(buildExecutionPlan(resolved)).toMatchObject({ ok: false, diagnostics: [{ code: "PLAN_UNSUPPORTED_RESOURCE", path: "clawbacks" }] });
+    const plan = buildExecutionPlan(resolved);
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) throw new Error("Expected a plan.");
+    expect(plan.plan.stepById["clawback:burn"]).toMatchObject({
+      kind: "clawback",
+    });
+    expect(plan.plan.stepById["clawback:burn"]?.dependsOn).toEqual(expect.arrayContaining(["account:issuer", "account:holder"]));
   });
 
   it("rejects v1 declarations, zero amounts and unexpected fields", () => {

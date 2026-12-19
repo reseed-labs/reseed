@@ -20,6 +20,7 @@ import {
   type ResolvedBumpSequence,
   type ResolvedClaimableBalance,
   type ResolvedClaimableClaim,
+  type ResolvedClawback,
   type ResolvedIssuedAsset,
   type ResolvedManifest,
   type ResolvedOffer,
@@ -43,7 +44,8 @@ export type ExecutionPlanStepKind =
   | "pathPayment"
   | "offer"
   | "claimableBalance"
-  | "claimableClaim";
+  | "claimableClaim"
+  | "clawback";
 
 const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
   account: 0,
@@ -59,6 +61,7 @@ const STAGE_ORDER: Record<ExecutionPlanStepKind, number> = {
   offer: 12,
   claimableBalance: 10,
   claimableClaim: 11,
+  clawback: 13,
 };
 
 export interface AccountPlanStep {
@@ -173,6 +176,16 @@ export interface ClaimableClaimPlanStep {
   readonly claim: ResolvedClaimableClaim;
 }
 
+export interface ClawbackPlanStep {
+  readonly id: string;
+  readonly kind: "clawback";
+  readonly path: string;
+  readonly declarationIndex: number;
+  readonly wave: number;
+  readonly dependsOn: readonly string[];
+  readonly clawback: ResolvedClawback;
+}
+
 export interface BumpSequencePlanStep {
   readonly id: string;
   readonly kind: "bumpSequence";
@@ -205,6 +218,7 @@ export type ExecutionPlanStep =
   | OfferPlanStep
   | ClaimableBalancePlanStep
   | ClaimableClaimPlanStep
+  | ClawbackPlanStep
   | BumpSequencePlanStep
   | TrustlineFlagsPlanStep;
 
@@ -238,6 +252,7 @@ type DraftStep = (
   | Omit<TrustlinePlanStep, "wave" | "dependsOn">
   | Omit<DataEntryPlanStep, "wave" | "dependsOn">
   | Omit<ClaimableBalancePlanStep, "wave" | "dependsOn">
+  | Omit<ClawbackPlanStep, "wave" | "dependsOn">
   | Omit<ClaimableClaimPlanStep, "wave" | "dependsOn">
   | Omit<BumpSequencePlanStep, "wave" | "dependsOn">
   | Omit<TrustlineFlagsPlanStep, "wave" | "dependsOn">
@@ -255,6 +270,9 @@ function finalizePlanStep(
   wave: number,
 ): ExecutionPlanStep {
   switch (draft.kind) {
+    case "clawback":
+      return { id: draft.id, kind: draft.kind, path: draft.path,
+        declarationIndex: draft.declarationIndex, dependsOn, wave, clawback: draft.clawback };
     case "offer":
       return {
         id: draft.id, kind: draft.kind, path: draft.path,
@@ -518,6 +536,7 @@ function operationSource(
     case "bumpSequence": return [step.bump.account, "low"];
     case "trustlineFlags": return [step.change.issuer, "low"];
     case "claimableClaim": return [step.claim.claimant, "low"];
+    case "clawback": return [step.clawback.issuer, "medium"];
     case "trustline": return [step.trustline.account, "medium"];
     case "dataEntry": return [step.entry.account, "medium"];
     case "payment": return [step.payment.from, "medium"];
@@ -606,10 +625,6 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
   }
 
   const canonical = refCheck.resolved;
-  if (canonical.clawbacks.length > 0) {
-    return { ok: false, diagnostics: [createPlanDiagnostic("PLAN_UNSUPPORTED_RESOURCE", "clawbacks",
-      "Clawbacks require evidence-aware planning before execution is available.")] };
-  }
   const draftSteps: DraftStep[] = [];
 
   // Index declared active trustlines by `(accountAlias, canonicalAssetIdentity)` and collect missing payment prerequisite errors.
@@ -928,6 +943,27 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
       declarationIndex: claim.index,
       rawDeps: claimDeps,
       claim,
+    });
+  }
+
+  // Clawbacks depend on the issuer and the exact declared target.
+  // https://developers.stellar.org/docs/build/guides/transactions/clawbacks
+  for (const clawback of canonical.clawbacks) {
+    const deps = [accountNodeId(clawback.issuer)];
+    if (clawback.type === "asset") {
+      deps.push(accountNodeId(clawback.from));
+      if (clawback.resolvedAsset !== undefined) {
+        deps.push(assetNodeId(clawback.resolvedAsset.alias));
+        const trustline = activeTrustlineIdByHolderAsset.get(`${clawback.from}->${clawback.resolvedAsset.canonicalIdentity}`);
+        if (trustline !== undefined) deps.push(trustline);
+      }
+    } else if (clawback.resolvedBalance?.kind === "claimableBalance") {
+      deps.push(claimableBalanceNodeId(clawback.resolvedBalance.index));
+    }
+    draftSteps.push({
+      id: `clawback:${clawback.alias}`, kind: "clawback",
+      path: `clawbacks[${String(clawback.index)}]`, declarationIndex: clawback.index,
+      rawDeps: deps, clawback,
     });
   }
 
