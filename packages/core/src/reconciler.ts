@@ -183,6 +183,7 @@ export type PlannedActionKind =
   | "claimClaimableBalance"
   | "bumpSequence"
   | "setTrustlineFlags"
+  | "sponsor"
   | "clawback";
 
 export interface ReconciliationAction {
@@ -226,6 +227,8 @@ export interface ReconcileExecutionPlanOptions {
    */
   readonly predictedClaimableBalanceIds?: ReadonlyMap<string, string>;
   /** Successful creation attempts bound to the current declaration and source sequence. */
+  readonly authorizedSponsorshipSteps?: ReadonlySet<string>;
+  readonly completedSponsorshipSteps?: ReadonlySet<string>;
   readonly authorizedClawbackSteps?: ReadonlySet<string>;
   readonly completedClawbackSteps?: ReadonlySet<string>;
   readonly confirmedClaimableBalanceSteps?: ReadonlySet<string>;
@@ -2083,9 +2086,21 @@ export async function reconcileExecutionPlan(
     }
 
     if (step.sponsorship !== undefined) {
-      status = "unknown";
-      action = stepAction(step, "none", "Sponsorship requires atomic execution and verified sponsorship evidence.");
-      reasons.push("Ledger entry data alone cannot establish the current sponsor.");
+      if (options.completedSponsorshipSteps?.has(step.id)) {
+        status = "present";
+        action = stepAction(step, "none", "The recorded sponsorship transaction was verified.");
+        reasons.push("The recorded atomic sponsorship transaction was verified.");
+      } else if (options.authorizedSponsorshipSteps?.has(step.id) &&
+          (status === "missing" || (step.kind === "accountOptions" && status === "drifted") ||
+           ((step.kind === "offer" || step.kind === "claimableBalance") && status === "unknown"))) {
+        status = "missing";
+        action = stepAction(step, "sponsor", "Create the reserve entry in an atomic sponsorship window.");
+        reasons.push("The caller authorized a new sponsorship attempt.");
+      } else {
+        status = "unknown";
+        action = stepAction(step, "none", "Sponsorship requires atomic execution and verified sponsorship evidence.");
+        reasons.push("Ledger entry data alone cannot establish the current sponsor.");
+      }
     }
 
     if (action.kind !== "none") {

@@ -161,9 +161,11 @@ describe("manifest v2 JSON Schema", () => {
     expect(Object.keys(properties).sort()).toEqual([...Object.keys(rootProperties), "offers", "clawbacks", "sponsorships"].sort());
     expect(properties["version"]).toEqual({ const: RESEED_MANIFEST_VERSION });
     for (const key of Object.keys(rootProperties)) {
-      if (key === "version") continue;
+      if (key === "version" || key === "accounts") continue;
       expect(properties[key]).toEqual({ $ref: `reseed.manifest.v1.schema.json#/properties/${key}` });
     }
+    expect(properties["accounts"]).toMatchObject({ type: "array", minItems: 1,
+      items: { oneOf: [{ $ref: "#/$defs/derivedAccount" }, { $ref: "#/$defs/externalAccount" }] } });
     expect(properties["offers"]).toMatchObject({ type: "array", items: { $ref: "#/$defs/offer" } });
     expect(validateManifestSchema(loadJson("examples/manifests/valid-offers.json")).ok).toBe(true);
   });

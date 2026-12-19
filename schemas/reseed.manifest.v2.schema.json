@@ -9,7 +9,7 @@
     "version": { "const": 2 },
     "network": { "$ref": "reseed.manifest.v1.schema.json#/properties/network" },
     "seed": { "$ref": "reseed.manifest.v1.schema.json#/properties/seed" },
-    "accounts": { "$ref": "reseed.manifest.v1.schema.json#/properties/accounts" },
+    "accounts": { "type": "array", "minItems": 1, "items": { "oneOf": [{ "$ref": "#/$defs/derivedAccount" }, { "$ref": "#/$defs/externalAccount" }] } },
     "assets": { "$ref": "reseed.manifest.v1.schema.json#/properties/assets" },
     "trustlines": { "$ref": "reseed.manifest.v1.schema.json#/properties/trustlines" },
     "payments": { "$ref": "reseed.manifest.v1.schema.json#/properties/payments" },
@@ -45,6 +45,84 @@
     }
   },
   "$defs": {
+    "derivedAccount": {
+      "title": "Derived account",
+      "type": "object",
+      "required": [
+        "alias",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "alias": {
+          "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+        },
+        "source": {
+          "const": "derived"
+        },
+        "funding": {
+          "$ref": "#/$defs/funding"
+        },
+        "options": {
+          "$ref": "reseed.manifest.v1.schema.json#/$defs/accountOptions"
+        }
+      }
+    },
+    "externalAccount": {
+      "title": "External account",
+      "type": "object",
+      "required": [
+        "alias",
+        "source",
+        "publicKey"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "alias": {
+          "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+        },
+        "source": {
+          "const": "external"
+        },
+        "publicKey": {
+          "$ref": "reseed.manifest.v1.schema.json#/$defs/publicKey"
+        },
+        "funding": {
+          "$ref": "#/$defs/funding"
+        },
+        "options": {
+          "$ref": "reseed.manifest.v1.schema.json#/$defs/accountOptions"
+        }
+      }
+    },
+    "funding": {
+      "oneOf": [
+        {
+          "$ref": "reseed.manifest.v1.schema.json#/$defs/funding"
+        },
+        {
+          "type": "object",
+          "required": [
+            "method",
+            "from",
+            "startingBalance"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "createAccount"
+            },
+            "from": {
+              "$ref": "reseed.manifest.v1.schema.json#/$defs/alias"
+            },
+            "startingBalance": {
+              "type": "string",
+              "pattern": "^0+(?:\\.0{1,7})?$"
+            }
+          }
+        }
+      ]
+    },
     "clawback": {
       "oneOf": [
         {

@@ -1,3 +1,4 @@
+import type { SponsorshipExecutionEvidence } from "./sponsorship-evidence.js";
 /**
  * CLI execution composition root (P2-3): wires the existing core
  * scheduler, CLI transaction adapter, filesystem evidence store, and
@@ -73,6 +74,7 @@ export class ExecutorCompositionError extends Error {
 export interface ExecutorCompositionInput {
   readonly offerEvidence?: OfferExecutionEvidence;
   readonly clawbackEvidence?: ClawbackExecutionEvidence;
+  readonly sponsorshipEvidence?: SponsorshipExecutionEvidence;
   readonly plan: ExecutionPlan;
   /** Reconciled view of `plan`; every plan step must be represented. */
   readonly reconciliation: ExecutorReconciliationView;
@@ -162,6 +164,7 @@ export function createExecutorComposition(
     rpcSourceAccountProvider: input.rpcClient,
     paymentIdentities,
     ...(input.offerEvidence !== undefined ? { offerEvidence: input.offerEvidence } : {}),
+    ...(input.sponsorshipEvidence !== undefined ? { authorizedSponsorshipSteps: input.sponsorshipEvidence.authorizedSponsorshipSteps } : {}),
     ...(input.clawbackEvidence !== undefined ? { clawbackEvidence: input.clawbackEvidence } : {}),
     evidenceStore: input.evidenceStore,
     rpcClient: input.rpcClient,
@@ -188,6 +191,7 @@ export function createExecutorComposition(
       plan: input.plan,
       reconciliation: input.reconciliation,
       paymentIdentities,
+      ...(input.sponsorshipEvidence !== undefined ? { authorizedSponsorshipSteps: input.sponsorshipEvidence.authorizedSponsorshipSteps } : {}),
       ...(input.clawbackEvidence !== undefined ? { authorizedClawbackSteps: input.clawbackEvidence.authorizedClawbackSteps } : {}),
       ...(input.offerEvidence !== undefined ? { authorizedOfferSteps: input.offerEvidence.authorizedOfferSteps } : {}),
       policy: input.policy,

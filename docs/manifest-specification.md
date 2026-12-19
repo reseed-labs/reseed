@@ -393,8 +393,10 @@ Plans include issuer and target dependencies for each clawback. Use `--allow-pay
 
 ### Sponsored reserves
 
-Manifest sponsorship is not yet available. The Stellar package provides unsigned atomic sponsorship and exact-target revoke builders for integration work. See the [sponsored reserves guide](https://developers.stellar.org/docs/build/guides/transactions/sponsored-reserves).
+See the [sponsored reserves guide](https://developers.stellar.org/docs/build/guides/transactions/sponsored-reserves) for Stellar's reserve rules.
 
 Manifest v2 can describe a sponsorship window with `sponsorships`. Each item has a unique `alias`, a declared `sponsor` account alias and a `targetStep` planner identifier, such as `trustline:0`. Supported targets are account creation funded by the sponsor, a nonzero trustline, a data entry, a single signer addition, a new offer or a claimable balance. The target retains its step identifier and depends on the sponsor account. The sponsor and beneficiary must differ.
 
-Sponsorship execution is currently blocked until atomic execution and sponsorship evidence are integrated. Check the plan after changing declaration order because indexed step identifiers can change.
+Use `--allow-payments` and a durable `--evidence-store` when applying sponsorships. Each window is submitted as one transaction and requires the sponsor and beneficiary signatures. A zero starting balance is permitted only for an account created by its declared sponsor. Check the plan after changing declaration order because indexed step identifiers can change.
+
+Successful windows are verified against their recorded transaction envelopes and results. This establishes the original sponsorship transaction. Stellar RPC ledger entry data does not expose the enclosing sponsorship extension, so the original transaction alone cannot establish the current sponsor after a transfer or revocation. Replays with missing or mismatched evidence are blocked. Manifest revocation is not yet available.

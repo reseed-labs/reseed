@@ -164,7 +164,7 @@ describe("ledger authorization evaluator", () => {
     });
   });
 
-  it.each(["manageBuyOffer", "manageSellOffer", "createPassiveSellOffer", "clawback", "clawbackClaimableBalance"])(
+  it.each(["manageBuyOffer", "manageSellOffer", "createPassiveSellOffer", "clawback", "clawbackClaimableBalance", "beginSponsoringFutureReserves", "endSponsoringFutureReserves", "revokeSponsorship"])(
     "requires the medium threshold for %s", (operationType) => {
       const decision = evaluateLedgerAuthorization({
         transactionSourceAccountId: PK_A,
