@@ -218,7 +218,139 @@ describe("unlisted signer notice (ADR-0010 D2)", () => {
   });
 });
 
+describe("resulting issuer flags (ADR-0010 D3)", () => {
+  it.each([
+    { flags: 0, options: { setFlags: ["clawbackEnabled"] } },
+    { flags: 10, options: { clearFlags: ["revocable"] } },
+    { flags: 2, options: { setFlags: ["clawbackEnabled"], clearFlags: ["revocable"] } },
+    { flags: 11, options: { clearFlags: ["revocable"], homeDomain: "new.example" } },
+  ])("refuses $options from flags $flags without scheduling a partial change", async ({ flags, options }) => {
+    const { report, step } = await reconcileAdminOptions(optionsManifest(options), accountEntry({ flags }));
+    expect(step.status).toBe("drifted");
+    expect(step.action.kind).toBe("none");
+    expect(report.diagnostics).toContainEqual(expect.objectContaining({
+      code: "INVALID_RESULTING_ACCOUNT_FLAGS", severity: "error", resourceId: step.step.id,
+    }));
+    expect(step.reasons.join(" ")).toContain("revocable");
+  });
+
+  it.each([
+    { flags: 10, options: { clearFlags: ["revocable", "clawbackEnabled"] }, action: "update" },
+    { flags: 10, options: { clearFlags: ["clawbackEnabled"] }, action: "update" },
+    { flags: 2, options: { setFlags: ["clawbackEnabled"] }, action: "update" },
+    { flags: 10, options: { setFlags: ["clawbackEnabled"] }, action: "none" },
+    { flags: 10, options: { homeDomain: "test.example" }, action: "update" },
+    { flags: 3, options: { clearFlags: ["revocable"] }, action: "update" },
+  ])("allows $options from flags $flags", async ({ flags, options, action }) => {
+    const { report, step } = await reconcileAdminOptions(optionsManifest(options), accountEntry({ flags }));
+    expect(step.action.kind).toBe(action);
+    expect(step.status).toBe(action === "none" ? "present" : "drifted");
+    expect(report.diagnostics.map((d) => d.code)).not.toContain("INVALID_RESULTING_ACCOUNT_FLAGS");
+  });
+});
+
 describe("lockout and signer-count guards (ADR-0010 D4)", () => {
+  const zeroThresholds = { low: 0, medium: 0, high: 0 };
+  const masterOnly = accountEntry({ thresholds: { ...zeroThresholds, masterWeight: 1 } });
+  const locked = accountEntry({ thresholds: { ...zeroThresholds, masterWeight: 0 } });
+  const holder = { type: "ed25519", key: PK_HOLDER, weight: 5 } as const;
+  const removeHolder = { type: "account", alias: "holder", weight: 0 };
+
+  it.each([
+    {
+      scenario: "disable the only master with inherited zero thresholds",
+      entry: masterOnly,
+      options: { thresholds: { masterWeight: 0 } },
+    },
+    {
+      scenario: "explicitly zero all thresholds and the only master",
+      entry: accountEntry(),
+      options: { thresholds: { ...zeroThresholds, masterWeight: 0 } },
+    },
+    {
+      scenario: "lower high to zero and remove the last signer with the master disabled",
+      entry: accountEntry({
+        thresholds: { ...zeroThresholds, masterWeight: 0, high: 5 },
+        signers: [holder],
+      }),
+      options: { thresholds: { high: 0 }, signers: [removeHolder] },
+    },
+    {
+      scenario: "remove all signer weight in one target",
+      entry: accountEntry({ ...masterOnly, signers: [holder] }),
+      options: { thresholds: { masterWeight: 0 }, signers: [removeHolder] },
+    },
+    {
+      scenario: "accept an already locked account as converged",
+      entry: locked,
+      options: { thresholds: { masterWeight: 0 } },
+    },
+    {
+      scenario: "propose a self-repair on an already locked account",
+      entry: locked,
+      options: { thresholds: { masterWeight: 1 } },
+    },
+  ])("refuses to $scenario", async ({ entry, options }) => {
+    const manifest = optionsManifest(options);
+    const before = structuredClone({ entry, manifest });
+    const { report, step } = await reconcileAdminOptions(manifest, entry);
+    expect(step.status).toBe("drifted");
+    expect(step.action.kind).toBe("none");
+    expect(report.diagnostics).toContainEqual(
+      expect.objectContaining({ code: "SIGNER_LOCKOUT_RISK", severity: "error" }),
+    );
+    expect({ entry, manifest }).toEqual(before);
+  });
+
+  it("keeps a positive master at zero thresholds converged", async () => {
+    const { step } = await reconcileAdminOptions(
+      optionsManifest({ thresholds: zeroThresholds }),
+      masterOnly,
+    );
+    expect(step.status).toBe("present");
+    expect(step.action.kind).toBe("none");
+  });
+
+  it("counts an unlisted co-signer when disabling the master at zero thresholds", async () => {
+    const { report, step } = await reconcileAdminOptions(
+      optionsManifest({ thresholds: { masterWeight: 0 } }),
+      accountEntry({ ...masterOnly, signers: [holder] }),
+    );
+    expect(step.action.kind).toBe("update");
+    expect(report.diagnostics.map((d) => d.code)).toContain("UNLISTED_SIGNER_PRESENT");
+  });
+
+  it("reports a non-Ed25519-only replacement even at zero thresholds", async () => {
+    const { report, step } = await reconcileAdminOptions(
+      optionsManifest({
+        thresholds: { masterWeight: 0 },
+        signers: [{ type: "sha256Hash", hashHex: "a".repeat(64), weight: 1 }],
+      }),
+      masterOnly,
+    );
+    expect(step.action.kind).toBe("update");
+    expect(report.diagnostics).toContainEqual(
+      expect.objectContaining({ code: "NON_ED25519_AUTHORIZATION_REQUIRED", severity: "info" }),
+    );
+  });
+
+  it("defers a master change when the replacement signer cannot be resolved", async () => {
+    const manifest = {
+      ...optionsManifest(
+        {
+          thresholds: { masterWeight: 0 },
+          signers: [{ type: "account", alias: "replacement", weight: 1 }],
+        },
+        [{ alias: "replacement", source: "derived" }],
+      ),
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+    };
+    const { step } = await reconcileAdminOptions(manifest, masterOnly);
+    expect(step.status).toBe("unknown");
+    expect(step.action.kind).toBe("none");
+    expect(step.reasons.join(" ")).toContain("replacement");
+  });
+
   it("blocks threshold targets above the reachable signer weight", async () => {
     const { report, step } = await reconcileAdminOptions(
       optionsManifest({ thresholds: { high: 5 } }),
@@ -248,6 +380,29 @@ describe("lockout and signer-count guards (ADR-0010 D4)", () => {
     ).toBe(false);
   });
 
+  it.each([
+    { start: 19, weight: 0, action: "update" },
+    { start: 20, weight: 0, action: "none" },
+    { start: 20, weight: 2, action: "update" },
+  ])("checks capacity after each operation with $start signers and existing target weight $weight", async ({
+    start, weight, action,
+  }) => {
+    const signers = SIGNER_PKS.slice(0, start).map((key) => ({ type: "ed25519" as const, key, weight: 1 }));
+    const { report, step } = await reconcileAdminOptions(
+      optionsManifest({
+        signers: [
+          { type: "ed25519PublicKey", publicKey: SIGNER_PKS[0], weight },
+          ...(weight === 0 ? [{ type: "account", alias: "holder", weight: 1 }] : []),
+        ],
+      }),
+      accountEntry({ signers }),
+    );
+    expect(step.action.kind).toBe(action);
+    const diagnostic = report.diagnostics.find((d) => d.code === "SIGNER_LOCKOUT_RISK");
+    if (action === "none") expect(diagnostic?.message).toContain("21");
+    else expect(diagnostic).toBeUndefined();
+  });
+
   it("blocks additions that would exceed the 20-signer protocol cap", async () => {
     const observedSigners = SIGNER_PKS.slice(0, 20).map((key) => ({
       type: "ed25519" as const,
@@ -267,11 +422,10 @@ describe("lockout and signer-count guards (ADR-0010 D4)", () => {
   it("normalizes hash signer identities in the resulting set (no false cap overflow)", async () => {
     // Known StrKey vector for sha256Hash("aa...a") (see reconciler.test.ts).
     const SHA256_STRKEY = "XCVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKVKV6IF";
-    const observedSigners = Array.from({ length: 20 }, () => ({
-      type: "sha256Hash" as const,
-      key: SHA256_STRKEY,
-      weight: 1,
-    }));
+    const observedSigners = [
+      ...SIGNER_PKS.slice(0, 19).map((key) => ({ type: "ed25519" as const, key, weight: 1 })),
+      { type: "sha256Hash" as const, key: SHA256_STRKEY, weight: 1 },
+    ];
     const { report, step } = await reconcileAdminOptions(
       optionsManifest({
         signers: [{ type: "sha256Hash", hashHex: "a".repeat(64), weight: 2 }],
