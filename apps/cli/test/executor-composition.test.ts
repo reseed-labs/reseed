@@ -646,6 +646,46 @@ describe("createExecutorComposition execution", () => {
     expect([...rig.composition.paymentIdentities.keys()]).toEqual(["payment:0"]);
   });
 
+  it("waits for a fresh pending hash to become visible without resending", async () => {
+    const rig = await makeRig();
+    rig.fake.getTransactionStatus.mockImplementationOnce((txHash) => Promise.resolve({
+      network: "testnet", txHash, outcome: "pending", ambiguous: true,
+      getStatus: "NOT_FOUND", diagnostic: "",
+    }));
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const result = rig.composition.run();
+      await vi.runAllTimersAsync();
+      expect((await result).status).toBe("all_scheduled_steps_succeeded");
+      expect(rig.fake.sendSignedTransaction).toHaveBeenCalledTimes(rig.order.length);
+      const hashes = rig.fake.getTransactionStatus.mock.calls.map(([hash]) => hash);
+      expect(hashes[0]).toBe(hashes[1]);
+      expect(rig.memory?.getHistory().attempts.find((attempt) => attempt.txHash === hashes[0]))
+        .toMatchObject({ pollAttempts: 2, stage: "success" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds persistent NOT_FOUND and preserves a single pending attempt", async () => {
+    const rig = await makeRig();
+    rig.fake.getTransactionStatus.mockImplementation((txHash) => Promise.resolve({
+      network: "testnet", txHash, outcome: "pending", ambiguous: true,
+      getStatus: "NOT_FOUND", diagnostic: "",
+    }));
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const result = rig.composition.run();
+      await vi.runAllTimersAsync();
+      expect((await result).status).toBe("halted");
+      expect(rig.fake.sendSignedTransaction).toHaveBeenCalledTimes(1);
+      expect(rig.fake.getTransactionStatus).toHaveBeenCalledTimes(30);
+      expect(rig.memory?.getHistory().attempts).toMatchObject([{ stage: "pending", pollAttempts: 30 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not hold the filesystem evidence-store lock across a deferred send RPC", async () => {
     const plan = buildDerivedPlan();
     const steps = reconciledView(plan);
@@ -726,6 +766,7 @@ describe("createExecutorComposition execution", () => {
     const result = await rig.composition.run();
     expect(result.status).toBe("halted");
     expect(result.halt?.phase).toBe("recovery");
+    expect(rig.fake.getTransactionStatus).toHaveBeenCalledTimes(1);
     expect(rig.fake.sendSignedTransaction).not.toHaveBeenCalled();
     expect(rig.fake.getAccountSummary).not.toHaveBeenCalled();
   });
