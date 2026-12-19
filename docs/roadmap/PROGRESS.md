@@ -5,9 +5,9 @@ phase is marked **Complete** only after its implementation has merged and its
 completion audit has recorded evidence. Phase status is not inferred from
 committed code alone.
 
-**Last verified:** 2026-12-15
+**Last verified:** 2026-12-19
 
-## Verified baseline
+## Historical baseline
 
 | Check | Result |
 |---|---|
@@ -25,6 +25,14 @@ committed code alone.
 | Open pull requests | 2 automated Dependabot PRs (`#154`, `#155`); 0 pending Phase 1–7 PRs |
 | License | Apache-2.0 (`LICENSE` + `package.json`, merged via PR `#69`) |
 
+## Integrated feature stack
+
+The feature stack landed on `main` at `b8c22e34ceca7162152fd736a497173fdc999ca0` via [#195](https://github.com/reseed-labs/reseed/pull/195). PRs #192–194 and #196–216 were squash merged through their original base branches. #190 and #191 merged into main. The integrated tree matched the reviewed release candidate.
+
+The integration PR passed Linux, Windows, Quickstart, CodeQL, dependency review and runtime checks. The [main CI run](https://github.com/reseed-labs/reseed/actions/runs/50425521588) passed. The [main Quickstart run](https://github.com/reseed-labs/reseed/actions/runs/50425521670) passed.
+
+The earlier #202 Quickstart failure was a fixed sequence target that could be below the current ledger sequence. The integrated test now uses a higher target. #211's package verification cache failure was fixed by allowing registry fallback. #208's timestamp assertion was made deterministic in the later stack. Windows checkout failures on #212 and #213 passed on retry. Intermediate runs cancelled after merging used the same reviewed tree as #216.
+
 ## Phase ledger
 
 | Phase | Name | Status | Tracking | Evidence |
@@ -37,18 +45,23 @@ committed code alone.
 | 6 | Account data management | Complete | [#122](https://github.com/reseed-labs/reseed/issues/122) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-6-audit](audits/phase-6-audit.md)), under the documented Phase 5-gate exception in #122. Merged 2026-12-12 via PRs #124, #126, #128, #130, #132, #134, #136, #138 (`ADR-0008` `dataEntries[]` end-to-end). |
 | 7 | Claimable balance management | Complete | [#139](https://github.com/reseed-labs/reseed/issues/139) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-7-audit](audits/phase-7-audit.md)), under the documented Phase 6-gate exception in #139. Merged 2026-12-12 via PRs #141, #143, #145, #147, #149, #151, #153 (`ADR-0009` `claimableBalances[]` / `claimableClaims[]` end-to-end). |
 | 8 | Signer and threshold convergence | Complete | [#164](https://github.com/reseed-labs/reseed/issues/164) | Completion audit verdict: `COMPLETE_WITH_EXCEPTIONS` ([phase-8-audit](audits/phase-8-audit.md)), under ADR-0010 (#157). Merged 2026-12-15 via PRs #157, #159, #161, #163, #165; integrated `main` verified after merges (57 test files / 740 tests, signer-convergence E2E green on GitHub). Deferred non-critical follow-ups remain documented in the audit §5/E4. |
-| 9 | Classic operation coverage | In progress | [#167](https://github.com/reseed-labs/reseed/issues/167) | Scoped by ADR-0011 (tranche-ordered: bump sequence + set trustline flags, path payments, offers, sponsored reserves, clawback, liquidity pools). No operation is advertised as supported until it meets all ten §12 requirements. [Phase 9 audit](audits/phase-9-audit.md) is ready for review; merge and scope exceptions remain recorded there. |
-| 10 | Manifest profiles and environments | In progress | — | [ADR-0013](../adr/0013-project-profiles.md) and [Phase 10 audit](audits/phase-10-audit.md) cover the implementation. Merge verification remains pending. |
-| 11 | Advanced planning and preview | In progress | — | [ADR-0014](../adr/0014-execution-preview.md) and [Phase 11 audit](audits/phase-11-audit.md) cover the implementation. Merge verification remains pending. |
-| 12 | Recovery and evidence management | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
-| 13 | Project tooling | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
-| 14 | GitHub Actions integration | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
-| 15 | Package distribution | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
-| 16 | Compatibility and supply-chain security | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
-| 17 | Execution reporting | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
-| 18 | Ecosystem adoption | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
-| 19 | Governance and sustainability | Planned | — | Requires scoped issue(s) and an ADR before implementation. Blocked until Phase 3 completes or an exception is approved. |
-| 20 | Reseed 1.0 | Planned | — | Requires Phase 1–19 completion and the release requirements in the roadmap. |
+| 9 | Classic operation coverage | Complete with exceptions | [#195](https://github.com/reseed-labs/reseed/pull/195) | [Phase 9 audit](audits/phase-9-audit.md) records offers, path payments, bump and trustline flags. Sponsorship, clawback and pools remain deferred. |
+| 10 | Manifest profiles and environments | Complete | [#204](https://github.com/reseed-labs/reseed/pull/204), [#207](https://github.com/reseed-labs/reseed/pull/207) | [Phase 10 audit](audits/phase-10-audit.md) covers profiles, overlays and inheritance. |
+| 11 | Advanced planning and preview | Complete | [#205](https://github.com/reseed-labs/reseed/pull/205) | [Phase 11 audit](audits/phase-11-audit.md) covers previews, comparisons and estimated costs. |
+| 12 | Recovery and evidence management | Complete | [#208](https://github.com/reseed-labs/reseed/pull/208) | [Phase 12 audit](audits/phase-12-audit.md) covers durable identities, inspection and recovery. |
+| 13 | Project tooling | Complete | [#209](https://github.com/reseed-labs/reseed/pull/209) | [Phase 13 audit](audits/phase-13-audit.md) covers init, diff, status, export and doctor. |
+| 14 | GitHub Actions integration | Complete with exceptions | [#210](https://github.com/reseed-labs/reseed/pull/210) | [Phase 14 audit](audits/phase-14-audit.md) covers reusable workflows. Live public testnet execution remains unverified. |
+| 15 | Package distribution | Complete with exceptions | [#211](https://github.com/reseed-labs/reseed/pull/211) | [Phase 15 audit](audits/phase-15-audit.md) covers archives and consumer verification. Publication remains gated. |
+| 16 | Compatibility and supply-chain security | Complete with exceptions | [#212](https://github.com/reseed-labs/reseed/pull/212) | [Phase 16 audit](audits/phase-16-audit.md) covers runtime checks, SBOM and unsigned build inputs. Signed provenance remains a publication gate. |
+| 17 | Execution reporting | Complete | [#213](https://github.com/reseed-labs/reseed/pull/213) | [Phase 17 audit](audits/phase-17-audit.md) covers versioned execution reports. |
+| 18 | Ecosystem adoption | Complete | [#214](https://github.com/reseed-labs/reseed/pull/214) | [Phase 18 audit](audits/phase-18-audit.md) covers tutorial and integration guides. |
+| 19 | Governance and sustainability | Complete | [#215](https://github.com/reseed-labs/reseed/pull/215) | [Phase 19 audit](audits/phase-19-audit.md) covers solo led maintenance policies. |
+| 20 | Reseed 1.0 | Release candidate | [#216](https://github.com/reseed-labs/reseed/pull/216) | [Phase 20 audit](audits/phase-20-audit.md) covers candidate verification. Stable release approval and publication remain pending. |
+| 21 | Stellar wallet ecosystem kit | Planned exploration | — | Requires the Phase 20 gate and review of supported wallet APIs. |
+| 22 | Soroban developer toolkit | Planned exploration | — | Custom smart contracts remain outside repository scope. |
+| 23 | Smart accounts and passkeys | Planned exploration | — | Requires a security design and scope review. |
+| 24 | Stellar asset and payment developer kit | Partial | — | Classic asset and payment primitives exist. Additional lifecycle and simulation workflows remain. |
+| 25 | SDK and integration ecosystem | Partial | — | Typed package APIs and archive verification exist. Stable compatibility and optional integrations remain. |
 
 ## Phase 3 checklist
 
