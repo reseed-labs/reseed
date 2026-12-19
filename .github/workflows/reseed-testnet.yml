@@ -1,0 +1,98 @@
+name: Reusable Reseed testnet fixtures
+on:
+  workflow_call:
+    inputs:
+      reseed-ref:
+        required: true
+        type: string
+      manifest:
+        required: true
+        type: string
+      profile:
+        type: string
+        default: ""
+      execute:
+        type: boolean
+        default: false
+      initialize-evidence:
+        type: boolean
+        default: false
+      evidence-run-id:
+        description: Prior workflow run containing the evidence artifact
+        type: string
+        default: ""
+    secrets:
+      RESEED_TEST_SEED:
+        required: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  apply:
+    if: inputs.execute
+    runs-on: ubuntu-latest
+    environment: reseed-testnet
+    concurrency:
+      group: reseed-testnet-${{ github.repository }}-${{ inputs.manifest }}
+      cancel-in-progress: false
+    steps:
+      - name: Check source and evidence selection
+        env:
+          RESEED_REF: ${{ inputs.reseed-ref }}
+          RUN_ID: ${{ inputs.evidence-run-id }}
+          INITIALIZE: ${{ inputs.initialize-evidence }}
+        run: |
+          [[ "$RESEED_REF" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$INITIALIZE" == "true" ]]; then
+            [[ -z "$RUN_ID" ]]
+          else
+            [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: reseed-labs/reseed
+          ref: ${{ inputs.reseed-ref }}
+          path: .reseed-tool
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Build trusted Reseed source
+        working-directory: .reseed-tool
+        run: |
+          npm ci
+          npm run build
+      - name: Restore prior evidence
+        if: '!inputs.initialize-evidence'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: reseed-testnet-evidence
+          path: ${{ runner.temp }}/reseed-evidence
+          run-id: ${{ inputs.evidence-run-id }}
+          github-token: ${{ github.token }}
+      - id: execute
+        name: Apply approved testnet fixtures
+        env:
+          RESEED_MANIFEST: ${{ inputs.manifest }}
+          RESEED_PROFILE: ${{ inputs.profile }}
+          RESEED_TEST_SEED: ${{ secrets.RESEED_TEST_SEED }}
+          RESEED_EVIDENCE: ${{ runner.temp }}/reseed-evidence/evidence.json
+          INITIALIZE: ${{ inputs.initialize-evidence }}
+        run: |
+          if [[ "$INITIALIZE" == "true" ]]; then
+            mkdir -p "$(dirname "$RESEED_EVIDENCE")"
+          else
+            test -f "$RESEED_EVIDENCE"
+          fi
+          node .reseed-tool/.github/actions/reseed/testnet.mjs
+      - name: Retain execution evidence
+        if: always() && steps.execute.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: reseed-testnet-evidence
+          path: ${{ runner.temp }}/reseed-evidence/evidence.json
+          retention-days: 7
+          if-no-files-found: warn

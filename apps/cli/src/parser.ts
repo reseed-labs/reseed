@@ -1,18 +1,32 @@
 import { parseArgs } from "node:util";
+import { isSupportedNetworkName, type SupportedNetwork } from "@reseed/stellar";
 import { CLI_EXIT_CODES } from "./exit-codes.js";
 import { CliOperationError } from "./io.js";
 
-export const CLI_VERSION = "0.1.0" as const;
+export const CLI_VERSION = "1.0.0-rc.1" as const;
 
-export const SUPPORTED_CLI_COMMANDS = ["validate", "plan", "apply", "seed", "verify"] as const;
+export const SUPPORTED_CLI_COMMANDS = ["init", "validate", "resolve", "plan", "apply", "seed", "verify", "inspect", "recover", "diff", "status", "export", "doctor"] as const;
 export type CliCommandName = (typeof SUPPORTED_CLI_COMMANDS)[number];
 
 export type ParsedCliAction =
   | { readonly kind: "help" }
   | { readonly kind: "version" }
+  | { readonly kind: "init"; readonly directory: string; readonly network: SupportedNetwork; readonly json: boolean }
+  | { readonly kind: "doctor"; readonly network?: SupportedNetwork; readonly rpcUrl?: string; readonly json: boolean }
+  | {
+      readonly kind: "evidence";
+      readonly command: "inspect" | "recover";
+      readonly network: SupportedNetwork;
+      readonly evidenceStorePath: string;
+      readonly json: boolean;
+      readonly migrate: boolean;
+      readonly resolve: boolean;
+      readonly exportEvidence: boolean;
+      readonly rpcUrl?: string;
+    }
   | {
       readonly kind: "command";
-      readonly command: CliCommandName;
+      readonly command: Exclude<CliCommandName, "inspect" | "recover" | "init" | "doctor">;
       readonly manifestPath: string;
       readonly json: boolean;
       readonly rpcUrl?: string;
@@ -23,6 +37,10 @@ export type ParsedCliAction =
       readonly allowPayments: boolean;
       readonly acceptReset: boolean;
       readonly evidenceStorePath?: string;
+      readonly profile?: string;
+      readonly comparePath?: string;
+      readonly compareProfile?: string;
+      readonly reportPath?: string;
     };
 
 export const CLI_USAGE_TEXT = `Reseed CLI (${CLI_VERSION}) — Deterministic, RPC-only Stellar/Soroban fixture seeder
@@ -32,15 +50,26 @@ Usage:
   reseed <command> --manifest <manifest.json> [options]
 
 Commands:
+  init        Create a new project directory with --network
+  diff        Compare a manifest or profile with --compare <manifest>
+  status      Read live ledger status without changing it
+  export      Export the resolved manifest to stdout
+  doctor      Check runtime and optionally the selected RPC network
   validate    Validate manifest schema and cross-resource references (offline)
+  resolve     Resolve and validate a project profile (offline)
   plan        Build deterministic DAG execution plan (offline; optional --checkpoint RPC check)
   apply       Reconcile ledger, run Friendbot funding, and execute manifest mutations (canonical)
   seed        Deprecated alias for apply (use 'reseed apply')
   verify      Reconcile desired manifest against Stellar RPC ledger state and reset baseline
+  inspect     Inspect an evidence store without changing it
+  recover     Preview recovery or explicitly migrate an evidence store
 
 Options:
   -m, --manifest <path>          Path to manifest JSON file
       --json                     Emit machine-readable JSON output to stdout
+      --profile <name>           Select an explicit project profile
+      --compare <manifest>       Compare a second standalone manifest
+      --report <new-file>        Write a structured execution report (apply/seed)
       --rpc-url <url>            Override Stellar RPC endpoint URL
       --friendbot-url <url>      Override Friendbot faucet endpoint URL (apply/seed only)
       --checkpoint <path>        Prior LedgerCheckpoint JSON file for reset detection
@@ -49,6 +78,10 @@ Options:
       --allow-payments           Explicitly authorize payment execution (apply/seed only; ADR-0007 D3.1)
       --accept-reset             Accept a detected network reset and recover against live RPC (apply/seed live only; requires --checkpoint; ADR-0007 D5.2)
       --evidence-store <path>    Executor evidence store (verify/apply/seed; required for live execution)
+      --network <name>           Explicit network for inspect/recover
+      --migrate                  Atomically migrate evidence format (recover only)
+      --resolve                  Record proven RPC outcomes without submitting (recover only)
+      --export                   Include validated public evidence in JSON (inspect only)
   -h, --help                     Show this help message
   -v, --version                  Show CLI version
 
@@ -89,6 +122,14 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
         "allow-payments": { type: "boolean", default: false },
         "accept-reset": { type: "boolean", default: false },
         "evidence-store": { type: "string" },
+        network: { type: "string" },
+        migrate: { type: "boolean", default: false },
+        resolve: { type: "boolean", default: false },
+        export: { type: "boolean", default: false },
+        profile: { type: "string" },
+        compare: { type: "string" },
+        "compare-profile": { type: "string" },
+        report: { type: "string" },
         help: { type: "boolean", short: "h", default: false },
         version: { type: "boolean", short: "v", default: false },
       },
@@ -119,6 +160,79 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       "UNKNOWN_COMMAND",
       `Unknown command "${rawCommand}". Expected one of: ${SUPPORTED_CLI_COMMANDS.join(", ")}.`,
     );
+  }
+  if (parsed.values["report"] !== undefined &&
+    ((rawCommand !== "apply" && rawCommand !== "seed") ||
+      typeof parsed.values["report"] !== "string" || !parsed.values["report"].trim())) {
+    throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "UNSUPPORTED_FLAG_FOR_COMMAND",
+      "--report requires a new file path and is supported by apply and seed only.");
+  }
+  if (parsed.values["compare"] !== undefined && rawCommand !== "plan" && rawCommand !== "diff") {
+    throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "UNSUPPORTED_FLAG_FOR_COMMAND",
+      "--compare is reserved for plan and diff.");
+  }
+
+  if (rawCommand === "init" || rawCommand === "doctor") {
+    const network = parsed.values["network"];
+    const rpcUrl = parsed.values["rpc-url"];
+    const allowed = rawCommand === "init"
+      ? ["network", "json"] : ["network", "rpc-url", "json"];
+    const supplied = Object.keys(parsed.values).filter((key) => {
+      const value = parsed.values[key];
+      return value !== undefined && value !== false;
+    });
+    if (supplied.some((key) => !allowed.includes(key)) ||
+      (network !== undefined && (typeof network !== "string" || !isSupportedNetworkName(network))) ||
+      (rawCommand === "init" && (network === undefined || restPositionals.length !== 1 || !restPositionals[0]?.trim())) ||
+      (rawCommand === "doctor" && (restPositionals.length !== 0 || (rpcUrl !== undefined && network === undefined)))) {
+      throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "INVALID_TOOLING_COMMAND",
+        "Use init <new-directory> --network <supported-network> or doctor [--network <name> --rpc-url <url>].");
+    }
+    if (rawCommand === "init" && typeof network === "string" && isSupportedNetworkName(network) && restPositionals[0] !== undefined) {
+      return { kind: "init", directory: restPositionals[0], network, json: parsed.values["json"] === true };
+    }
+    return { kind: "doctor", json: parsed.values["json"] === true,
+      ...(typeof network === "string" && isSupportedNetworkName(network) ? { network } : {}),
+      ...(typeof rpcUrl === "string" ? { rpcUrl } : {}) };
+  }
+  if (parsed.values["compare-profile"] !== undefined && rawCommand !== "diff") {
+    throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "UNSUPPORTED_FLAG_FOR_COMMAND", "--compare-profile is reserved for diff.");
+  }
+  if (rawCommand === "diff" && (Number(parsed.values["compare"] !== undefined) +
+      Number(parsed.values["compare-profile"] !== undefined) !== 1)) {
+    throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "COMPARISON_REQUIRED",
+      "diff requires exactly one of --compare <manifest> or --compare-profile <name>.");
+  }
+
+  if (rawCommand === "inspect" || rawCommand === "recover") {
+    const network = parsed.values["network"];
+    const evidenceStorePath = parsed.values["evidence-store"];
+    const migrate = parsed.values["migrate"] === true;
+    const resolve = parsed.values["resolve"] === true;
+    const exportEvidence = parsed.values["export"] === true;
+    const dryRun = parsed.values["dry-run"] === true;
+    const rpcUrl = parsed.values["rpc-url"];
+    if (restPositionals.length > 0 || parsed.values["manifest"] !== undefined ||
+      parsed.values["profile"] !== undefined || parsed.values["friendbot-url"] !== undefined ||
+      parsed.values["checkpoint"] !== undefined || parsed.values["write-checkpoint"] !== undefined ||
+      parsed.values["allow-payments"] === true || parsed.values["accept-reset"] === true ||
+      typeof network !== "string" || !isSupportedNetworkName(network) ||
+      typeof evidenceStorePath !== "string" || evidenceStorePath.length === 0 ||
+      (exportEvidence && (rawCommand !== "inspect" || parsed.values["json"] !== true)) ||
+      (rawCommand === "inspect" && (migrate || resolve || dryRun || rpcUrl !== undefined)) ||
+      (rawCommand === "recover" && ([migrate, resolve, dryRun].filter(Boolean).length !== 1 ||
+        (migrate && rpcUrl !== undefined) || (resolve && rpcUrl === undefined)))) {
+      throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "INVALID_EVIDENCE_COMMAND",
+        "Use inspect with --network and --evidence-store, or recover with exactly one of --dry-run, --migrate or --resolve. Resolve requires --rpc-url.");
+    }
+    return { kind: "evidence", command: rawCommand, network, evidenceStorePath,
+      json: parsed.values["json"] === true, migrate, resolve, exportEvidence,
+      ...(typeof rpcUrl === "string" ? { rpcUrl } : {}) };
+  }
+  if (parsed.values["network"] !== undefined || parsed.values["migrate"] === true ||
+      parsed.values["resolve"] === true || parsed.values["export"] === true) {
+    throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "UNSUPPORTED_FLAG_FOR_COMMAND",
+      "--network and --migrate are reserved for evidence commands.");
   }
 
   if (restPositionals.length > 1) {
@@ -174,7 +288,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       ? parsed.values["evidence-store"]
       : undefined;
 
-  if (rawCommand === "validate") {
+  if (rawCommand === "validate" || rawCommand === "resolve" || rawCommand === "export") {
     if (
       rpcUrl !== undefined ||
       friendbotUrl !== undefined ||
@@ -188,10 +302,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       throw new CliOperationError(
         CLI_EXIT_CODES.USAGE_ERROR,
         "UNSUPPORTED_FLAG_FOR_COMMAND",
-        'Command "validate" is offline and only accepts --manifest / <path> and --json.',
+        'Validation and resolution are offline and accept only a manifest path, --profile and --json.',
       );
     }
-  } else if (rawCommand === "plan") {
+  } else if (rawCommand === "plan" || rawCommand === "diff") {
     if (
       friendbotUrl !== undefined ||
       writeCheckpointPath !== undefined ||
@@ -213,12 +327,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
         'Command "plan" only queries RPC when --checkpoint is provided for reset checking.',
       );
     }
-  } else if (rawCommand === "verify") {
+  } else if (rawCommand === "verify" || rawCommand === "status") {
     if (
       friendbotUrl !== undefined ||
       dryRun ||
       allowPayments ||
-      acceptReset
+      acceptReset ||
+      (rawCommand === "status" && writeCheckpointPath !== undefined)
     ) {
       throw new CliOperationError(
         CLI_EXIT_CODES.USAGE_ERROR,
@@ -262,5 +377,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
     allowPayments,
     acceptReset,
     ...(evidenceStorePath !== undefined ? { evidenceStorePath } : {}),
+    ...(typeof parsed.values["profile"] === "string" ? { profile: parsed.values["profile"] } : {}),
+    ...(typeof parsed.values["compare"] === "string" ? { comparePath: parsed.values["compare"] } : {}),
+    ...(typeof parsed.values["compare-profile"] === "string" ? { compareProfile: parsed.values["compare-profile"] } : {}),
+    ...(typeof parsed.values["report"] === "string" ? { reportPath: parsed.values["report"] } : {}),
   };
 }
