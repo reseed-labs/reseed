@@ -71,6 +71,7 @@ export {
   claimableBalanceNodeId,
   claimableClaimNodeId,
   dataEntryNodeId,
+  downstreamAuthorizationRequirements,
   trustlineFlagsNodeId,
   paymentNodeId,
   sacNodeId,

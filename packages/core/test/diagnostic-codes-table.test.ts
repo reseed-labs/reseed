@@ -95,6 +95,7 @@ const RECONCILER_CODES: Record<ReconcilerDiagnosticCode, true> = {
   SAC_TARGET_MISMATCH: true,
   UNLISTED_SIGNER_PRESENT: true,
   SIGNER_LOCKOUT_RISK: true,
+  INVALID_RESULTING_ACCOUNT_FLAGS: true,
   NON_ED25519_AUTHORIZATION_REQUIRED: true,
 };
 
@@ -147,7 +148,7 @@ describe("packages/core diagnostic code tables", () => {
     expect(codesOf(MANIFEST_SCHEMA_CODES)).toHaveLength(28);
     expect(codesOf(MANIFEST_RESOLVER_CODES)).toHaveLength(14);
     expect(codesOf(PLAN_CODES)).toHaveLength(3);
-    expect(codesOf(RECONCILER_CODES)).toHaveLength(11);
+    expect(codesOf(RECONCILER_CODES)).toHaveLength(12);
     expect(codesOf(RESET_CODES)).toHaveLength(11);
   });
 

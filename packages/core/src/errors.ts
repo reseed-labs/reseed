@@ -165,6 +165,7 @@ export type ReconcilerDiagnosticCode =
   | "SAC_TARGET_MISMATCH"
   | "UNLISTED_SIGNER_PRESENT"
   | "SIGNER_LOCKOUT_RISK"
+  | "INVALID_RESULTING_ACCOUNT_FLAGS"
   | "NON_ED25519_AUTHORIZATION_REQUIRED";
 
 export interface ReconciliationDiagnostic {

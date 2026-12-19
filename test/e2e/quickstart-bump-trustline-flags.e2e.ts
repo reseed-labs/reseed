@@ -230,6 +230,40 @@ describe("Phase 9 T1 — Disposable Quickstart bump/trustline-flags E2E", () => 
     expect(await readFile(evidencePath, "utf8")).toBe(evidence);
   });
 
+  it("refuses invalid issuer flags before signing and permits clearing both together", async () => {
+    const alias = "guarded-issuer";
+    const key = deriveAccountPublicKey({
+      rootSeed: TEST_ONLY_E2E_ROOT_SEED, network: "quickstart", alias,
+    }).publicKey;
+    const setup = await applyManifest("guard-fund", issuerManifest(alias, []));
+    expect(setup.exitCode, setup.stdout + setup.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+
+    async function assertRefusal(name: string, options: Record<string, unknown>, flags: number) {
+      const before = await rpc.getAccountEntry(key);
+      expect(before?.flags).toBe(flags);
+      const result = await applyManifest(name, baseManifest({
+        assets: [],
+        accounts: [{ alias, source: "derived", options }],
+      }), 1);
+      expect(result.exitCode, result.stdout + result.stderr).toBe(CLI_EXIT_CODES.RECONCILIATION_MISMATCH);
+      const payload = JSON.parse(result.stdout) as { diagnostics: { code: string }[] };
+      expect(payload).toMatchObject({ signed: false, submitted: false });
+      expect(payload.diagnostics.map((d) => d.code)).toContain("INVALID_RESULTING_ACCOUNT_FLAGS");
+      expect(await rpc.getAccountEntry(key)).toEqual(before);
+    }
+
+    await assertRefusal("guard-enable", { setFlags: ["clawbackEnabled"] }, 0);
+    const enable = await applyManifest("guard-both", issuerManifest(alias, ["clawbackEnabled", "revocable"]));
+    expect(enable.exitCode, enable.stdout + enable.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+    await assertRefusal("guard-clear", { clearFlags: ["revocable"] }, revocable | clawbackEnabled);
+    const clear = await applyManifest("guard-clear-both", baseManifest({
+      assets: [],
+      accounts: [{ alias, source: "derived", options: { clearFlags: ["revocable", "clawbackEnabled"] } }],
+    }));
+    expect(clear.exitCode, clear.stdout + clear.stderr).toBe(CLI_EXIT_CODES.SUCCESS);
+    expect((await rpc.getAccountEntry(key))?.flags).toBe(0);
+  });
+
   it("prepares an already-revocable issuer for the trustline scenario", async () => {
     const result = await applyManifest("revocable", {
       version: 1,

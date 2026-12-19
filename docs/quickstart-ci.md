@@ -95,6 +95,8 @@ The [#179](https://github.com/reseed-labs/reseed/issues/179) regression cases us
 
 Each case checks one recorded `setOptions` operation, a successful RPC result for its hash, the exact mask, and one source sequence increment. Repeating the same manifest with the same evidence file must leave both the account and the evidence unchanged. A separate scenario still tests trustline creation before issuer authorization.
 
+An eighth issuer exercises `INVALID_RESULTING_ACCOUNT_FLAGS`. The CLI refuses to enable clawback alone on a fresh account and to clear revocability alone when both flags are enabled. Each refusal leaves the account unchanged. Clearing both flags together succeeds.
+
 ---
 
 ## 6. CI Workflows
