@@ -77,6 +77,7 @@ const MANIFEST_RESOLVER_CODES: Record<ManifestResolverDiagnosticCode, true> = {
   MISSING_REFERENCE: true,
   WRONG_RESOURCE_TYPE: true,
   AMBIGUOUS_REFERENCE: true,
+  INVALID_CLAWBACK_ISSUER: true,
   SELF_REFERENCE: true,
 };
 
@@ -149,7 +150,7 @@ function expectSanitizedMessage(message: string): void {
 describe("packages/core diagnostic code tables", () => {
   it("enumerates every code in all five diagnostic unions", () => {
     expect(codesOf(MANIFEST_SCHEMA_CODES)).toHaveLength(29);
-    expect(codesOf(MANIFEST_RESOLVER_CODES)).toHaveLength(15);
+    expect(codesOf(MANIFEST_RESOLVER_CODES)).toHaveLength(16);
     expect(codesOf(PLAN_CODES)).toHaveLength(4);
     expect(codesOf(RECONCILER_CODES)).toHaveLength(12);
     expect(codesOf(RESET_CODES)).toHaveLength(11);

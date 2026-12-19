@@ -121,6 +121,7 @@ All are `error` severity and map to exit `3`.
 | `WRONG_RESOURCE_TYPE` | `@reseed/core` | error | `3` | Reference points at the wrong resource kind. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `AMBIGUOUS_REFERENCE` | `@reseed/core` | error | `3` | Reference resolves to more than one candidate. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
 | `SELF_REFERENCE` | `@reseed/core` | error | `3` | Resource references itself where that is not allowed. | [manifest.test.ts](../packages/core/test/manifest.test.ts) |
+| `INVALID_CLAWBACK_ISSUER` | `@reseed/core` | error | `3` | The clawback source is not the issued asset's issuer, or the balance is native. | [manifest-clawbacks.test.ts](../packages/core/test/manifest-clawbacks.test.ts) |
 
 ### 4.3 Planner diagnostics
 

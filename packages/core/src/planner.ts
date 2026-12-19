@@ -606,6 +606,10 @@ export function buildExecutionPlan(resolved: ResolvedManifest): PlanBuildResult 
   }
 
   const canonical = refCheck.resolved;
+  if (canonical.clawbacks.length > 0) {
+    return { ok: false, diagnostics: [createPlanDiagnostic("PLAN_UNSUPPORTED_RESOURCE", "clawbacks",
+      "Clawbacks require evidence-aware planning before execution is available.")] };
+  }
   const draftSteps: DraftStep[] = [];
 
   // Index declared active trustlines by `(accountAlias, canonicalAssetIdentity)` and collect missing payment prerequisite errors.

@@ -30,6 +30,7 @@ import {
   type ManifestDataEntry,
   type ManifestIssuedAsset,
   type ManifestOffer,
+  type ManifestClawback,
   type ManifestPathPayment,
   type ManifestPayment,
   type ManifestSacDeclaration,
@@ -70,7 +71,7 @@ const V1_KEYS = new Set([
   "pathPayments",
 ]);
 
-const V2_KEYS = new Set([...V1_KEYS, "offers"]);
+const V2_KEYS = new Set([...V1_KEYS, "offers", "clawbacks"]);
 
 const ENV_SEED_KEYS = new Set(["mode", "envVar", "testOnly"]);
 const INLINE_SEED_KEYS = new Set(["mode", "value", "testOnly"]);
@@ -1719,6 +1720,47 @@ function validateClaimableClaimsArray(
   return parsed;
 }
 
+// https://developers.stellar.org/docs/build/guides/transactions/clawbacks
+function validateClawbacksArray(raw: unknown, diagnostics: ManifestDiagnostic[]): ManifestClawback[] {
+  if (raw === undefined) return [];
+  const items = asUnknownArray(raw);
+  if (items === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "clawbacks", "Clawbacks must be an array.");
+    return [];
+  }
+  const parsed: ManifestClawback[] = [];
+  for (const [index, item] of items.entries()) {
+    const path = `clawbacks[${String(index)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(diagnostics, "INVALID_TYPE", path, "Clawback must be an object.");
+      continue;
+    }
+    const type = item["type"];
+    if (type !== "asset" && type !== "claimableBalance") {
+      addDiag(diagnostics, "INVALID_ENUM", `${path}.type`, "Expected asset or claimableBalance.");
+      continue;
+    }
+    rejectUnknownKeys(item, new Set(type === "asset"
+      ? ["alias", "type", "issuer", "from", "asset", "amount"]
+      : ["alias", "type", "issuer", "balance"]), path, diagnostics);
+    const alias = requiredAlias(item, "alias", "clawback alias", path, diagnostics);
+    const issuer = requiredAlias(item, "issuer", "clawback issuer", path, diagnostics);
+    if (alias === undefined || issuer === undefined) continue;
+    if (type === "asset") {
+      const from = requiredAlias(item, "from", "clawback holder", path, diagnostics);
+      const asset = requiredAlias(item, "asset", "issued asset", path, diagnostics);
+      const amount = requiredAmount(item, "amount", "clawback amount", path, diagnostics);
+      if (from !== undefined && asset !== undefined && amount !== undefined) {
+        parsed.push({ alias, issuer, type, from, asset, amount });
+      }
+    } else {
+      const balance = validateClaimableBalanceReference(item["balance"], `${path}.balance`, diagnostics);
+      if (balance !== undefined) parsed.push({ alias, issuer, type, balance });
+    }
+  }
+  return parsed;
+}
+
 function validateBumpSequencesArray(
   rawBumpSequences: unknown,
   diagnostics: ManifestDiagnostic[],
@@ -2452,6 +2494,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   const trustlineFlags = validateTrustlineFlagsArray(raw["trustlineFlags"], diagnostics);
   const pathPayments = validatePathPaymentsArray(raw["pathPayments"], diagnostics);
   const offers = validVersion === 2 ? validateOffersArray(raw["offers"], diagnostics) : [];
+  const clawbacks = validVersion === 2 ? validateClawbacksArray(raw["clawbacks"], diagnostics) : [];
 
   if (diagnostics.length > 0 || validVersion === undefined || validNetwork === undefined) {
     return { ok: false, diagnostics };
@@ -2460,7 +2503,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   return {
     ok: true,
     manifest: {
-      ...(validVersion === 2 ? { version: validVersion, offers } : { version: validVersion }),
+      ...(validVersion === 2 ? { version: validVersion, offers, ...(raw["clawbacks"] !== undefined ? { clawbacks } : {}) } : { version: validVersion }),
       network: validNetwork,
       ...(seed !== undefined ? { seed } : {}),
       accounts,

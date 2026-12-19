@@ -385,3 +385,8 @@ reseed plan examples/projects/basic/reseed.json --profile test --json
 ```
 
 The same `--profile` selection works with `validate`, `verify` and `apply`. Imports concatenate resource arrays in order. An overlay replaces each root field it supplies, including entire arrays. Conflicting imports, duplicate identities, cycles and paths escaping the project directory fail. Public string variables use `${NAME}` and profile values override project values. Seed configuration cannot use substitutions. Keep secrets in the existing execution-time environment variable, outside project files.
+# Clawback declarations under development
+
+Manifest v2 accepts `clawbacks` declarations with a unique `alias`, an `issuer` account alias and a `type`. An `asset` declaration also requires `from`, an issued `asset` alias and a positive `amount`. A `claimableBalance` declaration requires `balance`, a declared balance alias or a 72 character v0 balance ID. The issuer must match the asset issuer when the declaration identifies it.
+
+Planning currently refuses nonempty `clawbacks` lists. Execution requires a later change to bind each burn to durable transaction evidence and verify the live issuer and balance. See the [Stellar clawback guide](https://developers.stellar.org/docs/build/guides/transactions/clawbacks).
