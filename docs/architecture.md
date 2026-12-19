@@ -142,3 +142,11 @@ CLI-adoption follow-up.
 The Stellar package can build unsigned `clawback` and `clawbackClaimableBalance` operations. Both require `allowPayments` when signing, submitting, or building a multi-operation transaction. Manifest v2 plans include clawback declarations. The executor requires payment opt-in, a live clawback-enabled target owned by the issuer, and durable attempt evidence. Successful burns are bound to the exact transaction envelope and result before being treated as complete. A clawback burns assets and requires the issuer as the operation source. Claimable balance clawback requires the exact balance ID.
 
 See the [Stellar clawback guide](https://developers.stellar.org/docs/build/guides/transactions/clawbacks) for protocol requirements.
+
+### Sponsored reserve builders
+
+The Stellar package exposes `buildSponsoredTransaction` for a single reserve-creating operation inside an atomic begin/operation/end window. The sponsor is the transaction source and the beneficiary signs the end operation. Account creation may use a zero starting balance. Trustlines, data entries, signer additions, new offers and claimable balances can be built inside the window.
+
+`buildRevokeSponsorshipTransaction` accepts an exact account, trustline, offer, data, claimable balance, pool or signer target. Its caller must verify the current sponsor and ledger entry before submission. Both builders require `allowPayments` and the signing and submission boundaries enforce the same opt-in. The manifest executor does not yet expose sponsorship.
+
+See the [Stellar sponsored reserves guide](https://developers.stellar.org/docs/build/guides/transactions/sponsored-reserves).

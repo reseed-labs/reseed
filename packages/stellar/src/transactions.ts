@@ -97,6 +97,15 @@ const MAX_DATA_VALUE_BYTES = 64;
 const UTF8_ENCODER = new TextEncoder();
 
 export type ClassicOperationType =
+  | "beginSponsoringFutureReserves"
+  | "endSponsoringFutureReserves"
+  | "revokeAccountSponsorship"
+  | "revokeTrustlineSponsorship"
+  | "revokeOfferSponsorship"
+  | "revokeDataSponsorship"
+  | "revokeClaimableBalanceSponsorship"
+  | "revokeLiquidityPoolSponsorship"
+  | "revokeSignerSponsorship"
   | OfferOperationInput["kind"]
   | "clawback"
   | "clawbackClaimableBalance"
@@ -1269,7 +1278,10 @@ export function isOfferOperationType(kind: string): kind is OfferOperationInput[
 
 /** Operations that move or burn value require explicit authorization. */
 export function requiresValueMovementOptIn(kind: string): boolean {
-  return isOfferOperationType(kind) || kind === "payment" || kind === "pathPaymentStrictSend" ||
+  return kind === "beginSponsoringFutureReserves" || kind === "endSponsoringFutureReserves" ||
+    ["revokeSponsorship", "revokeAccountSponsorship", "revokeTrustlineSponsorship", "revokeOfferSponsorship",
+      "revokeDataSponsorship", "revokeClaimableBalanceSponsorship", "revokeLiquidityPoolSponsorship",
+      "revokeSignerSponsorship"].includes(kind) || isOfferOperationType(kind) || kind === "payment" || kind === "pathPaymentStrictSend" ||
     kind === "pathPaymentStrictReceive" || kind === "clawback" || kind === "clawbackClaimableBalance";
 }
 
@@ -1909,6 +1921,154 @@ export async function buildClassicOperationsTransaction(
     timeoutSeconds,
     transactionXdr: envelope.transactionXdr,
   };
+}
+
+/** One reserve-creating operation inside an atomic sponsorship window.
+ * https://developers.stellar.org/docs/build/guides/transactions/sponsored-reserves
+ */
+export type SponsoredEntryOperation = Extract<ClassicOperationInput, {
+  readonly kind: "createAccount" | "changeTrust" | "manageData" | "setOptions" |
+    "createClaimableBalance" | "manageBuyOffer" | "manageSellOffer" | "createPassiveSellOffer";
+}>;
+
+export async function buildSponsoredTransaction(input: BaseTransactionBuildOptions & {
+  readonly sponsoredAccount: string;
+  readonly operation: SponsoredEntryOperation;
+  readonly allowPayments?: boolean;
+}): Promise<MultiOperationTransactionResult> {
+  assertRuntimeObject(input, "Sponsorship input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  if (input.allowPayments !== true) throw new InvalidInputError("Sponsorship requires explicit payment authorization.");
+  assertValidPublicKey(input.sponsoredAccount, "Sponsored account");
+  const source = input.sourceAccount.accountId;
+  assertValidPublicKey(source, "Sponsor account");
+  if (source === input.sponsoredAccount) throw new InvalidInputError("Sponsor and sponsored accounts must differ.");
+  assertRuntimeObject(input.operation, "A sponsored operation is required.");
+  const op = input.operation;
+  if (op.operationSource !== undefined && op.operationSource !== (op.kind === "createAccount" ? source : input.sponsoredAccount)) {
+    throw new InvalidInputError("Sponsored operation source does not match the sponsorship window.");
+  }
+  const sponsored = input.sponsoredAccount;
+  let prepared: PreparedOperation;
+  if (op.kind === "createAccount") {
+    if (op.destination !== sponsored) throw new InvalidInputError("Created account must be the sponsored account.");
+    const startingBalance = parseStellarAmountString(op.startingBalance, { allowZero: true, label: "Starting balance" });
+    prepared = { operation: Operation.createAccount({ destination: sponsored, startingBalance }) };
+  } else {
+    if (op.kind === "changeTrust" && op.limit !== undefined &&
+        BigInt(parseStellarAmountString(op.limit, { allowZero: true, label: "Trust limit" }).replace(".", "")) === 0n) {
+      throw new InvalidInputError("A sponsored trustline cannot be removed.");
+    }
+    if (op.kind === "manageData" && (op.valueBase64 === null || op.valueBase64 === undefined)) {
+      throw new InvalidInputError("A sponsored data entry cannot be removed.");
+    }
+    if (op.kind === "setOptions" && (op.signer === undefined || op.signer.weight <= 0 ||
+        Object.keys(op).some((key) => !["kind", "signer", "operationSource"].includes(key)))) {
+      throw new InvalidInputError("Sponsored options must add a signer only.");
+    }
+    if ((op.kind === "manageSellOffer" || op.kind === "manageBuyOffer") && op.offerId !== "0") {
+      throw new InvalidInputError("Sponsored offers must be newly created.");
+    }
+    if (op.kind === "manageSellOffer" || op.kind === "createPassiveSellOffer" || op.kind === "manageBuyOffer") {
+      parseStellarAmountString(op.kind === "manageBuyOffer" ? op.buyAmount : op.amount, { allowZero: false, label: "Offer amount" });
+    }
+    if (!["changeTrust", "manageData", "setOptions", "createClaimableBalance",
+      "manageBuyOffer", "manageSellOffer", "createPassiveSellOffer"].includes(op.kind)) {
+      throw new InvalidInputError("Unsupported sponsored operation.");
+    }
+    prepared = prepareClassicOperation({ ...op, operationSource: sponsored }, 1, source).prepared;
+  }
+  const fee = parseFeeStroops(input.feeStroops);
+  const timeoutSeconds = parseTimeoutSeconds(input.timeoutSeconds);
+  const resolvedSource = await resolveSourceAccount(network, input.sourceAccount);
+  const envelope = buildUnsignedEnvelope({ passphrase, sourceAccount: resolvedSource,
+    operations: [Operation.beginSponsoringFutureReserves({ sponsoredId: sponsored }), prepared.operation,
+      Operation.endSponsoringFutureReserves({ source: sponsored })],
+    feeStroopsPerOperation: fee, timeoutSeconds, errorLabel: "sponsored reserves" });
+  const operationTypes: ClassicOperationType[] = ["beginSponsoringFutureReserves", op.kind, "endSponsoringFutureReserves"];
+  return { signed: false, submitted: false, network, networkPassphrase: passphrase, sourceAccount: source,
+    operationCount: 3, operationTypes, operationSources: [null, op.kind === "createAccount" ? null : sponsored, sponsored],
+    predictedClaimableBalanceIds: [null, op.kind === "createClaimableBalance" ? predictedBalanceIdHex(envelope.transaction, 1) : null, null],
+    accountSequenceBefore: envelope.accountSequenceBefore, transactionSequence: envelope.transactionSequence,
+    feeStroopsPerOperation: fee, totalFeeStroops: envelope.totalFeeStroops, timeoutSeconds, transactionXdr: envelope.transactionXdr };
+}
+
+type WithoutSignerWeight<T> = T extends unknown ? Omit<T, "weight"> : never;
+export type SponsorshipSigner = WithoutSignerWeight<SetOptionsSignerInput>;
+
+export type SponsorshipTarget =
+  | { readonly type: "account"; readonly account: string }
+  | { readonly type: "trustline"; readonly account: string; readonly asset: IssuedAssetRef }
+  | { readonly type: "offer"; readonly seller: string; readonly offerId: string }
+  | { readonly type: "data"; readonly account: string; readonly name: string }
+  | { readonly type: "claimableBalance"; readonly balanceIdHex: string }
+  | { readonly type: "liquidityPool"; readonly poolId: string }
+  | { readonly type: "signer"; readonly account: string; readonly signer: SponsorshipSigner };
+
+/** Build a revoke operation for an exact ledger target. The caller must verify its current sponsor.
+ * https://developers.stellar.org/docs/build/guides/transactions/sponsored-reserves
+ */
+export async function buildRevokeSponsorshipTransaction(input: BaseTransactionBuildOptions & {
+  readonly target: SponsorshipTarget;
+  readonly allowPayments?: boolean;
+}): Promise<UnsignedTransactionResult> {
+  assertRuntimeObject(input, "Sponsorship input must be a non-null object.");
+  const { network, passphrase } = resolveValidatedNetworkPassphrase(input.network);
+  if (input.allowPayments !== true) throw new InvalidInputError("Sponsorship requires explicit payment authorization.");
+  assertRuntimeObject(input.target, "A sponsorship target is required.");
+  const target = input.target;
+  let operation: xdr.Operation;
+  let operationType: ClassicOperationType;
+  switch (target.type) {
+    case "account":
+      assertValidPublicKey(target.account, "Sponsored account");
+      operationType = "revokeAccountSponsorship";
+      operation = Operation.revokeAccountSponsorship({ account: target.account });
+      break;
+    case "trustline":
+      assertValidPublicKey(target.account, "Trustline account");
+      operationType = "revokeTrustlineSponsorship";
+      operation = Operation.revokeTrustlineSponsorship({ account: target.account, asset: toSdkAsset(target.asset) });
+      break;
+    case "offer":
+      assertValidPublicKey(target.seller, "Offer seller");
+      if (!/^[1-9][0-9]{0,18}$/.test(target.offerId) || BigInt(target.offerId) > MAX_INT64_STROOPS) {
+        throw new InvalidInputError("Offer ID must be a positive int64.");
+      }
+      operationType = "revokeOfferSponsorship";
+      operation = Operation.revokeOfferSponsorship({ seller: target.seller, offerId: target.offerId });
+      break;
+    case "data":
+      assertValidPublicKey(target.account, "Data account");
+      if (typeof target.name !== "string" || UTF8_ENCODER.encode(target.name).length > MAX_DATA_NAME_BYTES || target.name.length === 0) {
+        throw new InvalidInputError("Data name must contain 1 to 64 UTF-8 bytes.");
+      }
+      operationType = "revokeDataSponsorship";
+      operation = Operation.revokeDataSponsorship({ account: target.account, name: target.name });
+      break;
+    case "claimableBalance":
+      if (!/^00000000[0-9a-f]{64}$/.test(target.balanceIdHex)) throw new InvalidInputError("Invalid claimable balance ID.");
+      operationType = "revokeClaimableBalanceSponsorship";
+      operation = Operation.revokeClaimableBalanceSponsorship({ balanceId: target.balanceIdHex });
+      break;
+    case "liquidityPool":
+      if (!/^[0-9a-f]{64}$/.test(target.poolId)) throw new InvalidInputError("Invalid liquidity pool ID.");
+      operationType = "revokeLiquidityPoolSponsorship";
+      operation = Operation.revokeLiquidityPoolSponsorship({ liquidityPoolId: target.poolId });
+      break;
+    case "signer": {
+      assertValidPublicKey(target.account, "Signer account");
+      const key = buildSdkSignerOption({ ...target.signer, weight: 1 });
+      if (key === undefined) throw new InvalidInputError("Invalid signer key.");
+      operationType = "revokeSignerSponsorship";
+      operation = Operation.revokeSignerSponsorship({ account: target.account, signer: key });
+      break;
+    }
+    default: throw new InvalidInputError("Unsupported sponsorship target.");
+  }
+  const sourceAccount = await resolveSourceAccount(network, input.sourceAccount);
+  return buildUnsignedSingleOpTransaction({ network, passphrase, sourceAccount, operationType, operation,
+    feeStroops: parseFeeStroops(input.feeStroops), timeoutSeconds: parseTimeoutSeconds(input.timeoutSeconds) });
 }
 
 /**
