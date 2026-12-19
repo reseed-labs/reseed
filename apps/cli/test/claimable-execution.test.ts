@@ -600,11 +600,11 @@ describe("claimable balance observe double-anchor (ADR-0009 D5)", () => {
     expect(memory.getHistory().attempts[0]?.stage).toBe("success");
   });
 
-  it("fails terminally when the result BalanceID does not match the predicted ID", async () => {
+  it("keeps the attempt ambiguous when the result BalanceID does not match", async () => {
     const { adapter, memory, prepared } = await submittedCreate(MISMATCH_RESULT_XDR);
     const observed = await adapter.observe(prepared.txHash);
-    expect(observed.outcome).toBe("failed");
-    expect(memory.getHistory().attempts[0]?.stage).toBe("terminal_failure");
+    expect(observed.outcome).toBe("unknown");
+    expect(memory.getHistory().attempts[0]?.stage).toBe("ambiguous");
   });
 });
 
