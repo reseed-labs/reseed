@@ -3,6 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { validateAndBuildExecutionPlan } from "@reseed/core";
+import { deriveKnownAddressMap, derivePredictedClaimableBalanceIds } from "../../apps/cli/src/seed-helpers.js";
 import { deriveAccountPublicKey, FriendbotClient, StellarRpcClient } from "@reseed/stellar";
 import { expect, it } from "vitest";
 import { startDisposableQuickstart } from "./quickstart-harness.js";
@@ -74,6 +76,9 @@ it("executes and recovers both clawback forms without repeating burns", async ()
     const withBalance = { ...manifest, claimableBalances: [{ alias: "escrow", asset: "credit", amount: "2",
       claimants: [{ destination: "holder", predicate: { type: "unconditional" } }] }] };
     await write(withBalance);
+    const balancePlan = validateAndBuildExecutionPlan(withBalance);
+    const predicted = await derivePredictedClaimableBalanceIds(balancePlan, deriveKnownAddressMap(balancePlan.manifest, seed), rpc);
+    expect(predicted.size).toBe(1);
     await run("apply");
     const withBurns = { ...withBalance, clawbacks: [
       { alias: "holder-burn", type: "asset", issuer: "issuer", from: "holder", asset: "credit", amount: "3" },
