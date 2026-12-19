@@ -38,7 +38,7 @@ The updated roadmap retains Phases 8–20 and adds an extended exploration track
 
 ## Verification and sequencing
 
-The reviewed Phase 11 branch passed 927 unit tests, typecheck, lint, build, example validation, documentation link checks and 17 disposable Quickstart tests. PR checks should be rechecked after each update. PR #202 has an older failed Quickstart check; later #203 contains the corrected completion work and passed its checks. The stack remains unmerged.
+The reviewed Phase 11 branch passed 927 unit tests, typecheck, lint, build, example validation, documentation link checks and 17 disposable Quickstart tests. PR checks should be rechecked after each update. PR #202 has an older failed Quickstart check; later #203 contains the corrected completion work and passed its checks. At the time of this assessment, the stack remained unmerged.
 
 Complete Phase 10 inheritance and reverify the stack, then complete Phase 12 recovery. Continue 13–20 in order. Treat 21–25 as the extended track, with individual technical designs and official documentation review before implementing features. The Full Orbit track requires a reproducible demonstration with truthful transaction evidence and clearly labeled simulations. No testnet transaction or hackathon submission is claimed by this assessment.
 
@@ -48,6 +48,8 @@ The roadmap uses exploratory wording for advanced operations. Any expansion of t
 
 The Phase 10 inheritance gap was implemented after this assessment. See the [Phase 10 audit](phase-10-audit.md). The [Phase 12 audit](phase-12-audit.md) records subsequent recovery implementation. Phase 13 is documented in its [audit](phase-13-audit.md). Phase 14 is documented in its [audit](phase-14-audit.md). Phase 15 is documented in its [audit](phase-15-audit.md). Phase 16 is documented in its [audit](phase-16-audit.md). Phase 17 is documented in its [audit](phase-17-audit.md). Phase 18 is documented in its [audit](phase-18-audit.md). Phase 19 is documented in its [audit](phase-19-audit.md). Phase 20 release preparation is documented in its [audit](phase-20-audit.md).
 
-## Current stack status
+## Integrated status on 2026-12-19
 
-Phases 12–19 have implementations on the stacked feature branches described in the individual audits. Phase 20 has a versioned release candidate and local verification. Stable release approval, exact-commit hosted verification and publication remain outstanding. The historical table above records the original assessment and its exceptions still apply. Phases 21–25 remain extended work subject to the Phase 20 gate and repository scope.
+The feature stack merged into main at `b8c22e34ceca7162152fd736a497173fdc999ca0` through [#195](https://github.com/reseed-labs/reseed/pull/195). The integrated tree passed the PR’s Linux, Windows, Quickstart, CodeQL, dependency and runtime checks. See the [phase ledger](../PROGRESS.md) for the remaining exceptions.
+
+Phase 20 provides a versioned release candidate. Stable release approval and publication remain outstanding. Phases 21–25 remain extended work subject to the Phase 20 gate and repository scope. The assessment table above preserves the original review state.
