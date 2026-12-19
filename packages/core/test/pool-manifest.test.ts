@@ -16,7 +16,7 @@ const manifest = {
 };
 
 describe("pool manifest contract", () => {
-  it("resolves and plans v2 declarations while keeping execution blocked", () => {
+  it("resolves and plans v2 declarations with evidence required for execution", () => {
     const result = validateManifestSchema(manifest);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -29,7 +29,7 @@ describe("pool manifest contract", () => {
     if (!planned.ok) return;
     expect(planned.plan.stepById["pool-operation:deposit"]?.dependsOn).toContain("pool-share-trustline:0");
     expect(planned.plan.stepById["pool-operation:withdraw"]?.dependsOn).toContain("pool-operation:deposit");
-    expect(buildExecutionPlanPreview(planned.plan).steps.filter((s) => s.kind === "poolOperation").every((s) => s.disposition === "blocked")).toBe(true);
+    expect(buildExecutionPlanPreview(planned.plan).steps.filter((s) => s.kind === "poolOperation").every((s) => s.disposition === "evidence_required")).toBe(true);
   });
 
   it("rejects duplicate pool identities and invalid references", () => {

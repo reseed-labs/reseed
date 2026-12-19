@@ -413,4 +413,4 @@ Manifest v2 accepts `liquidityPools`, `poolShareTrustlines` and `poolOperations`
 
 Amounts A and B refer to Stellar's canonical asset ordering, regardless of the order of `first` and `second`. See the [Stellar liquidity pool guide](https://developers.stellar.org/docs/learn/fundamentals/liquidity-on-stellar-sdex-liquidity-pools).
 
-Pool references are resolved and planned with share trustline dependencies. Operations for the same account and pool follow declaration order. Live execution remains blocked until exact ledger observation and evidence handling are available.
+Pool references are resolved and planned with share trustline dependencies. Share trustline limits are reconciled against the exact account and pool ID and can be changed with apply. Operations for the same account and pool follow declaration order. Use `--allow-payments` and a durable `--evidence-store` to execute deposits and withdrawals. Reseed verifies the exact operation in its successful transaction before skipping it on later runs. Changed or unresolved attempts block another operation. A live share trustline is required.
