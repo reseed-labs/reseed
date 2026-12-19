@@ -7,13 +7,17 @@ import {
 } from "./errors.js";
 import type {
   ManifestAccount,
+  ManifestBumpSequence,
   ManifestClaimableBalance,
   ManifestClaimableClaim,
   ManifestDataEntry,
   ManifestIssuedAsset,
+  ManifestOffer,
+  ManifestPathPayment,
   ManifestPayment,
   ManifestSacDeclaration,
   ManifestTrustline,
+  ManifestTrustlineFlagChange,
   ReseedManifest,
 } from "./manifest.js";
 import { validateManifestSchema } from "./schema.js";
@@ -24,7 +28,11 @@ export type ManifestResourceKind =
   | "trustline"
   | "payment"
   | "sac"
-  | "claimableBalance";
+  | "claimableBalance"
+  | "bumpSequence"
+  | "trustlineFlags"
+  | "pathPayment"
+  | "offer";
 
 export interface DeclaredSymbol {
   readonly kind: ManifestResourceKind;
@@ -68,6 +76,33 @@ export type ResolvedClaimBalanceRef =
   | { readonly kind: "claimableBalance"; readonly alias: string; readonly index: number }
   | { readonly kind: "balanceId"; readonly balanceIdHex: string };
 
+export interface ResolvedBumpSequence extends ManifestBumpSequence {
+  readonly index: number;
+}
+
+export interface ResolvedTrustlineFlagChange extends ManifestTrustlineFlagChange {
+  readonly index: number;
+  readonly resolvedAsset: ResolvedIssuedAsset;
+}
+
+export type ResolvedPathAssetRef =
+  | { readonly kind: "native" }
+  | { readonly kind: "issued"; readonly asset: ResolvedIssuedAsset };
+
+// ManifestPathPayment is a discriminated union, so resolve as an intersection.
+export type ResolvedPathPayment = ManifestPathPayment & {
+  readonly index: number;
+  readonly resolvedSendAsset: ResolvedPathAssetRef;
+  readonly resolvedDestAsset: ResolvedPathAssetRef;
+  readonly resolvedPath: readonly ResolvedPathAssetRef[];
+};
+
+export type ResolvedOffer = ManifestOffer & {
+  readonly index: number;
+  readonly resolvedSelling: ResolvedPathAssetRef;
+  readonly resolvedBuying: ResolvedPathAssetRef;
+};
+
 export interface ResolvedClaimableClaim extends ManifestClaimableClaim {
   readonly index: number;
   readonly resolvedBalance: ResolvedClaimBalanceRef;
@@ -87,6 +122,10 @@ export interface ResolvedManifest {
   readonly dataEntries: readonly (ManifestDataEntry & { readonly index: number })[];
   readonly claimableBalances: readonly ResolvedClaimableBalance[];
   readonly claimableClaims: readonly ResolvedClaimableClaim[];
+  readonly bumpSequences: readonly ResolvedBumpSequence[];
+  readonly trustlineFlags: readonly ResolvedTrustlineFlagChange[];
+  readonly pathPayments: readonly ResolvedPathPayment[];
+  readonly offers: readonly ResolvedOffer[];
 }
 
 export type ManifestResolutionResult =
@@ -221,6 +260,45 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
         path: `claimableBalances[${String(index)}].alias`,
       });
     }
+  });
+  manifest.bumpSequences.forEach((bump, index) => {
+    if (bump.alias !== undefined) {
+      registerSymbol({
+        kind: "bumpSequence",
+        alias: bump.alias,
+        index,
+        path: `bumpSequences[${String(index)}].alias`,
+      });
+    }
+  });
+  manifest.trustlineFlags.forEach((change, index) => {
+    if (change.alias !== undefined) {
+      registerSymbol({
+        kind: "trustlineFlags",
+        alias: change.alias,
+        index,
+        path: `trustlineFlags[${String(index)}].alias`,
+      });
+    }
+  });
+  manifest.pathPayments.forEach((pathPayment, index) => {
+    if (pathPayment.alias !== undefined) {
+      registerSymbol({
+        kind: "pathPayment",
+        alias: pathPayment.alias,
+        index,
+        path: `pathPayments[${String(index)}].alias`,
+      });
+    }
+  });
+
+  manifest.offers?.forEach((offer, index) => {
+    registerSymbol({
+      kind: "offer",
+      alias: offer.alias,
+      index,
+      path: `offers[${String(index)}].alias`,
+    });
   });
 
   // 2. Derived accounts require an explicit test-only root seed configuration.
@@ -657,7 +735,7 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
     if (accountSym !== undefined) {
       const identity =
         canonicalAccountIdentityByAlias.get(accountSym.alias) ?? `unresolved:${entry.account}`;
-      const key = `${identity} ${entry.name}`;
+      const key = `${identity}\0${entry.name}`;
       const priorPath = seenDataEntries.get(key);
       if (priorPath !== undefined) {
         addDiag(
@@ -778,6 +856,203 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
     }
   });
 
+  // 10. Resolve bump sequences & trustline flag changes (ADR-0011 T1).
+  const resolvedBumpSequences: ResolvedBumpSequence[] = [];
+  manifest.bumpSequences.forEach((bump, index) => {
+    const bumpPath = `bumpSequences[${String(index)}]`;
+    const accountSym = resolveTypedAlias(
+      symbolsByAlias,
+      bump.account,
+      "account",
+      `${bumpPath}.account`,
+      diagnostics,
+    );
+    if (accountSym !== undefined) {
+      resolvedBumpSequences.push({ ...bump, index });
+    }
+  });
+
+  const seenTrustlineFlagChanges = new Map<string, string>();
+  const resolvedTrustlineFlags: ResolvedTrustlineFlagChange[] = [];
+  manifest.trustlineFlags.forEach((change, index) => {
+    const changePath = `trustlineFlags[${String(index)}]`;
+    const issuerSym = resolveTypedAlias(
+      symbolsByAlias,
+      change.issuer,
+      "account",
+      `${changePath}.issuer`,
+      diagnostics,
+    );
+    const trustorSym = resolveTypedAlias(
+      symbolsByAlias,
+      change.trustor,
+      "account",
+      `${changePath}.trustor`,
+      diagnostics,
+    );
+    const assetSym = resolveTypedAlias(
+      symbolsByAlias,
+      change.asset,
+      "asset",
+      `${changePath}.asset`,
+      diagnostics,
+    );
+    const resolvedAsset =
+      assetSym !== undefined ? resolvedAssetsByAlias.get(assetSym.alias) : undefined;
+
+    if (issuerSym !== undefined && trustorSym !== undefined) {
+      const issuerIdentity =
+        canonicalAccountIdentityByAlias.get(issuerSym.alias) ?? `unresolved:${change.issuer}`;
+      const trustorIdentity =
+        canonicalAccountIdentityByAlias.get(trustorSym.alias) ?? `unresolved:${change.trustor}`;
+      if (issuerSym.alias === trustorSym.alias) {
+        addDiag(
+          diagnostics,
+          "SELF_REFERENCE",
+          `${changePath}.trustor`,
+          `Alias self-reference: trustline flag change issuer and trustor both reference account alias "${issuerSym.alias}".`,
+        );
+      } else if (issuerIdentity === trustorIdentity) {
+        addDiag(
+          diagnostics,
+          "SELF_REFERENCE",
+          `${changePath}.trustor`,
+          `Canonical-identity self-reference: trustline flag change issuer alias "${change.issuer}" and trustor alias "${change.trustor}" resolve to the same canonical account identity.`,
+        );
+      }
+    }
+
+    if (issuerSym !== undefined && trustorSym !== undefined && resolvedAsset !== undefined) {
+      const issuerIdentity =
+        canonicalAccountIdentityByAlias.get(issuerSym.alias) ?? `unresolved:${change.issuer}`;
+      const trustorIdentity =
+        canonicalAccountIdentityByAlias.get(trustorSym.alias) ?? `unresolved:${change.trustor}`;
+      const key = `${issuerIdentity}|${trustorIdentity}|${resolvedAsset.canonicalIdentity}`;
+      const priorPath = seenTrustlineFlagChanges.get(key);
+      if (priorPath !== undefined) {
+        addDiag(
+          diagnostics,
+          "DUPLICATE_TRUSTLINE_FLAGS",
+          `${changePath}.asset`,
+          `Duplicate trustline flag change for issuer "${change.issuer}", trustor "${change.trustor}", and asset "${change.asset}" (previously declared at ${priorPath}).`,
+        );
+      } else {
+        seenTrustlineFlagChanges.set(key, `${changePath}.asset`);
+        resolvedTrustlineFlags.push({ ...change, index, resolvedAsset });
+      }
+    }
+  });
+
+  const resolveAssetRef = (alias: string, path: string): ResolvedPathAssetRef | undefined => {
+    if (alias === "native") {
+      return { kind: "native" };
+    }
+    const assetSym = resolveTypedAlias(symbolsByAlias, alias, "asset", path, diagnostics);
+    if (assetSym === undefined) {
+      return undefined;
+    }
+    const resolvedAsset = resolvedAssetsByAlias.get(alias);
+    return resolvedAsset !== undefined
+      ? { kind: "issued", asset: resolvedAsset }
+      : undefined;
+  };
+
+  // 11. Resolve path payments & enforce distinct source/destination (ADR-0011 T2).
+  const resolvedPathPayments: ResolvedPathPayment[] = [];
+
+  manifest.pathPayments.forEach((pathPayment, index) => {
+    const pathPaymentPath = `pathPayments[${String(index)}]`;
+    const fromSym = resolveTypedAlias(
+      symbolsByAlias,
+      pathPayment.from,
+      "account",
+      `${pathPaymentPath}.from`,
+      diagnostics,
+    );
+    const toSym = resolveTypedAlias(
+      symbolsByAlias,
+      pathPayment.to,
+      "account",
+      `${pathPaymentPath}.to`,
+      diagnostics,
+    );
+
+    if (fromSym !== undefined && toSym !== undefined) {
+      const fromIdentity = canonicalAccountIdentityByAlias.get(fromSym.alias);
+      const toIdentity = canonicalAccountIdentityByAlias.get(toSym.alias);
+      if (fromSym.alias === toSym.alias) {
+        addDiag(
+          diagnostics,
+          "SELF_REFERENCE",
+          `${pathPaymentPath}.to`,
+          `Alias self-reference: path payment source and destination both reference account alias "${fromSym.alias}".`,
+        );
+      } else if (fromIdentity !== undefined && fromIdentity === toIdentity) {
+        addDiag(
+          diagnostics,
+          "SELF_REFERENCE",
+          `${pathPaymentPath}.to`,
+          `Canonical-identity self-reference: path payment source alias "${fromSym.alias}" and destination alias "${toSym.alias}" resolve to the same canonical account identity.`,
+        );
+      }
+    }
+
+    const sendAssetRef = resolveAssetRef(pathPayment.sendAsset, `${pathPaymentPath}.sendAsset`);
+    const destAssetRef = resolveAssetRef(pathPayment.destAsset, `${pathPaymentPath}.destAsset`);
+
+    const pathAssets = pathPayment.path ?? [];
+    const pathRefs = pathAssets.map((pathAsset, pathIndex) =>
+      resolveAssetRef(pathAsset, `${pathPaymentPath}.path[${String(pathIndex)}]`),
+    );
+    const resolvedPath = pathRefs.filter(
+      (ref): ref is ResolvedPathAssetRef => ref !== undefined,
+    );
+
+    if (
+      sendAssetRef !== undefined &&
+      destAssetRef !== undefined &&
+      resolvedPath.length === pathAssets.length
+    ) {
+      resolvedPathPayments.push({
+        ...pathPayment,
+        index,
+        resolvedSendAsset: sendAssetRef,
+        resolvedDestAsset: destAssetRef,
+        resolvedPath,
+      });
+    }
+  });
+
+  // 12. Only positive IDs address standing offers. Independent creates may share terms.
+  const seenOfferTargets = new Map<string, string>();
+  const resolvedOffers: ResolvedOffer[] = [];
+  manifest.offers?.forEach((offer, index) => {
+    const path = `offers[${String(index)}]`;
+    const seller = resolveTypedAlias(symbolsByAlias, offer.seller, "account", `${path}.seller`, diagnostics);
+    const resolvedSelling = resolveAssetRef(offer.selling, `${path}.selling`);
+    const resolvedBuying = resolveAssetRef(offer.buying, `${path}.buying`);
+    if (seller === undefined || resolvedSelling === undefined || resolvedBuying === undefined) {
+      return;
+    }
+
+    if (offer.type !== "createPassiveSellOffer" && offer.offerId !== "0") {
+      const identity = canonicalAccountIdentityByAlias.get(seller.alias) ?? seller.alias;
+      const target = `${identity}|${offer.offerId}`;
+      const priorPath = seenOfferTargets.get(target);
+      if (priorPath !== undefined) {
+        addDiag(
+          diagnostics,
+          "DUPLICATE_OFFER_TARGET",
+          `${path}.offerId`,
+          `The same seller and offer ID were already targeted at ${priorPath}.`,
+        );
+        return;
+      }
+      seenOfferTargets.set(target, `${path}.offerId`);
+    }
+    resolvedOffers.push({ ...offer, index, resolvedSelling, resolvedBuying });
+  });
+
   if (diagnostics.length > 0) {
     return { ok: false, diagnostics };
   }
@@ -794,6 +1069,10 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
       dataEntries: resolvedDataEntries,
       claimableBalances: resolvedClaimableBalances,
       claimableClaims: resolvedClaimableClaims,
+      bumpSequences: resolvedBumpSequences,
+      trustlineFlags: resolvedTrustlineFlags,
+      pathPayments: resolvedPathPayments,
+      offers: resolvedOffers,
     },
     diagnostics: [],
   };

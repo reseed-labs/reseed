@@ -50,11 +50,16 @@ const MANIFEST_SCHEMA_CODES: Record<ManifestSchemaDiagnosticCode, true> = {
   INVALID_LIMIT: true,
   INVALID_THRESHOLD: true,
   INVALID_WEIGHT: true,
+  INVALID_SIGNER: true,
   INVALID_FLAGS: true,
   OVERLAPPING_FLAGS: true,
   INVALID_HOME_DOMAIN: true,
   INVALID_DATA_ENTRY: true,
   INVALID_CLAIMABLE_BALANCE: true,
+  INVALID_BUMP_SEQUENCE: true,
+  INVALID_TRUSTLINE_FLAGS: true,
+  INVALID_PATH_PAYMENT: true,
+  INVALID_OFFER: true,
 };
 
 const MANIFEST_RESOLVER_CODES: Record<ManifestResolverDiagnosticCode, true> = {
@@ -66,6 +71,8 @@ const MANIFEST_RESOLVER_CODES: Record<ManifestResolverDiagnosticCode, true> = {
   DUPLICATE_SAC_ASSET: true,
   DUPLICATE_DATA_ENTRY: true,
   DUPLICATE_CLAIMABLE_CLAIM: true,
+  DUPLICATE_TRUSTLINE_FLAGS: true,
+  DUPLICATE_OFFER_TARGET: true,
   DUPLICATE_SIGNER: true,
   MISSING_REFERENCE: true,
   WRONG_RESOURCE_TYPE: true,
@@ -77,6 +84,7 @@ const PLAN_CODES: Record<PlanDiagnosticCode, true> = {
   PLAN_DEPENDENCY_CYCLE: true,
   PLAN_MISSING_DEPENDENCY: true,
   PLAN_INVALID_INPUT: true,
+  PLAN_UNSUPPORTED_RESOURCE: true,
 };
 
 const RECONCILER_CODES: Record<ReconcilerDiagnosticCode, true> = {
@@ -88,6 +96,10 @@ const RECONCILER_CODES: Record<ReconcilerDiagnosticCode, true> = {
   UNOBSERVABLE_INFLATION_DEST: true,
   PAYMENT_UNVERIFIABLE: true,
   SAC_TARGET_MISMATCH: true,
+  UNLISTED_SIGNER_PRESENT: true,
+  SIGNER_LOCKOUT_RISK: true,
+  INVALID_RESULTING_ACCOUNT_FLAGS: true,
+  NON_ED25519_AUTHORIZATION_REQUIRED: true,
 };
 
 const RESET_CODES: Record<ResetDiagnosticCode, true> = {
@@ -136,10 +148,10 @@ function expectSanitizedMessage(message: string): void {
 
 describe("packages/core diagnostic code tables", () => {
   it("enumerates every code in all five diagnostic unions", () => {
-    expect(codesOf(MANIFEST_SCHEMA_CODES)).toHaveLength(24);
-    expect(codesOf(MANIFEST_RESOLVER_CODES)).toHaveLength(13);
-    expect(codesOf(PLAN_CODES)).toHaveLength(3);
-    expect(codesOf(RECONCILER_CODES)).toHaveLength(8);
+    expect(codesOf(MANIFEST_SCHEMA_CODES)).toHaveLength(29);
+    expect(codesOf(MANIFEST_RESOLVER_CODES)).toHaveLength(15);
+    expect(codesOf(PLAN_CODES)).toHaveLength(4);
+    expect(codesOf(RECONCILER_CODES)).toHaveLength(12);
     expect(codesOf(RESET_CODES)).toHaveLength(11);
   });
 

@@ -1,7 +1,7 @@
 import type { SupportedNetwork } from "@reseed/stellar";
 
-/** Supported declarative Reseed manifest schema version. */
-export const RESEED_MANIFEST_VERSION = 1 as const;
+/** Latest schema version. Existing v1 inputs retain their declared version. */
+export const RESEED_MANIFEST_VERSION = 2 as const;
 
 /** Stellar account authorization flag names permitted in manifests. */
 export const MANIFEST_ACCOUNT_FLAG_NAMES = [
@@ -168,12 +168,80 @@ export interface ManifestClaimableClaim {
   readonly balance: string;
 }
 
-/**
- * Validated, typed Phase 1 MVP Reseed manifest representing classic Stellar
- * resources and protocol-native Stellar Asset Contracts (no custom WASM).
- */
-export interface ReseedManifest {
-  readonly version: typeof RESEED_MANIFEST_VERSION;
+export interface ManifestBumpSequence {
+  readonly alias?: string;
+  /** Declared account alias whose sequence number is bumped. */
+  readonly account: string;
+  /** Absolute target sequence (unsigned decimal string, `0..9223372036854775807`). */
+  readonly bumpTo: string;
+}
+
+export interface ManifestTrustLineFlagMap {
+  /** Authorize trustor to transact with the asset (flag 1). */
+  readonly authorized?: boolean;
+  /** Authorize trustor to maintain liabilities only (flag 2; mutually exclusive with `authorized`). */
+  readonly authorizedToMaintainLiabilities?: boolean;
+  /** Enable clawback on this trustline (flag 4). */
+  readonly clawbackEnabled?: boolean;
+}
+
+export interface ManifestTrustlineFlagChange {
+  readonly alias?: string;
+  /** Declared issuer account alias (must be the asset's issuer at execution). */
+  readonly issuer: string;
+  /** Declared trustor account alias holding the trustline. */
+  readonly trustor: string;
+  /** Declared issued asset alias (native assets are rejected). */
+  readonly asset: string;
+  /** Non-empty flag map; each present flag sets (true) or clears (false) its bit. */
+  readonly flags: ManifestTrustLineFlagMap;
+}
+
+interface ManifestPathPaymentBase {
+  readonly alias?: string;
+  /** Declared sender account alias. */
+  readonly from: string;
+  /** Declared destination account alias. */
+  readonly to: string;
+  /** Native or declared issued asset sent. */
+  readonly sendAsset: string;
+  /** Native or declared issued asset received. */
+  readonly destAsset: string;
+  /** Explicit intermediate assets (at most 5); no pathfinding is performed. */
+  readonly path?: readonly string[];
+}
+
+export type ManifestPathPayment =
+  | (ManifestPathPaymentBase & {
+      readonly type: "strictSend";
+      /** Positive decimal amount of sendAsset to deduct. */
+      readonly sendAmount: string;
+      /** Positive decimal minimum of destAsset the destination receives. */
+      readonly destMin: string;
+    })
+  | (ManifestPathPaymentBase & {
+      readonly type: "strictReceive";
+      /** Positive decimal maximum of sendAsset to deduct. */
+      readonly sendMax: string;
+      /** Positive decimal amount of destAsset the destination receives. */
+      readonly destAmount: string;
+    });
+
+/** Manifest prices preserve the exact decimal integer strings (ADR-0011 D4). */
+export type ManifestOffer = {
+  readonly alias: string;
+  readonly seller: string;
+  readonly selling: string;
+  readonly buying: string;
+  readonly price: { readonly numerator: string; readonly denominator: string };
+} & (
+  | { readonly type: "manageBuyOffer"; readonly offerId: string; readonly buyAmount: string }
+  | { readonly type: "manageSellOffer"; readonly offerId: string; readonly amount: string }
+  | { readonly type: "createPassiveSellOffer"; readonly amount: string }
+);
+
+/** Shared v1 resources. The v1 parser never emits a v2-only field. */
+interface ManifestResources {
   readonly network: SupportedNetwork;
   readonly seed?: ManifestTestSeedConfig;
   readonly accounts: readonly ManifestAccount[];
@@ -184,4 +252,12 @@ export interface ReseedManifest {
   readonly dataEntries: readonly ManifestDataEntry[];
   readonly claimableBalances: readonly ManifestClaimableBalance[];
   readonly claimableClaims: readonly ManifestClaimableClaim[];
+  readonly bumpSequences: readonly ManifestBumpSequence[];
+  readonly trustlineFlags: readonly ManifestTrustlineFlagChange[];
+  readonly pathPayments: readonly ManifestPathPayment[];
 }
+
+export type ReseedManifest = ManifestResources & (
+  | { readonly version: 1; readonly offers?: never }
+  | { readonly version: typeof RESEED_MANIFEST_VERSION; readonly offers: readonly ManifestOffer[] }
+);

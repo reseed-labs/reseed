@@ -1,6 +1,14 @@
+import {
+  assessSetOptionsSafety,
+  computeDifferentialSetOptionsOperations,
+  downstreamAuthorizationRequirements,
+} from "@reseed/core";
 import type {
+  DifferentialSetOptionsOperation,
   ExecutionPlan,
   ExecutionPlanStep,
+  LedgerStateReader,
+  ManifestAccountOptions,
   ManifestDiagnostic,
   PlanDiagnostic,
   ReconciliationReport,
@@ -14,16 +22,23 @@ import {
   STELLAR_ACCOUNT_FLAGS,
   SourceAccountNotFoundError,
   UnsupportedNetworkError,
+  buildBumpSequenceTransaction,
   buildChangeTrustTransaction,
   buildClaimClaimableBalanceTransaction,
   buildCreateAccountTransaction,
   buildCreateClaimableBalanceTransaction,
   buildDeploySacTransaction,
+  buildClassicOperationsTransaction,
   buildManageDataTransaction,
-  buildSetOptionsTransaction,
+  buildOfferTransaction,
+  buildPathPaymentStrictReceiveTransaction,
+  buildPathPaymentStrictSendTransaction,
+  buildSetTrustlineFlagsTransaction,
   deriveAccountPublicKey,
-  type BuildSetOptionsTxInput,
   type ClassicAssetRef,
+  type ClassicOperationInput,
+  type DecodedAccountEntry,
+  type MultiOperationTransactionResult,
   type IssuedAssetRef,
   type RpcSourceAccountProvider,
   type SetOptionsSignerInput,
@@ -42,11 +57,32 @@ export interface BuiltUnsignedStepOutput {
     | "deploySac"
     | "delete"
     | "createClaimableBalance"
-    | "claimClaimableBalance";
+    | "claimClaimableBalance"
+    | "bumpSequence"
+    | "setTrustlineFlags"
+    | "offer"
+    | "pathPayment";
   readonly status: "built" | "deferred" | "failed";
   readonly errorCode?: UnsignedBuildErrorCode;
   readonly reason?: string;
   readonly transactions: readonly UnsignedTransactionResult[];
+  /**
+   * Resolved path-payment intent for dry-run inspection (ADR-0011 D3):
+   * exactly the parameters handed to the stellar builder. Never claims
+   * settlement, exchange rates, or slippage.
+   */
+  readonly pathPaymentPreview?: {
+    readonly type: "strictSend" | "strictReceive";
+    readonly from: string;
+    readonly to: string;
+    readonly sendAsset: string;
+    readonly destAsset: string;
+    readonly path: readonly string[];
+    readonly sendAmount?: string;
+    readonly destMin?: string;
+    readonly sendMax?: string;
+    readonly destAmount?: string;
+  };
 }
 
 /**
@@ -146,6 +182,106 @@ export function toSetOptionsSignerInput(
   }
 }
 
+/** Preview and live preparation must assess the same complete set of changes. */
+export function checkedSetOptionsDifferential(
+  entry: DecodedAccountEntry,
+  options: ManifestAccountOptions,
+  addresses: ReadonlyMap<string, string>,
+  plan: ExecutionPlan,
+  reconciled: ReconciliationReport["steps"],
+  optionsStepId: string,
+): { readonly operations: readonly DifferentialSetOptionsOperation[] } | { readonly reason: string } {
+  if (options.inflationDest !== undefined && addresses.get(options.inflationDest) === undefined) {
+    return { reason: `Inflation destination account "${options.inflationDest}" address unavailable.` };
+  }
+  // The low-level differential skips unresolved aliases, including removals.
+  for (const signer of options.signers ?? []) {
+    if (signer.type === "account" && addresses.get(signer.alias) === undefined) {
+      return { reason: `Signer account "${signer.alias}" address unavailable.` };
+    }
+  }
+  const operations = computeDifferentialSetOptionsOperations(entry, options, addresses);
+  const safety = assessSetOptionsSafety(entry, operations);
+  if (!safety.safe) return { reason: `${safety.code}: ${safety.reason}` };
+  if (operations.length === 0) {
+    return { reason: "Account options already converged. Refresh the reconciliation report." };
+  }
+  // Only SetOptions currently selects co-signers. A protocol-valid change
+  // can still prevent this adapter from signing a subsequent transaction.
+  const satisfied = new Set(reconciled.filter((s) => s.status === "present").map((s) => s.step.id));
+  for (const requirement of downstreamAuthorizationRequirements(plan)) {
+    const { options: source, step, category } = requirement;
+    if (source.id !== optionsStepId || satisfied.has(step.id)) continue;
+    const thresholds = options.thresholds;
+    const required = Math.max(
+      1,
+      thresholds?.low ?? entry.thresholds.low,
+      thresholds?.[category] ?? entry.thresholds[category],
+    );
+    const master = thresholds?.masterWeight ?? entry.thresholds.masterWeight;
+    if (source.account.source !== "derived" || master < required) {
+      return {
+        reason: `Step "${step.id}" requires a derived source master with weight ${String(required)} after SetOptions. Co-signers are only selected for SetOptions.`,
+      };
+    }
+  }
+  return { operations };
+}
+
+/**
+ * Maps core differential `setOptions` operations (ADR-0010 D3) to stellar
+ * classic multi-operation inputs, preserving stage order. Shared by the
+ * dry-run preview and the execution adapter so both build identical
+ * transactions from the same differential sequence.
+ */
+export function differentialSetOptionsToClassicInputs(
+  operations: readonly DifferentialSetOptionsOperation[],
+): ClassicOperationInput[] {
+  return operations.map((op) => ({
+    kind: "setOptions",
+    ...(op.signer !== undefined
+      ? {
+          signer:
+            op.signer.type === "ed25519"
+              ? { type: "ed25519PublicKey" as const, publicKey: op.signer.key, weight: op.signer.weight }
+              : op.signer.type === "signedPayload"
+                ? { type: "signedPayload" as const, payloadStrKey: op.signer.key, weight: op.signer.weight }
+                : {
+                    type: op.signer.type,
+                    hashHex: op.signer.key,
+                    weight: op.signer.weight,
+                  },
+        }
+      : {}),
+    ...(op.masterWeight !== undefined ? { masterWeight: op.masterWeight } : {}),
+    ...(op.lowThreshold !== undefined ? { lowThreshold: op.lowThreshold } : {}),
+    ...(op.medThreshold !== undefined ? { medThreshold: op.medThreshold } : {}),
+    ...(op.highThreshold !== undefined ? { highThreshold: op.highThreshold } : {}),
+    ...(op.setFlags !== undefined && op.setFlags.length > 0
+      ? { setFlags: mapFlagListToMask(op.setFlags) }
+      : {}),
+    ...(op.clearFlags !== undefined && op.clearFlags.length > 0
+      ? { clearFlags: mapFlagListToMask(op.clearFlags) }
+      : {}),
+    ...(op.homeDomain !== undefined ? { homeDomain: op.homeDomain } : {}),
+    ...(op.inflationDest !== undefined ? { inflationDest: op.inflationDest } : {}),
+  }));
+}
+
+/**
+ * Adapts a stellar multi-operation result to the single-transaction DTO
+ * shape used by previews and the adapter (operationType/feeStroops views).
+ */
+export function adaptMultiOperationResult(
+  multi: MultiOperationTransactionResult,
+): UnsignedTransactionResult {
+  return {
+    ...multi,
+    operationType: "setOptions",
+    feeStroops: multi.totalFeeStroops,
+  };
+}
+
 /**
  * Attempts to construct unsigned Phase 1 transactions via `@reseed/stellar`
  * for pending non-Friendbot actions in the reconciliation report. Never signs
@@ -154,7 +290,7 @@ export function toSetOptionsSignerInput(
 export async function buildPendingUnsignedTransactions(
   plan: ExecutionPlan,
   report: ReconciliationReport,
-  rpcProvider: RpcSourceAccountProvider,
+  rpcProvider: RpcSourceAccountProvider & Pick<LedgerStateReader, "getAccountEntry">,
   addresses: ReadonlyMap<string, string>,
 ): Promise<readonly BuiltUnsignedStepOutput[]> {
   const results: BuiltUnsignedStepOutput[] = [];
@@ -218,14 +354,49 @@ export async function buildPendingUnsignedTransactions(
       action.kind !== "deploySac" &&
       action.kind !== "delete" &&
       action.kind !== "createClaimableBalance" &&
-      action.kind !== "claimClaimableBalance"
+      action.kind !== "claimClaimableBalance" &&
+      action.kind !== "bumpSequence" &&
+      action.kind !== "setTrustlineFlags" &&
+      action.kind !== "offer" &&
+      // Path payments are payment-family: reconciliation is unknown+none by
+      // design, but the intended operation is still previewable.
+      step.kind !== "pathPayment"
     ) {
       continue;
     }
 
+    // Path payments carry action none (unknown+none by design); their preview
+    // entry is labelled pathPayment instead.
+    // The filter above admits only this action whitelist (plus pathPayment
+    // at none), so the narrowing cast is sound.
+    const previewActionKind: BuiltUnsignedStepOutput["actionKind"] =
+      action.kind === "none"
+        ? "pathPayment"
+        : (action.kind as BuiltUnsignedStepOutput["actionKind"]);
     let precursorAlias: string | undefined;
 
     try {
+      if (step.kind === "offer") {
+        const offer = step.offer;
+        const seller = addresses.get(offer.seller);
+        const selling = resolvePathPreviewAsset(offer.resolvedSelling, addresses);
+        const buying = resolvePathPreviewAsset(offer.resolvedBuying, addresses);
+        if (seller === undefined || selling === undefined || buying === undefined) {
+          throw new InvalidInputError("Offer seller or asset address unavailable.");
+        }
+        const common = {
+          network: plan.network,
+          sourceAccount: { kind: "rpc" as const, accountId: seller, rpcClient: rpcProvider },
+          selling, buying, price: { n: Number(offer.price.numerator), d: Number(offer.price.denominator) },
+        };
+        const tx = offer.type === "manageBuyOffer"
+          ? await buildOfferTransaction({ ...common, kind: offer.type, offerId: offer.offerId, buyAmount: offer.buyAmount })
+          : offer.type === "manageSellOffer"
+            ? await buildOfferTransaction({ ...common, kind: offer.type, offerId: offer.offerId, amount: offer.amount })
+            : await buildOfferTransaction({ ...common, kind: offer.type, amount: offer.amount });
+        results.push({ stepId: step.id, path: step.path, actionKind: "offer", status: "built", transactions: [tx] });
+        continue;
+      }
       if (step.kind === "account" && step.account.funding?.method === "createAccount") {
         precursorAlias = step.account.funding.from;
         const sourceId = addresses.get(step.account.funding.from);
@@ -273,74 +444,64 @@ export async function buildPendingUnsignedTransactions(
           });
           continue;
         }
-        const opts = step.options;
-        const inflationDest =
-          opts.inflationDest !== undefined ? addresses.get(opts.inflationDest) : undefined;
-        if (opts.inflationDest !== undefined && inflationDest === undefined) {
+        // The snapshot builder uses the sequence from this same read. Check
+        // provider and source identity before loading a preview (ADR-0010 D5).
+        if (rpcProvider.config !== undefined && rpcProvider.config.name !== plan.network) {
+          throw new InvalidInputError("RPC client network does not match the transaction network.");
+        }
+        if (reconciled.resolvedTargetAddress !== undefined && reconciled.resolvedTargetAddress !== accountId) {
+          throw new InvalidInputError("SetOptions source does not match the reconciled account.");
+        }
+        const observedEntry = await rpcProvider.getAccountEntry(accountId);
+        if (observedEntry === null || observedEntry.accountId !== accountId) {
+          if (observedEntry === null && hasPendingPrecursorAccount(step.accountAlias)) {
+            results.push({
+              stepId: step.id,
+              path: step.path,
+              actionKind: "update",
+              status: "deferred",
+              reason: `Deferred until precursor account "${step.accountAlias}" is created/funded on ledger.`,
+              transactions: [],
+            });
+            continue;
+          }
           results.push({
             stepId: step.id,
             path: step.path,
             actionKind: "update",
             status: "failed",
             errorCode: "BUILDER_ERROR",
-            reason: `Inflation destination account "${opts.inflationDest}" address unavailable.`,
+            reason: "Observed account entry unavailable for differential preview.",
             transactions: [],
           });
           continue;
         }
-        const setFlags =
-          opts.setFlags !== undefined && opts.setFlags.length > 0
-            ? mapFlagListToMask(opts.setFlags)
-            : undefined;
-        const clearFlags =
-          opts.clearFlags !== undefined && opts.clearFlags.length > 0
-            ? mapFlagListToMask(opts.clearFlags)
-            : undefined;
-
-        const signers = opts.signers ?? [];
-        const baseInput: BuildSetOptionsTxInput = {
-          network: plan.network,
-          sourceAccount: { kind: "rpc", accountId, rpcClient: rpcProvider },
-          ...(inflationDest !== undefined ? { inflationDest } : {}),
-          ...(setFlags !== undefined ? { setFlags } : {}),
-          ...(clearFlags !== undefined ? { clearFlags } : {}),
-          ...(opts.thresholds?.masterWeight !== undefined
-            ? { masterWeight: opts.thresholds.masterWeight }
-            : {}),
-          ...(opts.thresholds?.low !== undefined ? { lowThreshold: opts.thresholds.low } : {}),
-          ...(opts.thresholds?.medium !== undefined
-            ? { medThreshold: opts.thresholds.medium }
-            : {}),
-          ...(opts.thresholds?.high !== undefined ? { highThreshold: opts.thresholds.high } : {}),
-          ...(opts.homeDomain !== undefined ? { homeDomain: opts.homeDomain } : {}),
-        };
-
-        const builtTxs: UnsignedTransactionResult[] = [];
-        if (signers.length === 0) {
-          builtTxs.push(await buildSetOptionsTransaction(baseInput));
-        } else {
-          for (const [idx, signer] of signers.entries()) {
-            const mapped = toSetOptionsSignerInput(signer, addresses);
-            if (mapped === undefined) {
-              throw new Error(`Unable to resolve signer address for "${step.accountAlias}".`);
-            }
-            const txInput: BuildSetOptionsTxInput =
-              idx === 0
-                ? { ...baseInput, signer: mapped }
-                : {
-                    network: plan.network,
-                    sourceAccount: { kind: "rpc", accountId, rpcClient: rpcProvider },
-                    signer: mapped,
-                  };
-            builtTxs.push(await buildSetOptionsTransaction(txInput));
-          }
+        const checked = checkedSetOptionsDifferential(
+          observedEntry, step.options, addresses, plan, report.steps, step.id,
+        );
+        if ("reason" in checked) {
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "update",
+            status: "failed",
+            errorCode: "BUILDER_ERROR",
+            reason: checked.reason,
+            transactions: [],
+          });
+          continue;
         }
+        const built = await buildClassicOperationsTransaction({
+          network: plan.network,
+          sourceAccount: { kind: "snapshot", accountId, sequence: observedEntry.sequence },
+          operations: differentialSetOptionsToClassicInputs(checked.operations),
+        });
         results.push({
           stepId: step.id,
           path: step.path,
           actionKind: "update",
           status: "built",
-          transactions: builtTxs,
+          transactions: [adaptMultiOperationResult(built)],
         });
         continue;
       }
@@ -433,7 +594,7 @@ export async function buildPendingUnsignedTransactions(
           results.push({
             stepId: step.id,
             path: step.path,
-            actionKind: action.kind,
+            actionKind: previewActionKind,
             status: "failed",
             errorCode: "BUILDER_ERROR",
             reason: "Data entry account address unavailable.",
@@ -453,7 +614,7 @@ export async function buildPendingUnsignedTransactions(
         results.push({
           stepId: step.id,
           path: step.path,
-          actionKind: action.kind,
+          actionKind: previewActionKind,
           status: "built",
           transactions: [tx],
         });
@@ -524,6 +685,166 @@ export async function buildPendingUnsignedTransactions(
         });
         continue;
       }
+
+      if (step.kind === "pathPayment") {
+        precursorAlias = step.pathPayment.from;
+        const fromId = addresses.get(step.pathPayment.from);
+        const toId = addresses.get(step.pathPayment.to);
+        const sendAssetRef = resolvePathPreviewAsset(step.pathPayment.resolvedSendAsset, addresses);
+        const destAssetRef = resolvePathPreviewAsset(step.pathPayment.resolvedDestAsset, addresses);
+        const pathRefs = step.pathPayment.resolvedPath.map((assetRef) =>
+          resolvePathPreviewAsset(assetRef, addresses),
+        );
+        const renderAsset = (
+          ref:
+            | { readonly type: "native" }
+            | { readonly type: "issued"; readonly code: string; readonly issuer: string },
+        ): string => (ref.type === "native" ? "native" : `${ref.code}:${ref.issuer}`);
+        if (
+          fromId === undefined ||
+          toId === undefined ||
+          sendAssetRef === undefined ||
+          destAssetRef === undefined ||
+          pathRefs.some((ref) => ref === undefined)
+        ) {
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "pathPayment",
+            status: "failed",
+            errorCode: "BUILDER_ERROR",
+            reason: "Path payment account or asset address unavailable.",
+            transactions: [],
+          });
+          continue;
+        }
+        const resolvedPath = pathRefs as Exclude<(typeof pathRefs)[number], undefined>[];
+        const commonPreview = {
+          from: step.pathPayment.from,
+          to: step.pathPayment.to,
+          sendAsset: renderAsset(sendAssetRef),
+          destAsset: renderAsset(destAssetRef),
+          path: resolvedPath.map(renderAsset),
+        };
+        if (step.pathPayment.type === "strictSend") {
+          const tx = await buildPathPaymentStrictSendTransaction({
+            network: plan.network,
+            sourceAccount: { kind: "rpc", accountId: fromId, rpcClient: rpcProvider },
+            sendAsset: sendAssetRef,
+            sendAmount: step.pathPayment.sendAmount,
+            destination: toId,
+            destAsset: destAssetRef,
+            destMin: step.pathPayment.destMin,
+            ...(resolvedPath.length > 0 ? { path: resolvedPath } : {}),
+          });
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "pathPayment",
+            status: "built",
+            transactions: [tx],
+            pathPaymentPreview: {
+              type: "strictSend",
+              ...commonPreview,
+              sendAmount: step.pathPayment.sendAmount,
+              destMin: step.pathPayment.destMin,
+            },
+          });
+        } else {
+          const tx = await buildPathPaymentStrictReceiveTransaction({
+            network: plan.network,
+            sourceAccount: { kind: "rpc", accountId: fromId, rpcClient: rpcProvider },
+            sendAsset: sendAssetRef,
+            sendMax: step.pathPayment.sendMax,
+            destination: toId,
+            destAsset: destAssetRef,
+            destAmount: step.pathPayment.destAmount,
+            ...(resolvedPath.length > 0 ? { path: resolvedPath } : {}),
+          });
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "pathPayment",
+            status: "built",
+            transactions: [tx],
+            pathPaymentPreview: {
+              type: "strictReceive",
+              ...commonPreview,
+              sendMax: step.pathPayment.sendMax,
+              destAmount: step.pathPayment.destAmount,
+            },
+          });
+        }
+        continue;
+      }
+
+      if (step.kind === "bumpSequence") {
+        precursorAlias = step.bump.account;
+        const accountId = addresses.get(step.bump.account);
+        if (accountId === undefined) {
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "bumpSequence",
+            status: "failed",
+            errorCode: "BUILDER_ERROR",
+            reason: "Bump sequence account address unavailable.",
+            transactions: [],
+          });
+          continue;
+        }
+        const tx = await buildBumpSequenceTransaction({
+          network: plan.network,
+          sourceAccount: { kind: "rpc", accountId, rpcClient: rpcProvider },
+          bumpTo: step.bump.bumpTo,
+        });
+        results.push({
+          stepId: step.id,
+          path: step.path,
+          actionKind: "bumpSequence",
+          status: "built",
+          transactions: [tx],
+        });
+        continue;
+      }
+
+      if (step.kind === "trustlineFlags") {
+        precursorAlias = step.change.issuer;
+        const issuerId = addresses.get(step.change.issuer);
+        const trustorId = addresses.get(step.change.trustor);
+        const assetIssuerId = addresses.get(step.change.resolvedAsset.issuer);
+        if (issuerId === undefined || trustorId === undefined || assetIssuerId === undefined) {
+          results.push({
+            stepId: step.id,
+            path: step.path,
+            actionKind: "setTrustlineFlags",
+            status: "failed",
+            errorCode: "BUILDER_ERROR",
+            reason: "Trustline flag issuer, trustor, or asset issuer address unavailable.",
+            transactions: [],
+          });
+          continue;
+        }
+        const tx = await buildSetTrustlineFlagsTransaction({
+          network: plan.network,
+          sourceAccount: { kind: "rpc", accountId: issuerId, rpcClient: rpcProvider },
+          trustor: trustorId,
+          asset: {
+            type: "issued",
+            code: step.change.resolvedAsset.code,
+            issuer: assetIssuerId,
+          },
+          flags: step.change.flags,
+        });
+        results.push({
+          stepId: step.id,
+          path: step.path,
+          actionKind: "setTrustlineFlags",
+          status: "built",
+          transactions: [tx],
+        });
+        continue;
+      }
     } catch (err) {
       if (err instanceof MainnetRefusedError) {
         throw err;
@@ -537,7 +858,7 @@ export async function buildPendingUnsignedTransactions(
         results.push({
           stepId: step.id,
           path: step.path,
-          actionKind: action.kind,
+          actionKind: previewActionKind,
           status: "deferred",
           reason: `Deferred until precursor account "${precursorAlias}" is created/funded on ledger.`,
           transactions: [],
@@ -557,7 +878,7 @@ export async function buildPendingUnsignedTransactions(
       results.push({
         stepId: step.id,
         path: step.path,
-        actionKind: action.kind,
+        actionKind: previewActionKind,
         status: "failed",
         errorCode,
         reason: detail,
@@ -637,6 +958,24 @@ export async function derivePredictedClaimableBalanceIds(
     predicted.set(step.id, built.predictedBalanceIdHex);
   }
   return predicted;
+}
+
+function resolvePathPreviewAsset(
+  assetRef:
+    | { readonly kind: "native" }
+    | { readonly kind: "issued"; readonly asset: { readonly code: string; readonly issuer: string } },
+  addresses: ReadonlyMap<string, string>,
+):
+  | { readonly type: "native" }
+  | { readonly type: "issued"; readonly code: string; readonly issuer: string }
+  | undefined {
+  if (assetRef.kind === "native") {
+    return { type: "native" };
+  }
+  const issuerId = addresses.get(assetRef.asset.issuer);
+  return issuerId !== undefined
+    ? { type: "issued", code: assetRef.asset.code, issuer: issuerId }
+    : undefined;
 }
 
 export function formatManifestDiagnosticsHuman(

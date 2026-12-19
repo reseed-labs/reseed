@@ -22,17 +22,22 @@ import {
   type ManifestAccountFunding,
   type ManifestAccountOptions,
   type ManifestAccountThresholds,
+  type ManifestBumpSequence,
   type ManifestClaimableBalance,
   type ManifestClaimableClaim,
   type ManifestClaimPredicate,
   type ManifestClaimant,
   type ManifestDataEntry,
   type ManifestIssuedAsset,
+  type ManifestOffer,
+  type ManifestPathPayment,
   type ManifestPayment,
   type ManifestSacDeclaration,
   type ManifestSigner,
   type ManifestTestSeedConfig,
+  type ManifestTrustLineFlagMap,
   type ManifestTrustline,
+  type ManifestTrustlineFlagChange,
   type ReseedManifest,
 } from "./manifest.js";
 
@@ -48,7 +53,7 @@ const MAX_HOME_DOMAIN_BYTES = 32;
 // validating asset codes via `@reseed/stellar`'s issued-asset guard.
 const DUMMY_FORMAT_VALID_ISSUER = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 
-const TOP_LEVEL_KEYS = new Set([
+const V1_KEYS = new Set([
   "version",
   "network",
   "seed",
@@ -60,7 +65,12 @@ const TOP_LEVEL_KEYS = new Set([
   "dataEntries",
   "claimableBalances",
   "claimableClaims",
+  "bumpSequences",
+  "trustlineFlags",
+  "pathPayments",
 ]);
+
+const V2_KEYS = new Set([...V1_KEYS, "offers"]);
 
 const ENV_SEED_KEYS = new Set(["mode", "envVar", "testOnly"]);
 const INLINE_SEED_KEYS = new Set(["mode", "value", "testOnly"]);
@@ -96,6 +106,14 @@ const DATA_ENTRY_KEYS = new Set(["account", "name", "value"]);
 const CLAIMABLE_BALANCE_KEYS = new Set(["alias", "asset", "amount", "claimants"]);
 const CLAIMANT_KEYS = new Set(["destination", "predicate"]);
 const CLAIMABLE_CLAIM_KEYS = new Set(["claimant", "balance"]);
+const BUMP_SEQUENCE_KEYS = new Set(["alias", "account", "bumpTo"]);
+const TRUSTLINE_FLAG_CHANGE_KEYS = new Set(["alias", "issuer", "trustor", "asset", "flags"]);
+const TRUSTLINE_FLAG_KEYS = new Set([
+  "authorized",
+  "authorizedToMaintainLiabilities",
+  "clawbackEnabled",
+]);
+const MAX_INT64 = 9223372036854775807n;
 const UNCONDITIONAL_PREDICATE_KEYS = new Set(["type"]);
 const BEFORE_ABSOLUTE_TIME_PREDICATE_KEYS = new Set(["type", "timeSeconds"]);
 const BEFORE_RELATIVE_TIME_PREDICATE_KEYS = new Set(["type", "seconds"]);
@@ -107,6 +125,8 @@ const MAX_UINT64 = 18446744073709551615n;
 const CLAIMABLE_BALANCE_ID_HEX_PATTERN = /^[0-9a-fA-F]{72}$/;
 const MAX_DATA_NAME_BYTES = 64;
 const MAX_DATA_VALUE_BYTES = 64;
+/** Maximum active (positive-weight) additional signers per account (ADR-0010 D2). */
+const MAX_ACTIVE_SIGNERS = 20;
 
 export type ManifestSchemaValidationResult =
   | { readonly ok: true; readonly manifest: ReseedManifest; readonly diagnostics: readonly [] }
@@ -872,6 +892,38 @@ function validateAccountOptions(
         if (s !== undefined) {
           parsedSigners.push(s);
         }
+      }
+      // ADR-0010 D2: at most 20 active (positive-weight) additional signers
+      // may be declared; weight-0 removals do not count and duplicate
+      // identities count once (duplicate declarations are rejected at
+      // resolution time by DUPLICATE_SIGNER).
+      const activeIdentities = new Set<string>();
+      for (const signer of parsedSigners) {
+        if (signer.weight === 0) {
+          continue;
+        }
+        switch (signer.type) {
+          case "account":
+            activeIdentities.add(`account:${signer.alias}`);
+            break;
+          case "ed25519PublicKey":
+            activeIdentities.add(`ed25519:${signer.publicKey}`);
+            break;
+          case "signedPayload":
+            activeIdentities.add(`signedPayload:${signer.payloadStrKey}`);
+            break;
+          default:
+            activeIdentities.add(`${signer.type}:${signer.hashHex.toLowerCase()}`);
+            break;
+        }
+      }
+      if (activeIdentities.size > MAX_ACTIVE_SIGNERS) {
+        addDiag(
+          diagnostics,
+          "INVALID_SIGNER",
+          `${path}.signers`,
+          `Account signers must not exceed ${String(MAX_ACTIVE_SIGNERS)} active (positive-weight) signers.`,
+        );
       }
       signers = parsedSigners;
     }
@@ -1667,6 +1719,567 @@ function validateClaimableClaimsArray(
   return parsed;
 }
 
+function validateBumpSequencesArray(
+  rawBumpSequences: unknown,
+  diagnostics: ManifestDiagnostic[],
+): readonly ManifestBumpSequence[] {
+  if (rawBumpSequences === undefined) {
+    return [];
+  }
+  const bumps = asUnknownArray(rawBumpSequences);
+  if (bumps === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "bumpSequences", "bumpSequences must be an array.");
+    return [];
+  }
+
+  const parsed: ManifestBumpSequence[] = [];
+  for (let i = 0; i < bumps.length; i++) {
+    const item = bumps[i];
+    const path = `bumpSequences[${String(i)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(diagnostics, "INVALID_TYPE", path, "Bump sequence declaration must be an object.");
+      continue;
+    }
+    rejectUnknownKeys(item, BUMP_SEQUENCE_KEYS, path, diagnostics);
+
+    const alias =
+      item["alias"] !== undefined
+        ? validateAliasField(item["alias"], `${path}.alias`, diagnostics)
+        : undefined;
+    const account =
+      item["account"] === undefined
+        ? (addDiag(
+            diagnostics,
+            "MISSING_REQUIRED_FIELD",
+            `${path}.account`,
+            "Missing bump sequence account.",
+          ),
+          undefined)
+        : validateAliasField(item["account"], `${path}.account`, diagnostics);
+
+    let bumpTo: string | undefined;
+    const rawBumpTo = item["bumpTo"];
+    if (rawBumpTo === undefined) {
+      addDiag(
+        diagnostics,
+        "MISSING_REQUIRED_FIELD",
+        `${path}.bumpTo`,
+        "Missing bump sequence bumpTo.",
+      );
+    } else if (typeof rawBumpTo !== "string") {
+      addDiag(
+        diagnostics,
+        "INVALID_TYPE",
+        `${path}.bumpTo`,
+        "Bump sequence bumpTo must be a decimal string.",
+      );
+    } else if (!/^\d+$/.test(rawBumpTo) || BigInt(rawBumpTo) > MAX_INT64) {
+      addDiag(
+        diagnostics,
+        "INVALID_BUMP_SEQUENCE",
+        `${path}.bumpTo`,
+        `Bump sequence bumpTo must be an unsigned integer decimal string between 0 and ${MAX_INT64.toString()}.`,
+      );
+    } else {
+      bumpTo = rawBumpTo;
+    }
+
+    if (account !== undefined && bumpTo !== undefined) {
+      parsed.push({
+        ...(alias !== undefined ? { alias } : {}),
+        account,
+        bumpTo,
+      });
+    }
+  }
+  return parsed;
+}
+
+function validateTrustLineFlagMap(
+  rawFlags: unknown,
+  path: string,
+  diagnostics: ManifestDiagnostic[],
+): ManifestTrustLineFlagMap | undefined {
+  if (rawFlags === undefined) {
+    addDiag(
+      diagnostics,
+      "MISSING_REQUIRED_FIELD",
+      path,
+      "Missing trustline flags.",
+    );
+    return undefined;
+  }
+  if (!isPlainObject(rawFlags)) {
+    addDiag(diagnostics, "INVALID_TYPE", path, "Trustline flags must be an object.");
+    return undefined;
+  }
+  rejectUnknownKeys(rawFlags, TRUSTLINE_FLAG_KEYS, path, diagnostics);
+  if (Object.keys(rawFlags).length === 0) {
+    addDiag(
+      diagnostics,
+      "INVALID_TRUSTLINE_FLAGS",
+      path,
+      "Trustline flags must specify at least one flag to set or clear.",
+    );
+    return undefined;
+  }
+
+  let valid = true;
+  const flags: {
+    authorized?: boolean;
+    authorizedToMaintainLiabilities?: boolean;
+    clawbackEnabled?: boolean;
+  } = {};
+  for (const key of ["authorized", "authorizedToMaintainLiabilities", "clawbackEnabled"] as const) {
+    const value = rawFlags[key];
+    if (value === undefined) {
+      continue;
+    }
+    if (typeof value !== "boolean") {
+      addDiag(
+        diagnostics,
+        "INVALID_TYPE",
+        `${path}.${key}`,
+        "Trustline flag values must be booleans.",
+      );
+      valid = false;
+      continue;
+    }
+    flags[key] = value;
+  }
+  if (flags.authorized === true && flags.authorizedToMaintainLiabilities === true) {
+    addDiag(
+      diagnostics,
+      "INVALID_TRUSTLINE_FLAGS",
+      path,
+      "Trustline flags authorized and authorizedToMaintainLiabilities are mutually exclusive.",
+    );
+    valid = false;
+  }
+  return valid ? flags : undefined;
+}
+
+const PATH_PAYMENT_BASE_KEYS = ["alias", "type", "from", "to", "sendAsset", "destAsset", "path"];
+const PATH_PAYMENT_STRICT_SEND_KEYS = new Set([
+  ...PATH_PAYMENT_BASE_KEYS,
+  "sendAmount",
+  "destMin",
+]);
+const PATH_PAYMENT_STRICT_RECEIVE_KEYS = new Set([
+  ...PATH_PAYMENT_BASE_KEYS,
+  "sendMax",
+  "destAmount",
+]);
+const MAX_PATH_ASSETS = 5;
+
+function validatePathPaymentsArray(
+  rawPathPayments: unknown,
+  diagnostics: ManifestDiagnostic[],
+): readonly ManifestPathPayment[] {
+  if (rawPathPayments === undefined) {
+    return [];
+  }
+  const pathPayments = asUnknownArray(rawPathPayments);
+  if (pathPayments === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "pathPayments", "pathPayments must be an array.");
+    return [];
+  }
+
+  const parsed: ManifestPathPayment[] = [];
+  for (let i = 0; i < pathPayments.length; i++) {
+    const item = pathPayments[i];
+    const path = `pathPayments[${String(i)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(diagnostics, "INVALID_TYPE", path, "Path payment entry must be an object.");
+      continue;
+    }
+
+    const type = item["type"];
+    if (type === undefined) {
+      addDiag(diagnostics, "MISSING_REQUIRED_FIELD", `${path}.type`, "Missing path payment type.");
+      continue;
+    }
+    if (type !== "strictSend" && type !== "strictReceive") {
+      addDiag(
+        diagnostics,
+        "INVALID_ENUM",
+        `${path}.type`,
+        'Path payment type must be "strictSend" or "strictReceive".',
+      );
+      continue;
+    }
+    rejectUnknownKeys(
+      item,
+      type === "strictSend" ? PATH_PAYMENT_STRICT_SEND_KEYS : PATH_PAYMENT_STRICT_RECEIVE_KEYS,
+      path,
+      diagnostics,
+    );
+
+    const alias =
+      item["alias"] !== undefined
+        ? validateAliasField(item["alias"], `${path}.alias`, diagnostics)
+        : undefined;
+    const from = requiredAlias(item, "from", "path payment sender", path, diagnostics);
+    const to = requiredAlias(item, "to", "path payment destination", path, diagnostics);
+    const sendAsset = requiredAssetItem(
+      item,
+      "sendAsset",
+      "path payment send asset",
+      path,
+      diagnostics,
+    );
+    const destAsset = requiredAssetItem(
+      item,
+      "destAsset",
+      "path payment destination asset",
+      path,
+      diagnostics,
+    );
+
+    let pathAssets: readonly string[] | undefined;
+    const rawPath = item["path"];
+    if (rawPath !== undefined) {
+      const entries = asUnknownArray(rawPath);
+      if (entries === undefined) {
+        addDiag(diagnostics, "INVALID_TYPE", `${path}.path`, "Path must be an array of asset aliases.");
+      } else if (entries.length > MAX_PATH_ASSETS) {
+        addDiag(
+          diagnostics,
+          "INVALID_PATH_PAYMENT",
+          `${path}.path`,
+          `Path must contain at most ${String(MAX_PATH_ASSETS)} intermediate assets.`,
+        );
+      } else {
+        const resolved: string[] = [];
+        let valid = true;
+        for (let j = 0; j < entries.length; j++) {
+          const assetAlias = validateAssetRefOrNative(
+            entries[j],
+            `${path}.path[${String(j)}]`,
+            diagnostics,
+          );
+          if (assetAlias === undefined) {
+            valid = false;
+          } else {
+            resolved.push(assetAlias);
+          }
+        }
+        if (valid) {
+          pathAssets = resolved;
+        }
+      }
+    }
+
+    let amountField: { readonly key: string; readonly value: string } | undefined;
+    if (type === "strictSend") {
+      const sendAmount = requiredAmount(
+        item,
+        "sendAmount",
+        "path payment send amount",
+        path,
+        diagnostics,
+      );
+      const destMin = requiredAmount(
+        item,
+        "destMin",
+        "path payment destination minimum",
+        path,
+        diagnostics,
+      );
+      if (sendAmount !== undefined && destMin !== undefined) {
+        amountField = { key: "strictSend", value: `${sendAmount}|${destMin}` };
+      }
+    } else {
+      const sendMax = requiredAmount(
+        item,
+        "sendMax",
+        "path payment send maximum",
+        path,
+        diagnostics,
+      );
+      const destAmount = requiredAmount(
+        item,
+        "destAmount",
+        "path payment destination amount",
+        path,
+        diagnostics,
+      );
+      if (sendMax !== undefined && destAmount !== undefined) {
+        amountField = { key: "strictReceive", value: `${sendMax}|${destAmount}` };
+      }
+    }
+
+    if (
+      from !== undefined &&
+      to !== undefined &&
+      sendAsset !== undefined &&
+      destAsset !== undefined &&
+      amountField !== undefined
+    ) {
+      const [first = "", second = ""] = amountField.value.split("|");
+      const common = {
+        ...(alias !== undefined ? { alias } : {}),
+        from,
+        to,
+        sendAsset,
+        destAsset,
+        ...(pathAssets !== undefined ? { path: pathAssets } : {}),
+      };
+      if (amountField.key === "strictSend") {
+        parsed.push({ ...common, type: "strictSend", sendAmount: first, destMin: second });
+      } else {
+        parsed.push({ ...common, type: "strictReceive", sendMax: first, destAmount: second });
+      }
+    }
+  }
+  return parsed;
+}
+
+function requiredAlias(
+  item: Record<string, unknown>,
+  key: string,
+  label: string,
+  path: string,
+  diagnostics: ManifestDiagnostic[],
+): string | undefined {
+  return item[key] === undefined
+    ? (addDiag(diagnostics, "MISSING_REQUIRED_FIELD", `${path}.${key}`, `Missing ${label}.`),
+      undefined)
+    : validateAliasField(item[key], `${path}.${key}`, diagnostics);
+}
+
+function requiredAssetItem(
+  item: Record<string, unknown>,
+  key: string,
+  label: string,
+  path: string,
+  diagnostics: ManifestDiagnostic[],
+): string | undefined {
+  return item[key] === undefined
+    ? (addDiag(diagnostics, "MISSING_REQUIRED_FIELD", `${path}.${key}`, `Missing ${label}.`),
+      undefined)
+    : validateAssetRefOrNative(item[key], `${path}.${key}`, diagnostics);
+}
+
+function requiredAmount(
+  item: Record<string, unknown>,
+  key: string,
+  label: string,
+  path: string,
+  diagnostics: ManifestDiagnostic[],
+  allowZero = false,
+): string | undefined {
+  return item[key] === undefined
+    ? (addDiag(diagnostics, "MISSING_REQUIRED_FIELD", `${path}.${key}`, `Missing ${label}.`),
+      undefined)
+    : validateDecimalAmountField(
+        item[key],
+        allowZero,
+        "INVALID_AMOUNT",
+        `${path}.${key}`,
+        label,
+        diagnostics,
+      );
+}
+
+const OFFER_FIELDS = ["alias", "type", "seller", "selling", "buying", "price"];
+const OFFER_KEYS: Record<ManifestOffer["type"], ReadonlySet<string>> = {
+  manageBuyOffer: new Set([...OFFER_FIELDS, "offerId", "buyAmount"]),
+  manageSellOffer: new Set([...OFFER_FIELDS, "offerId", "amount"]),
+  createPassiveSellOffer: new Set([...OFFER_FIELDS, "amount"]),
+};
+const OFFER_PRICE_KEYS = new Set(["numerator", "denominator"]);
+
+function validateOfferInteger(
+  value: unknown,
+  path: string,
+  field: "offerId" | "price",
+  diagnostics: ManifestDiagnostic[],
+): string | undefined {
+  const isId = field === "offerId";
+  if (value === undefined) {
+    addDiag(diagnostics, "MISSING_REQUIRED_FIELD", path, "Missing required offer field.");
+  } else if (typeof value !== "string") {
+    addDiag(diagnostics, "INVALID_TYPE", path, "Expected an integer decimal string.");
+  } else if (isId && value === "0") {
+    return value;
+  } else if (/^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= (isId ? MAX_INT64 : 2_147_483_647n)) {
+    return value;
+  } else {
+    addDiag(
+      diagnostics,
+      "INVALID_OFFER",
+      path,
+      isId
+        ? 'Use "0" for creation or a positive int64 offer ID without leading zeros.'
+        : "Expected a positive int32 price component without leading zeros.",
+    );
+  }
+  return undefined;
+}
+
+// Buy prices use selling units per unit bought. Sell prices use buying units
+// per unit sold. Preserve the submitted ratio, including non-reduced fractions.
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#manage-buy-offer
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#manage-sell-offer
+// https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#create-passive-sell-offer
+function validateOffersArray(raw: unknown, diagnostics: ManifestDiagnostic[]): ManifestOffer[] {
+  if (raw === undefined) return [];
+  const items = asUnknownArray(raw);
+  if (items === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "offers", "Offers must be an array.");
+    return [];
+  }
+  const parsed: ManifestOffer[] = [];
+  for (const [index, item] of items.entries()) {
+    const path = `offers[${String(index)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(diagnostics, "INVALID_TYPE", path, "Offer must be an object.");
+      continue;
+    }
+    const type = item["type"];
+    if (type !== "manageBuyOffer" && type !== "manageSellOffer" && type !== "createPassiveSellOffer") {
+      addDiag(
+        diagnostics,
+        type === undefined ? "MISSING_REQUIRED_FIELD" : "INVALID_ENUM",
+        `${path}.type`,
+        "Expected manageBuyOffer, manageSellOffer or createPassiveSellOffer.",
+      );
+      continue;
+    }
+    rejectUnknownKeys(item, OFFER_KEYS[type], path, diagnostics);
+    const alias = requiredAlias(item, "alias", "offer alias", path, diagnostics);
+    const seller = requiredAlias(item, "seller", "offer seller", path, diagnostics);
+    const selling = requiredAssetItem(item, "selling", "selling asset", path, diagnostics);
+    const buying = requiredAssetItem(item, "buying", "buying asset", path, diagnostics);
+    if (selling !== undefined && selling === buying) {
+      addDiag(diagnostics, "INVALID_OFFER", `${path}.buying`, "Buying and selling assets must differ.");
+    }
+    const key = type === "manageBuyOffer" ? "buyAmount" : "amount";
+    const offerId = type === "createPassiveSellOffer"
+      ? undefined
+      : validateOfferInteger(item["offerId"], `${path}.offerId`, "offerId", diagnostics);
+    const allowZero = offerId !== undefined && offerId !== "0";
+    const amount = requiredAmount(item, key, "offer amount", path, diagnostics, allowZero);
+
+    const rawPrice = item["price"];
+    if (!isPlainObject(rawPrice)) {
+      addDiag(
+        diagnostics,
+        rawPrice === undefined ? "MISSING_REQUIRED_FIELD" : "INVALID_TYPE",
+        `${path}.price`,
+        "Expected a price object with numerator and denominator.",
+      );
+      continue;
+    }
+    rejectUnknownKeys(rawPrice, OFFER_PRICE_KEYS, `${path}.price`, diagnostics);
+    const numerator = validateOfferInteger(rawPrice["numerator"], `${path}.price.numerator`, "price", diagnostics);
+    const denominator = validateOfferInteger(rawPrice["denominator"], `${path}.price.denominator`, "price", diagnostics);
+    if (
+      alias === undefined || seller === undefined || selling === undefined || buying === undefined ||
+      numerator === undefined || denominator === undefined || amount === undefined
+    ) {
+      continue;
+    }
+    const common = { alias, seller, selling, buying, price: { numerator, denominator } };
+    if (type === "createPassiveSellOffer") {
+      parsed.push({ ...common, type, amount });
+    } else if (offerId !== undefined) {
+      parsed.push(type === "manageBuyOffer"
+        ? { ...common, type, offerId, buyAmount: amount }
+        : { ...common, type, offerId, amount });
+    }
+  }
+  return parsed;
+}
+
+function validateTrustlineFlagsArray(
+  rawTrustlineFlags: unknown,
+  diagnostics: ManifestDiagnostic[],
+): readonly ManifestTrustlineFlagChange[] {
+  if (rawTrustlineFlags === undefined) {
+    return [];
+  }
+  const changes = asUnknownArray(rawTrustlineFlags);
+  if (changes === undefined) {
+    addDiag(diagnostics, "INVALID_TYPE", "trustlineFlags", "trustlineFlags must be an array.");
+    return [];
+  }
+
+  const parsed: ManifestTrustlineFlagChange[] = [];
+  for (let i = 0; i < changes.length; i++) {
+    const item = changes[i];
+    const path = `trustlineFlags[${String(i)}]`;
+    if (!isPlainObject(item)) {
+      addDiag(
+        diagnostics,
+        "INVALID_TYPE",
+        path,
+        "Trustline flag change declaration must be an object.",
+      );
+      continue;
+    }
+    rejectUnknownKeys(item, TRUSTLINE_FLAG_CHANGE_KEYS, path, diagnostics);
+
+    const alias =
+      item["alias"] !== undefined
+        ? validateAliasField(item["alias"], `${path}.alias`, diagnostics)
+        : undefined;
+    const issuer =
+      item["issuer"] === undefined
+        ? (addDiag(
+            diagnostics,
+            "MISSING_REQUIRED_FIELD",
+            `${path}.issuer`,
+            "Missing trustline flag change issuer.",
+          ),
+          undefined)
+        : validateAliasField(item["issuer"], `${path}.issuer`, diagnostics);
+    const trustor =
+      item["trustor"] === undefined
+        ? (addDiag(
+            diagnostics,
+            "MISSING_REQUIRED_FIELD",
+            `${path}.trustor`,
+            "Missing trustline flag change trustor.",
+          ),
+          undefined)
+        : validateAliasField(item["trustor"], `${path}.trustor`, diagnostics);
+
+    let asset: string | undefined;
+    if (item["asset"] === undefined) {
+      addDiag(
+        diagnostics,
+        "MISSING_REQUIRED_FIELD",
+        `${path}.asset`,
+        "Missing trustline flag change asset.",
+      );
+    } else if (item["asset"] === "native") {
+      addDiag(
+        diagnostics,
+        "INVALID_ENUM",
+        `${path}.asset`,
+        'Trustline flags cannot target the "native" XLM asset; specify an issued asset alias.',
+      );
+    } else {
+      asset = validateAliasField(item["asset"], `${path}.asset`, diagnostics);
+    }
+
+    const flags = validateTrustLineFlagMap(item["flags"], `${path}.flags`, diagnostics);
+
+    if (issuer !== undefined && trustor !== undefined && asset !== undefined && flags !== undefined) {
+      parsed.push({
+        ...(alias !== undefined ? { alias } : {}),
+        issuer,
+        trustor,
+        asset,
+        flags,
+      });
+    }
+  }
+  return parsed;
+}
+
 function validateDataEntriesArray(
   rawDataEntries: unknown,
   diagnostics: ManifestDiagnostic[],
@@ -1766,7 +2379,7 @@ function validateDataEntriesArray(
 }
 
 /**
- * Validates an unknown manifest payload against Reseed Manifest v1 schema rules.
+ * Validates an unknown manifest payload against the declared manifest version's schema rules.
  * Pure, deterministic, never mutates or coerces invalid inputs, and never reads
  * environment variables or files.
  */
@@ -1783,23 +2396,22 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
     return { ok: false, diagnostics };
   }
 
-  rejectUnknownKeys(raw, TOP_LEVEL_KEYS, "", diagnostics);
-
   const rawVersion = raw["version"];
-  let validVersion: typeof RESEED_MANIFEST_VERSION | undefined;
+  rejectUnknownKeys(raw, rawVersion === 1 ? V1_KEYS : V2_KEYS, "", diagnostics);
+  let validVersion: ReseedManifest["version"] | undefined;
   if (rawVersion === undefined) {
     addDiag(diagnostics, "MISSING_REQUIRED_FIELD", "version", "Missing required field version.");
   } else if (typeof rawVersion !== "number" || !Number.isInteger(rawVersion)) {
     addDiag(diagnostics, "INVALID_TYPE", "version", "Manifest version must be an integer.");
-  } else if (rawVersion !== RESEED_MANIFEST_VERSION) {
+  } else if (rawVersion !== 1 && rawVersion !== RESEED_MANIFEST_VERSION) {
     addDiag(
       diagnostics,
       "UNSUPPORTED_VERSION",
       "version",
-      `Unsupported manifest version ${String(rawVersion)}; expected ${String(RESEED_MANIFEST_VERSION)}.`,
+      `Unsupported manifest version ${String(rawVersion)}; expected 1 or ${String(RESEED_MANIFEST_VERSION)}.`,
     );
   } else {
-    validVersion = RESEED_MANIFEST_VERSION;
+    validVersion = rawVersion;
   }
 
   const rawNetwork = raw["network"];
@@ -1836,6 +2448,10 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   const dataEntries = validateDataEntriesArray(raw["dataEntries"], diagnostics);
   const claimableBalances = validateClaimableBalancesArray(raw["claimableBalances"], diagnostics);
   const claimableClaims = validateClaimableClaimsArray(raw["claimableClaims"], diagnostics);
+  const bumpSequences = validateBumpSequencesArray(raw["bumpSequences"], diagnostics);
+  const trustlineFlags = validateTrustlineFlagsArray(raw["trustlineFlags"], diagnostics);
+  const pathPayments = validatePathPaymentsArray(raw["pathPayments"], diagnostics);
+  const offers = validVersion === 2 ? validateOffersArray(raw["offers"], diagnostics) : [];
 
   if (diagnostics.length > 0 || validVersion === undefined || validNetwork === undefined) {
     return { ok: false, diagnostics };
@@ -1844,7 +2460,7 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
   return {
     ok: true,
     manifest: {
-      version: validVersion,
+      ...(validVersion === 2 ? { version: validVersion, offers } : { version: validVersion }),
       network: validNetwork,
       ...(seed !== undefined ? { seed } : {}),
       accounts,
@@ -1855,6 +2471,9 @@ export function validateManifestSchema(raw: unknown): ManifestSchemaValidationRe
       dataEntries,
       claimableBalances,
       claimableClaims,
+      bumpSequences,
+      trustlineFlags,
+      pathPayments,
     },
     diagnostics: [],
   };

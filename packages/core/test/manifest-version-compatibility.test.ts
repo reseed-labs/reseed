@@ -74,25 +74,25 @@ const rejectedCases: readonly RejectedCase[] = [
     name: "version zero",
     manifest: validManifest({ version: 0 }),
     code: "UNSUPPORTED_VERSION",
-    message: "Unsupported manifest version 0; expected 1.",
+    message: "Unsupported manifest version 0; expected 1 or 2.",
   },
   {
     name: "negative version",
     manifest: validManifest({ version: -1 }),
     code: "UNSUPPORTED_VERSION",
-    message: "Unsupported manifest version -1; expected 1.",
+    message: "Unsupported manifest version -1; expected 1 or 2.",
   },
   {
-    name: "future version 2",
-    manifest: validManifest({ version: 2 }),
+    name: "future version 3",
+    manifest: validManifest({ version: 3 }),
     code: "UNSUPPORTED_VERSION",
-    message: "Unsupported manifest version 2; expected 1.",
+    message: "Unsupported manifest version 3; expected 1 or 2.",
   },
   {
     name: "far-future version",
     manifest: validManifest({ version: 999999 }),
     code: "UNSUPPORTED_VERSION",
-    message: "Unsupported manifest version 999999; expected 1.",
+    message: "Unsupported manifest version 999999; expected 1 or 2.",
   },
 ];
 
@@ -126,7 +126,7 @@ describe("manifest version compatibility", () => {
   }
 
   it("fails closed with a single diagnostic for otherwise-valid future manifests", () => {
-    const result = validateManifestSchema(validManifest({ version: 2 }));
+    const result = validateManifestSchema(validManifest({ version: 3 }));
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.diagnostics).toHaveLength(1);
@@ -138,7 +138,7 @@ describe("manifest version compatibility", () => {
   it("throws ManifestValidationError carrying the version diagnostic", () => {
     let caught: unknown;
     try {
-      parseManifestSchema(validManifest({ version: 2 }));
+      parseManifestSchema(validManifest({ version: 3 }));
     } catch (error) {
       caught = error;
     }
@@ -147,7 +147,7 @@ describe("manifest version compatibility", () => {
       expect(caught.diagnostics).toHaveLength(1);
       expect(caught.diagnostics[0]?.code).toBe("UNSUPPORTED_VERSION");
       expect(caught.message).toContain("[schema:UNSUPPORTED_VERSION] version:");
-      expect(caught.message).toContain("expected 1");
+      expect(caught.message).toContain("expected 1 or 2");
     }
   });
 

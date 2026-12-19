@@ -22,11 +22,16 @@ export type ManifestSchemaDiagnosticCode =
   | "INVALID_LIMIT"
   | "INVALID_THRESHOLD"
   | "INVALID_WEIGHT"
+  | "INVALID_SIGNER"
   | "INVALID_FLAGS"
   | "OVERLAPPING_FLAGS"
   | "INVALID_HOME_DOMAIN"
   | "INVALID_DATA_ENTRY"
-  | "INVALID_CLAIMABLE_BALANCE";
+  | "INVALID_CLAIMABLE_BALANCE"
+  | "INVALID_BUMP_SEQUENCE"
+  | "INVALID_TRUSTLINE_FLAGS"
+  | "INVALID_PATH_PAYMENT"
+  | "INVALID_OFFER";
 
 export type ManifestResolverDiagnosticCode =
   | "MISSING_SEED_CONFIG"
@@ -37,6 +42,8 @@ export type ManifestResolverDiagnosticCode =
   | "DUPLICATE_SAC_ASSET"
   | "DUPLICATE_DATA_ENTRY"
   | "DUPLICATE_CLAIMABLE_CLAIM"
+  | "DUPLICATE_TRUSTLINE_FLAGS"
+  | "DUPLICATE_OFFER_TARGET"
   | "DUPLICATE_SIGNER"
   | "MISSING_REFERENCE"
   | "WRONG_RESOURCE_TYPE"
@@ -96,7 +103,8 @@ export class ManifestValidationError extends Error {
 export type PlanDiagnosticCode =
   | "PLAN_DEPENDENCY_CYCLE"
   | "PLAN_MISSING_DEPENDENCY"
-  | "PLAN_INVALID_INPUT";
+  | "PLAN_INVALID_INPUT"
+  | "PLAN_UNSUPPORTED_RESOURCE";
 
 export interface PlanDiagnostic {
   readonly severity: "error";
@@ -125,7 +133,7 @@ export function createPlanDiagnostic(
 
 /**
  * Thrown when DAG planning fails due to dependency cycles, missing dependencies,
- * or malformed runtime input.
+ * unsupported resources, or malformed runtime input.
  */
 export class PlanBuildError extends Error {
   readonly diagnostics: readonly PlanDiagnostic[];
@@ -157,7 +165,11 @@ export type ReconcilerDiagnosticCode =
   | "MISSING_EXTERNAL_FUNDING"
   | "UNOBSERVABLE_INFLATION_DEST"
   | "PAYMENT_UNVERIFIABLE"
-  | "SAC_TARGET_MISMATCH";
+  | "SAC_TARGET_MISMATCH"
+  | "UNLISTED_SIGNER_PRESENT"
+  | "SIGNER_LOCKOUT_RISK"
+  | "INVALID_RESULTING_ACCOUNT_FLAGS"
+  | "NON_ED25519_AUTHORIZATION_REQUIRED";
 
 export interface ReconciliationDiagnostic {
   readonly severity: ReconcilerDiagnosticSeverity;
