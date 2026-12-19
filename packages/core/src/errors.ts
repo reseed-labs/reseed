@@ -34,7 +34,6 @@ export type ManifestSchemaDiagnosticCode =
   | "INVALID_OFFER";
 
 export type ManifestResolverDiagnosticCode =
-  | "UNSUPPORTED_RESOURCE"
   | "MISSING_SEED_CONFIG"
   | "DUPLICATE_ALIAS"
   | "DUPLICATE_PUBLIC_KEY"

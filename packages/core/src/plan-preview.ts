@@ -72,6 +72,8 @@ function describe(step: ExecutionPlanStep): string {
     case "pathPayment": return `Execute ${step.pathPayment.type} from ${step.pathPayment.from} to ${step.pathPayment.to}`;
     case "sponsorshipRevocation": return `Revoke sponsorship ${step.sponsorshipAlias} as ${step.sponsor}`;
     case "clawback": return `Claw back ${step.clawback.alias} as ${step.clawback.issuer}`;
+    case "poolShareTrustline": return `Configure pool share trustline ${step.trustline.account} → ${step.trustline.pool}`;
+    case "poolOperation": return `${step.operation.type} ${step.operation.pool} for ${step.operation.account}`;
     case "offer": return `${step.offer.type} ${step.offer.alias} for ${step.offer.seller}: ${step.offer.selling} → ${step.offer.buying}`;
     case "claimableBalance": return `Create claimable balance of ${step.balance.amount} ${step.balance.asset}`;
     case "claimableClaim": return `Claim balance for ${step.claim.claimant}`;
@@ -86,6 +88,7 @@ function risk(step: ExecutionPlanStep): readonly [PreviewRisk, string] {
       return ["high", "Changes account or asset authorization."];
     case "sponsorshipRevocation":
     case "clawback":
+    case "poolOperation":
     case "payment":
     case "pathPayment":
     case "offer":
@@ -98,6 +101,7 @@ function risk(step: ExecutionPlanStep): readonly [PreviewRisk, string] {
       return step.account.funding === undefined ? ["low", "Inspects an existing account."]
         : ["medium", "Funds or creates an account."];
     case "trustline":
+    case "poolShareTrustline":
       return ["medium", "Changes asset trust or its limit."];
     case "sac":
       return ["medium", "Deploys an asset contract."];
@@ -123,7 +127,7 @@ function disposition(step: ExecutionPlanStep, observed?: ReconciledPlanStep): Pr
   if (step.sponsorship !== undefined) return observed?.action.kind === "sponsor" ? "evidence_required" : "blocked";
   if (step.kind === "sponsorshipRevocation") return observed?.action.kind === "revokeSponsorship" ? "evidence_required" : "blocked";
   if (step.kind === "asset") return "observe";
-  if (step.kind === "payment" || step.kind === "pathPayment") return "evidence_required";
+  if (step.kind === "payment" || step.kind === "pathPayment" || step.kind === "poolOperation") return "evidence_required";
   if (observed !== undefined && (observed.status === "unknown" || observed.action.kind === "none")) return "blocked";
   if (step.kind === "account") {
     if (step.account.funding?.method === "friendbot") return "external";

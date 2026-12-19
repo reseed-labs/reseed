@@ -150,6 +150,8 @@ function reconciledView(plan: ExecutionPlan): readonly ReconciledPlanStep[] {
       case "bumpSequence":
       case "trustlineFlags":
       case "sponsorshipRevocation":
+      case "poolShareTrustline":
+      case "poolOperation":
       case "clawback":
         return reconciledStep(step, "unknown", "none");
       case "offer":
@@ -767,6 +769,8 @@ describe("createExecutorComposition execution", () => {
         case "trustlineFlags":
           return reconciledStep(step, "present", "none");
         case "sponsorshipRevocation":
+        case "poolShareTrustline":
+      case "poolOperation":
       case "clawback":
         case "offer":
         case "pathPayment":

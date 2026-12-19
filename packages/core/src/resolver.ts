@@ -11,6 +11,9 @@ import type {
   ManifestClaimableBalance,
   ManifestClaimableClaim,
   ManifestClawback,
+  ManifestLiquidityPool,
+  ManifestPoolShareTrustline,
+  ManifestPoolOperation,
   ManifestDataEntry,
   ManifestIssuedAsset,
   ManifestOffer,
@@ -34,7 +37,9 @@ export type ManifestResourceKind =
   | "trustlineFlags"
   | "pathPayment"
   | "clawback"
-  | "offer";
+  | "offer"
+  | "liquidityPool"
+  | "poolOperation";
 
 export interface DeclaredSymbol {
   readonly kind: ManifestResourceKind;
@@ -111,6 +116,21 @@ export type ResolvedClawback = ManifestClawback & {
   readonly resolvedBalance?: ResolvedClaimBalanceRef;
 };
 
+export interface ResolvedLiquidityPool extends ManifestLiquidityPool {
+  readonly index: number;
+  readonly firstAsset: ResolvedPathAssetRef;
+  readonly secondAsset: ResolvedPathAssetRef;
+  readonly canonicalIdentity: string;
+}
+export interface ResolvedPoolShareTrustline extends ManifestPoolShareTrustline {
+  readonly index: number;
+  readonly resolvedPool: ResolvedLiquidityPool;
+}
+export type ResolvedPoolOperation = ManifestPoolOperation & {
+  readonly index: number;
+  readonly resolvedPool: ResolvedLiquidityPool;
+};
+
 export interface ResolvedClaimableClaim extends ManifestClaimableClaim {
   readonly index: number;
   readonly resolvedBalance: ResolvedClaimBalanceRef;
@@ -135,6 +155,9 @@ export interface ResolvedManifest {
   readonly pathPayments: readonly ResolvedPathPayment[];
   readonly offers: readonly ResolvedOffer[];
   readonly clawbacks: readonly ResolvedClawback[];
+  readonly liquidityPools: readonly ResolvedLiquidityPool[];
+  readonly poolShareTrustlines: readonly ResolvedPoolShareTrustline[];
+  readonly poolOperations: readonly ResolvedPoolOperation[];
 }
 
 export type ManifestResolutionResult =
@@ -196,11 +219,6 @@ function resolveTypedAlias(
 
 function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestResolutionResult {
   const diagnostics: ManifestDiagnostic[] = [];
-  for (const field of ["liquidityPools", "poolShareTrustlines", "poolOperations"] as const) {
-    if ((manifest[field]?.length ?? 0) > 0) {
-      addDiag(diagnostics, "UNSUPPORTED_RESOURCE", field, "Pool manifest planning is not available yet.");
-    }
-  }
   const symbolsByAlias = new Map<string, DeclaredSymbol[]>();
 
   const registerSymbol = (symbol: DeclaredSymbol): void => {
@@ -316,6 +334,12 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
   });
   manifest.clawbacks?.forEach((clawback, index) => {
     registerSymbol({ kind: "clawback", alias: clawback.alias, index, path: `clawbacks[${String(index)}].alias` });
+  });
+  manifest.liquidityPools?.forEach((pool, index) => {
+    registerSymbol({ kind: "liquidityPool", alias: pool.alias, index, path: `liquidityPools[${String(index)}].alias` });
+  });
+  manifest.poolOperations?.forEach((operation, index) => {
+    registerSymbol({ kind: "poolOperation", alias: operation.alias, index, path: `poolOperations[${String(index)}].alias` });
   });
 
   // 2. Derived accounts require an explicit test-only root seed configuration.
@@ -1107,6 +1131,46 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
     }
   });
 
+  const liquidityPools: ResolvedLiquidityPool[] = [];
+  const poolsByAlias = new Map<string, ResolvedLiquidityPool>();
+  const poolIdentities = new Set<string>();
+  const assetIdentity = (asset: ResolvedPathAssetRef): string => asset.kind === "native" ? "native" : asset.asset.canonicalIdentity;
+  manifest.liquidityPools?.forEach((pool, index) => {
+    const path = `liquidityPools[${String(index)}]`;
+    const firstAsset = resolveAssetRef(pool.first, `${path}.first`);
+    const secondAsset = resolveAssetRef(pool.second, `${path}.second`);
+    if (firstAsset === undefined || secondAsset === undefined) return;
+    const first = assetIdentity(firstAsset), second = assetIdentity(secondAsset);
+    if (first === second) { addDiag(diagnostics, "SELF_REFERENCE", path, "Pool reserve assets must differ."); return; }
+    const canonicalIdentity = JSON.stringify([first, second].sort());
+    if (poolIdentities.has(canonicalIdentity)) { addDiag(diagnostics, "DUPLICATE_ASSET_IDENTITY", path, "Pool reserve pair is already declared."); return; }
+    poolIdentities.add(canonicalIdentity);
+    const resolved = { ...pool, index, firstAsset, secondAsset, canonicalIdentity };
+    liquidityPools.push(resolved);
+    poolsByAlias.set(pool.alias, resolved);
+  });
+  const poolShareTrustlines: ResolvedPoolShareTrustline[] = [];
+  const shareTargets = new Set<string>();
+  manifest.poolShareTrustlines?.forEach((line, index) => {
+    const path = `poolShareTrustlines[${String(index)}]`;
+    const account = resolveTypedAlias(symbolsByAlias, line.account, "account", `${path}.account`, diagnostics);
+    const pool = resolveTypedAlias(symbolsByAlias, line.pool, "liquidityPool", `${path}.pool`, diagnostics);
+    const resolvedPool = pool === undefined ? undefined : poolsByAlias.get(pool.alias);
+    if (account === undefined || resolvedPool === undefined) return;
+    const target = JSON.stringify([canonicalAccountIdentityByAlias.get(account.alias), resolvedPool.canonicalIdentity]);
+    if (shareTargets.has(target)) { addDiag(diagnostics, "DUPLICATE_TRUSTLINE", path, "Pool share trustline is already declared."); return; }
+    shareTargets.add(target);
+    poolShareTrustlines.push({ ...line, index, resolvedPool });
+  });
+  const poolOperations: ResolvedPoolOperation[] = [];
+  manifest.poolOperations?.forEach((operation, index) => {
+    const path = `poolOperations[${String(index)}]`;
+    const account = resolveTypedAlias(symbolsByAlias, operation.account, "account", `${path}.account`, diagnostics);
+    const pool = resolveTypedAlias(symbolsByAlias, operation.pool, "liquidityPool", `${path}.pool`, diagnostics);
+    const resolvedPool = pool === undefined ? undefined : poolsByAlias.get(pool.alias);
+    if (account !== undefined && resolvedPool !== undefined) poolOperations.push({ ...operation, index, resolvedPool });
+  });
+
   if (diagnostics.length > 0) {
     return { ok: false, diagnostics };
   }
@@ -1128,6 +1192,9 @@ function resolveValidatedManifestReferences(manifest: ReseedManifest): ManifestR
       pathPayments: resolvedPathPayments,
       offers: resolvedOffers,
       clawbacks: resolvedClawbacks,
+      liquidityPools,
+      poolShareTrustlines,
+      poolOperations,
     },
     diagnostics: [],
   };
