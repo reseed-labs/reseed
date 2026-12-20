@@ -1,19 +1,30 @@
 # Independent review packets
 
-Use the [release decision issue](https://github.com/reseed-labs/reseed/issues/252) to locate the latest full head IDs and integrated results. A passing run is evidence about a revision. This document records no approvals. See the [original findings](09-remediation-report.md) and [follow-up](FOLLOW-UP.md) for the earlier test snapshots.
+Use the [release decision issue](https://github.com/reseed-labs/reseed/issues/252) to locate the latest head references and integrated results. A passing run is evidence about a revision. This document records no approvals. See the [original findings](09-remediation-report.md) and [follow-up](FOLLOW-UP.md) for the earlier test snapshots.
 
 ## Reviewer procedure
 
 Use a separate checkout for each PR. Set `n` to the review number. Inspect the changes before installing dependencies. Do not supply credentials to PR code. For a retrospective review inspect the merged commit and its actual parent instead of treating today's base as the original diff.
 
 ```bash
-gh pr view "$n" -R reseed-labs/reseed --json state,author,headRefOid,baseRefName,mergeCommit,reviews,reviewDecision
-gh pr checks "$n" -R reseed-labs/reseed
-git fetch origin main "pull/$n/head"
-git rev-parse FETCH_HEAD
-git diff --stat origin/main...FETCH_HEAD
-git worktree add --detach "../review-$n" FETCH_HEAD
+set -eu
+repo=reseed-labs/reseed
+gh pr view "$n" -R "$repo" --json state,author,headRefOid,baseRefName,mergeCommit,reviews,reviewDecision
+gh pr checks "$n" -R "$repo"
+expected=$(gh pr view "$n" -R "$repo" --json headRefOid --jq .headRefOid)
+git fetch --no-tags origin main:refs/remotes/origin/main
+git fetch --no-tags origin "refs/pull/$n/head"
+reviewed=$(git rev-parse FETCH_HEAD)
+test "$reviewed" = "$expected"
+git diff --stat "origin/main...$reviewed"
+git worktree add --detach "../review-$n" "$reviewed"
 cd "../review-$n"
+test "$(git rev-parse HEAD)" = "$expected"
+```
+
+Use a fresh shell for each PR. Fetch the PR separately so that `FETCH_HEAD` resolves to its commit. A zero-file diff on an open change warrants investigation. Inspect the full diff, including scripts, before executing the tests. From the trusted review checkout run the following.
+
+```bash
 npm ci
 npm run build
 npm run check
