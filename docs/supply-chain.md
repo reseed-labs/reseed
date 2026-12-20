@@ -49,9 +49,21 @@ Stop on any nonzero exit. The verifier checks exactly three archives and three m
 
 The [inactive template](../release/templates/attest-candidate.yml) has no GitHub workflow trigger while under `release/templates`. Activation requires a separately reviewed change, approval for attestation permissions, and a protected `reseed-provenance` environment with selected branch `main`, independent reviewers, self-review disabled and no bypass. Verify the [pinned attestation action](https://github.com/actions/attest/commit/1e69f48acb82d1966a394da916b4c1698aa569d6) before activation. Use the exact filename `.github/workflows/attest-candidate.yml`. Replace the inactive-template test with an assertion that the activated file matches the reviewed policy.
 
+### Rehearse without signing
+
+Follow [ADR 0019](adr/0019-build-provenance.md). Run `node --test .github/actions/reseed/integration.test.mjs` with Bash and jq to exercise the actual preflight with synthetic API responses. Run `npm run security:test` to check the isolation of the signing job and the verifier flags. Neither test exercises live approvals or creates a signature.
+
+### Owner and reviewer checks before activation
+
+1. Obtain an independent reviewer who consents to check each build. In [Environments](https://github.com/reseed-labs/reseed/settings/environments), configure `reseed-provenance` with **Required reviewers** and **Prevent self-review**. Disable administrator bypass. Under **Selected branches and tags** allow only the literal branch `main`. Keep this environment free of secrets.
+2. Verify the [environment](https://docs.github.com/en/rest/deployments/environments#get-an-environment) and its [branch policies](https://docs.github.com/en/rest/deployments/branch-policies#list-deployment-branch-policies) separately. Check that `can_admins_bypass` is false and that there is exactly one rule of type `branch` named `main`. Missing or unreadable fields stop the preflight. Confirm the reviewer is independent, including team membership if applicable.
+3. Review the workflow and source at the same protected main commit. Verify that the installed `gh attestation verify --help` lists both `--signer-digest` and `--source-digest`. The template checks the [workflow SHA and ref](https://docs.github.com/en/actions/reference/workflows-and-actions/variables) before checkout. Start a fresh manual dispatch for every attempt. A rerun can skip the signing job, so a green run alone is insufficient.
+
+### Verify the approved run
+
 The build job has read access. The isolated attestation job downloads only that run's artifact, performs no checkout or package installation, and requests the GitHub OIDC and attestation writes needed for [build provenance](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations). The three archives, manifest, SBOM and unsigned build-input file are all subjects of the external provenance statement. The input file's `signed: false` describes its own format. It must never be flipped to indicate trust.
 
-After explicit approval and activation, run on reviewed main with input `expected-sha` set to its full commit. Verify the independent environment decision. Download the **reviewed-candidate** artifact from that run into a new directory. In the independently built checkout, run the following.
+After explicit approval and activation, run on reviewed main with input `expected-sha` set to its full commit. Before approving the deployment, the reviewer must recheck the protections, workflow, source, build results, artifact ID and digest. The signing job downloads that ID and rejects digest mismatches. Confirm that the independent environment decision and the completed signing job belong to the same first attempt. Download the **reviewed-candidate** artifact from that run into a new directory. In the independently built checkout, run the following.
 
 ```bash
 signed_dir="$(mktemp -d)"
@@ -59,4 +71,4 @@ gh run download "$signed_run" -R reseed-labs/reseed -n reviewed-candidate -D "$s
 npm run security:review -- "$signed_dir/packages" "$signed_dir/security" "$approved" --signed
 ```
 
-All six [GitHub CLI verification calls](https://cli.github.com/manual/gh_attestation_verify) must succeed for the expected signer workflow, main ref, source SHA and SLSA provenance predicate on hosted runners. Also compare the results with the independent rebuild. Never fall back to unsigned mode after a signature failure. Record the attestation URLs, verified digests and reviewer. These build attestations are separate from npm registry provenance.
+All six [GitHub CLI verification calls](https://cli.github.com/manual/gh_attestation_verify) must succeed for the expected signer workflow, main ref and SLSA provenance predicate on hosted runners. Both the signer workflow commit and source commit must match the reviewed SHA. Also compare the results with the independent rebuild. Never fall back to unsigned mode after a signature failure. Record the attestation URLs, verified digests and reviewer. These build attestations are separate from npm registry provenance.

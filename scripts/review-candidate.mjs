@@ -16,7 +16,7 @@ const repository = "reseed-labs/reseed";
 export function attestationArgs(file, commit) {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("Full approved source SHA required.");
   return ["attestation", "verify", file, "--repo", repository, "--deny-self-hosted-runners",
-    "--signer-workflow", repository + "/.github/workflows/attest-candidate.yml",
+    "--signer-workflow", repository + "/.github/workflows/attest-candidate.yml", "--signer-digest", commit,
     "--source-ref", "refs/heads/main", "--source-digest", commit, "--predicate-type", "https://slsa.dev/provenance/v1"];
 }
 
