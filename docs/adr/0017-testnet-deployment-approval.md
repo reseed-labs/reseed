@@ -1,0 +1,9 @@
+# ADR 0017 · Protect manual Testnet execution
+
+Proposed for review in #258. The previous environment check could accept a reviewer who initiated the deployment. An arbitrary run ID could also restore evidence from a different workflow. Neither condition demonstrates an independent approval or a trusted journal.
+
+The hosted execution path now requires a manually dispatched run on the protected default branch. Require the named environment, a deployment branch policy, a configured reviewer and prevention of self-review. Refuse reruns. Start a new dispatch for recovery. Before downloading an artifact, bind its completed producer to the same repository, branch, workflow and manual event. A failed execution can have valid evidence. Preserve that evidence and require a reviewer to check the most recent run and fixture identity. Missing or ambiguous evidence calls for investigation. Never initialize a replacement simply because recovery is inconvenient.
+
+The first-party smoke caller uses its own approved commit, an explicit mode and a fixed disposable fixture. Offline validation requires no seed. Public execution uses a dedicated test-only environment secret after approval. The test fixture uses [Testnet Friendbot](https://developers.stellar.org/docs/learn/fundamentals/networks#friendbot) and writes account data. No payments, contract deployment or alternative network are permitted.
+
+Downstream callers using scheduled, pull request or unprotected branch events must switch to a protected manual dispatch for execution. The environment is administered separately. The [integration guide](../github-actions-integration-design.md) describes configuration. A reviewer must still check that the workflow, tool SHA and branch rules are trustworthy. GitHub metadata cannot prove the most recent valid journal or prevent an administrator from changing protections.

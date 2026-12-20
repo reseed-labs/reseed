@@ -28,6 +28,16 @@ try {
   }
   run([npm, "install", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund",
     ...manifest.artifacts.map((item) => join(output, item.filename))], scratch);
+  const license = await readFile(join(root, "LICENSE"), "utf8");
+  if (!/^ +Copyright 2026 Reseed Labs\s*$/m.test(license)) throw new Error("Unconfirmed license attribution.");
+  for (const item of manifest.artifacts) {
+    const directory = join(scratch, "node_modules", item.name);
+    const installed = JSON.parse(await readFile(join(directory, "package.json"), "utf8"));
+    if (installed.name !== item.name || installed.version !== manifest.version || installed.license !== "Apache-2.0" ||
+        await readFile(join(directory, "LICENSE"), "utf8") !== license) {
+      throw new Error("Installed archive identity or license differs from the release source.");
+    }
+  }
   const cli = join(scratch, "node_modules/@reseed/cli/dist/bin.js");
   if (run([cli, "--version"], scratch) !== manifest.version) throw new Error("CLI version mismatch.");
   await writeFile(join(scratch, "manifest.json"), JSON.stringify({ version: 1, network: "quickstart",

@@ -218,3 +218,5 @@ export { buildSponsoredTransaction, buildRevokeSponsorshipTransaction, type Spon
 
 export { verifySponsorshipEvidence, verifySponsorshipRevocationEvidence, hasExistingSponsoredSigner } from "./sponsorship-evidence.js";
 export { verifyPoolOperationEvidence } from "./pool-evidence.js";
+
+export { verifyPathPaymentEvidence } from "./path-payment-evidence.js";

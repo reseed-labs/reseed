@@ -21,10 +21,42 @@ npm run security:test
 npm run security:verify
 ```
 
-Verification checks registry origins, SHA-512 lockfile integrity metadata and production license identifiers against the reviewed allowlist. Review new licenses before updating the allowlist. npm verifies downloaded package integrity during installation. The generated CycloneDX SBOM covers the production lockfile graph. Output is written to `artifacts/security` and existing files are protected from overwrite.
+Verification checks registry origins, SHA-512 lockfile integrity metadata and production license identifiers against the reviewed allowlist. Review new licenses before updating the allowlist. npm verifies downloaded package integrity during installation. The CycloneDX inventory starts with the [full npm lockfile graph](https://docs.npmjs.com/cli/npm-sbom/). The verifier selects production packages and workspaces by exact lockfile name and version and checks reachability from the root. This preserves dependencies shared with developer tools. The previous filtered npm output omitted `debug`, `ms` and `@types/json-schema` on the tested lockfile. An incomplete graph or an SDK version differing from the workspace pin fails verification. Output is written to `artifacts/security` and existing files are protected from overwrite.
 
-For prepared archives, run `npm run security:verify -- --release artifacts/packages` in a clean output location. The build-input report records the Git revision, dirty-tree status, lockfile and SBOM hashes, and verified archive hashes. It is unsigned metadata. SBOM timestamps and identifiers can vary. Release verification compares independently packed archive hashes from the same build inputs.
+For prepared archives, run `npm run security:verify -- --release artifacts/packages` in a clean output location. The verifier packs the current checkout in a fresh temporary directory. Candidate names, filenames, versions and hashes must agree with this independent build. Manifests and tarballs must be regular files. The build-input report records the Git revision, dirty-tree status, toolchain versions, component count and SHA-256 digests of the lockfile, SBOM, release manifest and each archive. The separate `npm run release:verify` installation checks all three installed package versions, identities, Apache-2.0 metadata and license bytes against the repository. It is unsigned metadata. SBOM timestamps and identifiers can vary. Release verification compares independently packed archive hashes from the same build inputs.
 
 ## Publication integrity
 
 The manual preparation workflow uploads review artifacts and build inputs. It does not publish or generate signed provenance. A future approved publication must establish registry ownership, use a supported trusted publishing or provenance flow, and verify attestations after publication. See [npm provenance guidance](https://docs.npmjs.com/generating-provenance-statements/). Review [SECURITY.md](../SECURITY.md) for private vulnerability reporting.
+
+## Independent artifact review
+
+Use an independent clean checkout of the approved commit with a fresh install. Match the producer's Node and npm versions from the run and verify them against `security/build-inputs.json`. Never execute code from the downloaded artifact. Use an empty private directory outside the checkout. Set `approved` from the reviewed Git commit and `run` from the successful [preparation workflow](../.github/workflows/prepare-release.yml), independently of the downloaded metadata.
+
+```bash
+test "$(git rev-parse HEAD)" = "$approved"
+test -z "$(git status --porcelain)"
+npm ci
+npm run build
+review_dir="$(mktemp -d)"
+gh run download "$run" -R reseed-labs/reseed -n reseed-release-candidates -D "$review_dir"
+npm run security:review -- "$review_dir/packages" "$review_dir/security" "$approved" --unsigned
+```
+
+Stop on any nonzero exit. The verifier checks exactly three archives and three metadata files, rejects links, repacks from source, compares manifest identities, checks each digest and reconstructs the production inventory from the lockfile. In our npm 11.17 rehearsal, the raw inventory used the checkout directory for the root name. Generation now checks the root reference and version and writes the locked package name before hashing. Rebuild in a differently named directory to confirm portability. Only the SBOM serial number and timestamp can vary between builds. Downloaded root metadata is compared without rewriting it. A different toolchain, dirty checkout, unreviewed revision, edited component or altered graph must fail. This procedure establishes local integrity. Unsigned mode provides no proof of signer identity.
+
+## Signed build provenance
+
+The [inactive template](../release/templates/attest-candidate.yml) has no GitHub workflow trigger while under `release/templates`. Activation requires a separately reviewed change, approval for attestation permissions, and a protected `reseed-provenance` environment with selected branch `main`, independent reviewers, self-review disabled and no bypass. Verify the [pinned attestation action](https://github.com/actions/attest/commit/1e69f48acb82d1966a394da916b4c1698aa569d6) before activation. Use the exact filename `.github/workflows/attest-candidate.yml`. Replace the inactive-template test with an assertion that the activated file matches the reviewed policy.
+
+The build job has read access. The isolated attestation job downloads only that run's artifact, performs no checkout or package installation, and requests the GitHub OIDC and attestation writes needed for [build provenance](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations). The three archives, manifest, SBOM and unsigned build-input file are all subjects of the external provenance statement. The input file's `signed: false` describes its own format. It must never be flipped to indicate trust.
+
+After explicit approval and activation, run on reviewed main with input `expected-sha` set to its full commit. Verify the independent environment decision. Download the **reviewed-candidate** artifact from that run into a new directory. In the independently built checkout, run the following.
+
+```bash
+signed_dir="$(mktemp -d)"
+gh run download "$signed_run" -R reseed-labs/reseed -n reviewed-candidate -D "$signed_dir"
+npm run security:review -- "$signed_dir/packages" "$signed_dir/security" "$approved" --signed
+```
+
+All six [GitHub CLI verification calls](https://cli.github.com/manual/gh_attestation_verify) must succeed for the expected signer workflow, main ref, source SHA and SLSA provenance predicate on hosted runners. Also compare the results with the independent rebuild. Never fall back to unsigned mode after a signature failure. Record the attestation URLs, verified digests and reviewer. These build attestations are separate from npm registry provenance.

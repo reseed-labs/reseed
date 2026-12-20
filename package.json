@@ -26,6 +26,7 @@
     "release:version": "node scripts/set-release-version.mjs",
     "release:changelog": "node scripts/generate-changelog.mjs",
     "release:api": "node scripts/check-public-api.mjs",
+    "security:review": "node scripts/review-candidate.mjs",
     "security:verify": "node scripts/security-verify.mjs",
     "security:test": "node --test scripts/security-lib.test.mjs",
     "release:contract": "node scripts/check-release-contract.mjs",
