@@ -17,7 +17,7 @@ test("SBOM validation requires the expected format and SDK", () => {
   assert.equal(validateSbom({ bomFormat: "CycloneDX", components: [] }), false);
 });
 
-test("production inventory retains shared transitive dependencies and rejects incomplete graphs", () => {
+function inventoryFixture() {
   const pin = "17.5.0";
   const sdk = "@stellar/stellar-sdk@" + pin;
   const lock = { name: "repo", version: "1", packages: {
@@ -28,7 +28,7 @@ test("production inventory retains shared transitive dependencies and rejects in
     "node_modules/debug": { version: "4" },
   } };
   const full = {
-    bomFormat: "CycloneDX", metadata: { component: { "bom-ref": "repo@1" } },
+    bomFormat: "CycloneDX", metadata: { component: { name: "checkout", version: "1", "bom-ref": "repo@1" } },
     components: [
       { name: "stellar", version: "1", "bom-ref": "@reseed/stellar@1" },
       { name: "@stellar/stellar-sdk", version: pin, "bom-ref": sdk },
@@ -43,6 +43,26 @@ test("production inventory retains shared transitive dependencies and rejects in
       { ref: "devtool@1", dependsOn: ["debug@4"] },
     ],
   };
+  return { full, lock };
+}
+
+test("SBOM root uses the locked identity across checkout directories", () => {
+  const { full, lock } = inventoryFixture();
+  const other = structuredClone(full);
+  other.metadata.component.name = "independent-rebuild";
+  const first = productionSbom(full, lock);
+  assert.equal(first.metadata.component.name, lock.name);
+  assert.equal(full.metadata.component.name, "checkout");
+  assert.deepEqual(productionSbom(other, lock), first);
+  for (const change of [{ version: "2" }, { "bom-ref": "other@1" }]) {
+    const wrong = structuredClone(full);
+    Object.assign(wrong.metadata.component, change);
+    assert.throws(() => productionSbom(wrong, lock), /root/);
+  }
+});
+
+test("production inventory retains shared transitive dependencies and rejects incomplete graphs", () => {
+  const { full, lock } = inventoryFixture();
   const result = productionSbom(full, lock);
   assert.deepEqual(result.components.map((item) => item.name), ["stellar", "@stellar/stellar-sdk", "debug"]);
   assert.deepEqual(result.dependencies[0].dependsOn, ["@reseed/stellar@1"]);

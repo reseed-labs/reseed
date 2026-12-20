@@ -32,7 +32,12 @@ export function validateSbom(sbom) {
 export function productionSbom(full, lock) {
   if (!validateSbom(full) || !Array.isArray(full.dependencies)) throw new Error("Invalid npm inventory.");
   const root = full.metadata?.component?.["bom-ref"];
-  if (!root || root !== lock.name + "@" + lock.version) throw new Error("Unexpected SBOM root.");
+  if (!root || root !== lock.name + "@" + lock.version || full.metadata.component.version !== lock.version) {
+    throw new Error("Unexpected SBOM root.");
+  }
+  // npm can use the checkout directory for the root display name. Bind the
+  // generated inventory to the lockfile before hashing or comparing evidence.
+  const metadata = { ...full.metadata, component: { ...full.metadata.component, name: lock.name } };
   const required = new Set();
   const names = new Map();
   for (const [path, entry] of Object.entries(lock.packages)) {
@@ -63,7 +68,7 @@ export function productionSbom(full, lock) {
   for (const ref of reachable) for (const child of graph.get(ref) ?? []) reachable.add(child);
   if (reachable.size !== required.size + 1) throw new Error("Disconnected production SBOM.");
   if (graph.size !== required.size + 1) throw new Error("Missing dependency graph entry.");
-  return { ...full, components, dependencies };
+  return { ...full, metadata, components, dependencies };
 }
 
 export function matchReleaseArtifacts(manifest, rebuilt, version) {

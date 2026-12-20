@@ -43,7 +43,7 @@ gh run download "$run" -R reseed-labs/reseed -n reseed-release-candidates -D "$r
 npm run security:review -- "$review_dir/packages" "$review_dir/security" "$approved" --unsigned
 ```
 
-Stop on any nonzero exit. The verifier checks exactly three archives and three metadata files, rejects links, repacks from source, compares manifest identities, checks each digest and reconstructs the production inventory from the lockfile. Only the SBOM serial number and timestamp can vary between builds. A different toolchain, dirty checkout, unreviewed revision, edited component or altered graph must fail. This procedure establishes local integrity. Unsigned mode provides no proof of signer identity.
+Stop on any nonzero exit. The verifier checks exactly three archives and three metadata files, rejects links, repacks from source, compares manifest identities, checks each digest and reconstructs the production inventory from the lockfile. In our npm 11.17 rehearsal, the raw inventory used the checkout directory for the root name. Generation now checks the root reference and version and writes the locked package name before hashing. Rebuild in a differently named directory to confirm portability. Only the SBOM serial number and timestamp can vary between builds. Downloaded root metadata is compared without rewriting it. A different toolchain, dirty checkout, unreviewed revision, edited component or altered graph must fail. This procedure establishes local integrity. Unsigned mode provides no proof of signer identity.
 
 ## Signed build provenance
 
