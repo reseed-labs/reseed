@@ -4,7 +4,7 @@ This tutorial creates two test accounts, a trustline and a data entry on a dispo
 
 ## Prepare
 
-Use Node 22.13 or newer for repository development and a running Docker daemon. Follow the [Quickstart setup](quickstart-ci.md#3-running-e2e-tests-locally) and start the pinned container using the [README instructions](../README.md#2-start-a-local-quickstart-network).
+Use Node 22.13 or newer for repository development and a running Docker daemon. Follow the [Quickstart setup](quickstart-ci.md#3-running-e2e-tests-locally) and start the pinned container using the [README instructions](../README.md#2-start-a-local-quickstart-network). After the build, run `node scripts/wait-quickstart.mjs` before funding. The local readiness probe uses separate test-only accounts.
 
 ```bash
 npm ci

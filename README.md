@@ -4,7 +4,7 @@ Reseed is an open-source developer tool for deterministic Stellar test-environme
 
 Reseed is RPC-only (plus Friendbot funding on supported test networks), supports `quickstart`, `testnet`, and `futurenet` only, and refuses mainnet everywhere. It is an independent community project, not affiliated with the Stellar Development Foundation, and remains in the 1.0 release candidate stage.
 
-**Status:** 1.0 release candidate, pending release approval. The [roadmap assessment](docs/roadmap/audits/updated-roadmap-assessment-2026-12-18.md) tracks implemented work, open PRs and remaining gates.
+**Release candidate `1.0.0-rc.1`.** Stable approval and publication are pending. See the [progress ledger](docs/roadmap/PROGRESS.md), [candidate gates](docs/stable-release-candidate.md) and [contribution guide](CONTRIBUTING.md).
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
@@ -32,42 +32,46 @@ docker run -d --rm \
   --local --enable rpc
 ```
 
-Wait until the RPC endpoint responds before running live RPC commands:
+Wait for both RPC and Friendbot. RPC alone can report healthy during faucet startup. This local-only check uses fresh disposable test accounts separate from the fixture. Allow two minutes. Continue only after the readiness message.
 
 ```bash
-curl -s http://127.0.0.1:8000/rpc -d '{"jsonrpc":"2.0","id":1,"method":"getHealth","params":[]}'
+node scripts/wait-quickstart.mjs
 ```
 
-When you are done:
+### 3. Preview and apply a fixture
+
+Use a Bash or zsh shell with tracing disabled. This [fixture](examples/tutorials/local-fixture.json) creates two disposable accounts, a trustline and a data entry. Keep this shell open. The first two commands generate test-only entropy and select a new evidence directory. Reuse both throughout the run.
+
+```bash
+export RESEED_TEST_SEED="$(node -p "require('node:crypto').randomBytes(32).toString('hex')")"
+fixture_dir="$(mktemp -d)"
+node apps/cli/dist/bin.js validate examples/tutorials/local-fixture.json
+node apps/cli/dist/bin.js plan examples/tutorials/local-fixture.json
+node apps/cli/dist/bin.js apply examples/tutorials/local-fixture.json --rpc-url http://127.0.0.1:8000/rpc --dry-run
+node apps/cli/dist/bin.js apply examples/tutorials/local-fixture.json --rpc-url http://127.0.0.1:8000/rpc --friendbot-url http://127.0.0.1:8000/friendbot --evidence-store "$fixture_dir/evidence.json"
+```
+
+Dry run reads the ledger and can build unsigned previews. Live apply funds missing accounts through Friendbot. If RPC has yet to confirm an operation, keep the evidence, wait for the next ledger and follow the [recovery procedure](docs/tutorial-local-fixture.md#apply-and-verify). Never discard pending evidence to force another submission.
+
+### 4. Verify and repeat
+
+After a successful apply, all resources should be present. The second apply should require no new submission.
+
+```bash
+node apps/cli/dist/bin.js verify examples/tutorials/local-fixture.json --rpc-url http://127.0.0.1:8000/rpc
+node apps/cli/dist/bin.js apply examples/tutorials/local-fixture.json --rpc-url http://127.0.0.1:8000/rpc --friendbot-url http://127.0.0.1:8000/friendbot --evidence-store "$fixture_dir/evidence.json"
+node apps/cli/dist/bin.js status examples/tutorials/local-fixture.json --rpc-url http://127.0.0.1:8000/rpc --evidence-store "$fixture_dir/evidence.json" --json
+node apps/cli/dist/bin.js inspect --network quickstart --evidence-store "$fixture_dir/evidence.json" --json
+```
+
+Stop the disposable network when finished. Keep the evidence directory if you need to investigate a result.
 
 ```bash
 docker stop reseed-quickstart
+unset RESEED_TEST_SEED
 ```
 
-### 3. Validate, verify & preview the example manifest
-
-[`examples/quickstart.manifest.json`](./examples/quickstart.manifest.json) uses an inline **test-only** seed — never reuse it for funded accounts or production keys. It also declares a native SAC deployment step and a Friendbot-funded deployer account. Do **not** run live `apply` against this fixture: live execution would Friendbot-fund and verify the deployer account first, then halt with exit `7` at the unsupported SAC step — leaving a half-applied fixture behind. Restrict this example to `validate`, `plan`, `verify`, and `apply --dry-run`:
-
-```bash
-node ./apps/cli/dist/bin.js validate --manifest ./examples/quickstart.manifest.json
-node ./apps/cli/dist/bin.js plan --manifest ./examples/quickstart.manifest.json
-node ./apps/cli/dist/bin.js verify --manifest ./examples/quickstart.manifest.json --rpc-url http://127.0.0.1:8000/rpc
-node ./apps/cli/dist/bin.js apply --manifest ./examples/quickstart.manifest.json --rpc-url http://127.0.0.1:8000/rpc --dry-run
-```
-
-`--dry-run` previews reconciliation and unsigned transactions without calling Friendbot or submitting anything.
-
-For a manifest whose operations are all supported live (no SAC deployment or multi-request steps), live execution additionally requires a durable evidence store:
-
-```bash
-node ./apps/cli/dist/bin.js apply \
-  --manifest ./your-manifest.json \
-  --evidence-store ./evidence.json \
-  --rpc-url http://127.0.0.1:8000/rpc
-# Add --allow-payments only if the manifest deliberately contains payments.
-```
-
-For a runnable local fixture with trustlines, data entries, reporting and recovery, follow the [local fixture tutorial](docs/tutorial-local-fixture.md).
+**Preview only.** The separate [SAC example](examples/quickstart.manifest.json) contains an inline test-only seed. Use it for validation, planning and unsigned previews. Live application can fund the deployer before stopping at unsupported contract deployment with exit 7.
 
 ## Commands at a glance
 
@@ -109,7 +113,7 @@ Reseed is a strict three-layer TypeScript monorepo:
 
 Start with the [local fixture tutorial](docs/tutorial-local-fixture.md) or [integration guide](docs/integration-guide.md). See the [documentation index](docs/index.md) for the full map.
 
-- [Manifest Specification](./docs/manifest-specification.md) — v1 and v2 schemas, validation rules, and resource types. Version 2 adds offer declarations for offline validation only.
+- [Manifest Specification](./docs/manifest-specification.md) — v1 and v2 schemas, validation rules, and resource types. Version 2 adds offers, clawbacks, sponsorships and liquidity pools.
 - [CLI Usage Guide](./docs/cli-usage.md) — canonical `apply` (and deprecated `seed` alias) reference: flags, dry-run vs live execution, evidence store, checkpoints, reset recovery, and exit codes.
 - [Quickstart & CI Guide](./docs/quickstart-ci.md) — pinned Quickstart Docker setup, E2E execution, cleanup, and CI workflows.
 - [GitHub Actions Integration Design](./docs/github-actions-integration-design.md) — validation action and reusable workflow guidance.
@@ -145,8 +149,8 @@ npm run test:e2e
 
 ## Current limitations & non-goals
 
-- Live SAC deployment and multi-request steps are unsupported and halt safely (exit `7`); custom `.wasm` deployment/invocation is out of scope.
-- Payments remain `unknown` in ordinary reconciliation: balances cannot prove individual payment completion. The `verify` command likewise cannot discharge payments, because it does not use the executor evidence store.
+- Live SAC deployment and multi-request steps are unsupported and halt with exit `7` after any preceding work. Custom `.wasm` deployment/invocation is out of scope.
+- Payments remain `unknown` in ordinary reconciliation: balances cannot prove individual payment completion. The `verify` command likewise cannot discharge payments, even when a store is supplied for other resource checks. Path transfers also stay unknown after settlement and can produce a nonzero exit. Inspect the matching attempt before any further action.
 - Friendbot requests are journaled before sending. Ledger verification establishes account existence and cannot prove the origin of funds.
 - Checkpoint writes use a restrictive temporary file, file sync and atomic rename. Parent-directory sync is best effort.
 - Non-goals: mainnet support, Horizon, custom smart contracts, chain indexers, dashboards, and contract upgrade history.
