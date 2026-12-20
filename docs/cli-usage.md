@@ -1,6 +1,6 @@
 # Reseed CLI Usage Guide
 
-Reference for the `@reseed/cli` (`reseed`) command-line tool implemented in [apps/cli](../apps/cli). All CLI operations wrap `@reseed/core` and `@reseed/stellar`, enforce strict mainnet refusal, use Stellar RPC + Friendbot only (zero Horizon), and never directly import `@stellar/stellar-sdk`.
+Reference for the `@reseed-labs/cli` (`reseed`) command-line tool implemented in [apps/cli](../apps/cli). All CLI operations wrap `@reseed-labs/core` and `@reseed-labs/stellar`, enforce strict mainnet refusal, use Stellar RPC + Friendbot only (zero Horizon), and never directly import `@stellar/stellar-sdk`.
 
 ---
 
@@ -111,7 +111,7 @@ node apps/cli/dist/bin.js verify manifest.json \
 
 1. Validates, resolves references, builds the DAG plan, and reconciles against live Stellar RPC.
 2. Aborts safely with exit `6` (`RESET_DETECTED`) on `conflicting_history_detected` or `suspected_reset` — unless live `--accept-reset` explicitly accepts that detected reset (see above) — and exit `4` (`RPC_OR_IO_ERROR`) on RPC or root-seed failures.
-3. In `--dry-run` mode, calls `@reseed/stellar` transaction builders to generate unsigned, unsubmitted Base64 `TransactionEnvelope` XDRs (`signed: false`, `submitted: false`) for pending non-Friendbot actions (`createAccount`, `setOptions`, `changeTrust`, `manageData`, `createClaimableBalance`, `claimClaimableBalance`, `deploySac`):
+3. In `--dry-run` mode, calls `@reseed-labs/stellar` transaction builders to generate unsigned, unsubmitted Base64 `TransactionEnvelope` XDRs (`signed: false`, `submitted: false`) for pending non-Friendbot actions (`createAccount`, `setOptions`, `changeTrust`, `manageData`, `createClaimableBalance`, `claimClaimableBalance`, `deploySac`):
    - Precursor-blocked builds (`SourceAccountNotFoundError` when an upstream `fund`/`create` step is still pending) are recorded cleanly as `status: "deferred"`.
    - Validation, RPC, or unexpected builder failures are recorded as `status: "failed"`, emit `UNSIGNED_TX_BUILD_FAILED`, and exit non-zero (`3` or `4`).
 4. **In `--dry-run` mode:** Never executes Friendbot HTTP calls and never writes checkpoint files. Exits `0` only if there are no reset conflicts, RPC/seed errors, builder failures, `unknown` resources, or unactionable non-asset `missing`/`drifted` resources (`action === "none"`).

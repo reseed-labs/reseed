@@ -5,7 +5,7 @@ import {
   deriveAccountPublicKey,
   getExpectedPassphrase,
   type DecodedAccountEntry,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   CLI_EXIT_CODES,

@@ -8,7 +8,7 @@ import {
   type DecodedAccountEntry,
   type DecodedContractDataEntry,
   type DecodedTrustlineEntry,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { describe, expect, it, vi } from "vitest";
 import {
   accountNodeId,

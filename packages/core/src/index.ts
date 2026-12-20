@@ -1,12 +1,12 @@
-import { STELLAR_PACKAGE_BOUNDARY } from "@reseed/stellar";
+import { STELLAR_PACKAGE_BOUNDARY } from "@reseed-labs/stellar";
 
 /**
- * Package boundary identifier for `@reseed/core`.
+ * Package boundary identifier for `@reseed-labs/core`.
  *
  * Must never import `@stellar/stellar-sdk` directly.
  */
 export const CORE_PACKAGE_BOUNDARY = {
-  package: "@reseed/core",
+  package: "@reseed-labs/core",
   stellarBoundary: STELLAR_PACKAGE_BOUNDARY,
 } as const;
 

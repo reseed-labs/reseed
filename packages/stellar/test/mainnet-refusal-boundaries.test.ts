@@ -47,7 +47,7 @@ function trackingDeriveInput(network: SupportedNetwork): {
   return { input, rootSeedReads: () => rootSeedReads };
 }
 
-describe("mainnet refusal boundaries in @reseed/stellar", () => {
+describe("mainnet refusal boundaries in @reseed-labs/stellar", () => {
   it("refuses every mainnet name and the mainnet passphrase before resolving a config", () => {
     expect(createHash("sha256").update(Networks.PUBLIC, "utf8").digest("hex")).toBe(
       REFUSED_MAINNET_NETWORK_ID_HEX,

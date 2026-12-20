@@ -1,5 +1,5 @@
-import type { ExecutionPlan, ReconciledPlanStep, TransactionAttemptEvidence } from "@reseed/core";
-import { verifyPathPaymentEvidence, type TransactionObservationResult } from "@reseed/stellar";
+import type { ExecutionPlan, ReconciledPlanStep, TransactionAttemptEvidence } from "@reseed-labs/core";
+import { verifyPathPaymentEvidence, type TransactionObservationResult } from "@reseed-labs/stellar";
 import { mapExecutionStepToRequests } from "./execution-requests.js";
 import { deriveNonPaymentAttemptIdentity } from "./executor-transaction-adapter.js";
 import type { PaymentStepDischarge } from "./executor-composition.js";

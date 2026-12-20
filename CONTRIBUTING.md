@@ -12,7 +12,7 @@ In scope:
 - deterministic account derivation and manifest validation;
 - deterministic DAG planning and ledger-as-truth reconciliation;
 - Stellar RPC reads, Friendbot funding, and classic transaction building;
-- in-memory signing and bounded RPC submission inside `@reseed/stellar`;
+- in-memory signing and bounded RPC submission inside `@reseed-labs/stellar`;
 - CLI commands that are actually implemented and documented on `main`.
 
 Non-goals:

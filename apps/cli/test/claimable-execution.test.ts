@@ -11,7 +11,7 @@ import {
   type SupportedNetwork,
   type TransactionExecutionResult,
   type TransactionObservationResult,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import {
   reconcileExecutionPlan,
   validateAndBuildExecutionPlan,
@@ -21,7 +21,7 @@ import {
   type LedgerClaimableBalanceObservation,
   type LedgerStateReader,
   type TransactionAttemptEvidence,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
   ExecutorEvidenceStoreError,

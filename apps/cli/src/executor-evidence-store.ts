@@ -55,14 +55,14 @@ import {
   type ExecutorEvidenceIntegrityReason,
   type ExecutorEvidenceStorePort,
   type TransactionAttemptEvidence,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import {
   assertNotMainnetPassphrase,
   assertSupportedNetworkName,
   getExpectedPassphrase,
   sanitizeErrorMessage,
   type SupportedNetwork,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 
 export type ExecutorEvidenceStoreErrorCode =
   | "LOCK_CONTENDED"

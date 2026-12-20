@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Breaking change for local archive consumers. [Migrate all three packages](docs/package-distribution.md#migration) from `@reseed` to `@reseed-labs`. The CLI command remains `reseed`.
+
 - Require payment authorization when signing or submitting claimable balance creations. Batch callers must also opt in for creates. Claim receipt policy is unchanged.
 - Include all classic v2 resource arrays in profile imports. Shared references count toward documented visit limits.
 - Compare pool reserves and include sponsored operations and account funding in plan estimates.

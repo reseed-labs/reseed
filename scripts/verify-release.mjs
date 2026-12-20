@@ -38,18 +38,21 @@ try {
       throw new Error("Installed archive identity or license differs from the release source.");
     }
   }
-  const cli = join(scratch, "node_modules/@reseed/cli/dist/bin.js");
+  const cli = join(scratch, "node_modules/@reseed-labs/cli/dist/bin.js");
   if (run([cli, "--version"], scratch) !== manifest.version) throw new Error("CLI version mismatch.");
   await writeFile(join(scratch, "manifest.json"), JSON.stringify({ version: 1, network: "quickstart",
     seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
     accounts: [{ alias: "alice", source: "derived" }] }));
   run([cli, "validate", join(scratch, "manifest.json"), "--json"], scratch);
-  await writeFile(join(scratch, "consumer.mts"), `import { validateAndBuildExecutionPlan } from "@reseed/core";
-import { getExpectedPassphrase } from "@reseed/stellar";
-void validateAndBuildExecutionPlan; void getExpectedPassphrase;
+  await writeFile(join(scratch, "consumer.mts"), `import { CLI_EXIT_CODES } from "@reseed-labs/cli";
+import { validateAndBuildExecutionPlan } from "@reseed-labs/core";
+import { getExpectedPassphrase } from "@reseed-labs/stellar";
+if (typeof CLI_EXIT_CODES !== "object" || typeof validateAndBuildExecutionPlan !== "function" ||
+    typeof getExpectedPassphrase !== "function") throw new Error("Unexpected package exports.");
 `);
-  run([join(root, "node_modules/typescript/bin/tsc"), "--noEmit", "--strict", "--skipLibCheck",
+  run([join(root, "node_modules/typescript/bin/tsc"), "--strict", "--skipLibCheck",
     "--module", "nodenext", "--moduleResolution", "nodenext", "--target", "es2022", "consumer.mts"], scratch);
+  run([join(scratch, "consumer.mjs")], scratch);
   console.log("Release archives, isolated install, CLI and TypeScript consumer verified.");
 } finally {
   await rm(scratch, { recursive: true, force: true });

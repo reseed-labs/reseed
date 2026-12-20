@@ -2,7 +2,7 @@ import {
   MainnetRefusedError,
   NetworkMismatchError,
   getExpectedPassphrase,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { describe, expect, it } from "vitest";
 import {
   detectNetworkReset,

@@ -65,7 +65,7 @@ Notes:
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `Cannot find module '@reseed/...'` or CLI/tests ignore your source edit | Built output in `dist/` is missing or stale (workspace packages are consumed via `dist`) | Run `npm run build`. For a clean rebuild: `npx tsc -b tsconfig.json --force`. |
+| `Cannot find module '@reseed-labs/...'` or CLI/tests ignore your source edit | Built output in `dist/` is missing or stale (workspace packages are consumed via `dist`) | Run `npm run build`. For a clean rebuild: `npx tsc -b tsconfig.json --force`. |
 | `validate:examples` reports the built CLI is not found | `npm run validate:examples` was run before building | Run `npm run build` first, then re-run. |
 | E2E containers fail to start or readiness times out | Docker daemon not running, first-run image pull in progress, or stale containers from an interrupted run | Start Docker and confirm with `docker info`. Inspect leftovers with `docker ps -a --filter name=reseed-qs` and remove stale `reseed-qs-*` containers. The harness allocates a free loopback port automatically and polls RPC readiness (120s default); see the [Quickstart & CI Guide](quickstart-ci.md). |
 | Node version/engine errors | Node older than the supported floor | Use Node `>=22.13.0` for development (`node --version`); see `engines` in `package.json`. |

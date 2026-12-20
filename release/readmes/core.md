@@ -1,9 +1,9 @@
-# @reseed/core
+# @reseed-labs/core
 
 Typed manifest validation, planning and ledger reconciliation for Reseed.
 
 ```ts
-import { validateAndBuildExecutionPlan } from "@reseed/core";
+import { validateAndBuildExecutionPlan } from "@reseed-labs/core";
 
 const plan = validateAndBuildExecutionPlan({
   version: 1, network: "quickstart",

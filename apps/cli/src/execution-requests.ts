@@ -4,7 +4,7 @@ import { resolveClawbackIntent } from "./clawback-evidence.js";
  * Deterministic action-to-request mapping for P2-3 execution (Task 2).
  *
  * This module is pure: it translates an approved reconciler action for an
- * execution-plan step into the existing `@reseed/stellar` unsigned builder
+ * execution-plan step into the existing `@reseed-labs/stellar` unsigned builder
  * request DTOs. It never builds, signs, submits, polls, persists, or performs
  * any I/O. Transaction building (which may resolve source sequences via RPC)
  * remains the caller's job in a later task; this mapper only accepts
@@ -41,7 +41,7 @@ import { resolveClawbackIntent } from "./clawback-evidence.js";
  * or non-serializable state and MUST NOT be logged or JSON-serialized; treat
  * RPC-sourced DTOs as opaque references, never as safe log payloads.
  *
- * Address validation uses `@reseed/stellar`'s encapsulated StrKey check (via
+ * Address validation uses `@reseed-labs/stellar`'s encapsulated StrKey check (via
  * `buildAccountLedgerKeyBase64`, the same technique as core schema validation)
  * so malformed or checksum-invalid `G...` values fail closed here. Complex
  * SDK-only checks that have no exported validator — notably signed-payload
@@ -60,7 +60,7 @@ import {
   type PaymentPlanStep,
   type PaymentIdentity,
   type ReconciledPlanStep,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import {
   MainnetRefusedError,
   STELLAR_ACCOUNT_FLAGS,
@@ -94,7 +94,7 @@ import {
   type SetOptionsSignerInput,
   type SupportedNetwork,
   type TransactionSourceInput,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { mapFlagListToMask, toSetOptionsSignerInput } from "./seed-helpers.js";
 
 export type ExecutionRequestMappingErrorCode =
@@ -242,7 +242,7 @@ interface BaseExecutionRequest {
  * (ADR-0010 D3/D5). The mapper is pure and has no observed ledger entry, so
  * it carries the desired options plus the resolved source; the transaction
  * adapter fetches the observed entry at prepare time, computes the minimal
- * staged differential via `@reseed/core`, and builds one atomic
+ * staged differential via `@reseed-labs/core`, and builds one atomic
  * multi-operation transaction.
  */
 export interface SetOptionsConvergenceRequestInput {
@@ -401,7 +401,7 @@ function fail(
 }
 
 /**
- * Validates a Stellar Ed25519 public key through `@reseed/stellar`'s
+ * Validates a Stellar Ed25519 public key through `@reseed-labs/stellar`'s
  * encapsulated StrKey validation (the same `buildAccountLedgerKeyBase64`
  * technique used by core schema validation), so checksum-invalid values fail
  * closed here instead of reaching a builder DTO. Never echoes the raw value.

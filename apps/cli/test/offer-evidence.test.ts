@@ -1,10 +1,10 @@
-import { deriveAttemptId, validateAndBuildExecutionPlan, type TransactionAttemptEvidence } from "@reseed/core";
-import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed/stellar";
+import { deriveAttemptId, validateAndBuildExecutionPlan, type TransactionAttemptEvidence } from "@reseed-labs/core";
+import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed-labs/stellar";
 import { describe, expect, it, vi } from "vitest";
 import { loadOfferExecutionEvidence, loadVerifiedOfferResults, offerPayloadFingerprint } from "../src/offer-evidence.js";
 
-vi.mock("@reseed/stellar", async (original) => ({
-  ...await original<typeof import("@reseed/stellar")>(),
+vi.mock("@reseed-labs/stellar", async (original) => ({
+  ...await original<typeof import("@reseed-labs/stellar")>(),
   bindHistoricalOfferIdentity: vi.fn(({ expectedSeller }: { expectedSeller: string }) => ({
     operationType: "manageSellOffer", effect: "created",
     offer: { sellerId: expectedSeller, offerId: "42" },

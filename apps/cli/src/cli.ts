@@ -30,7 +30,7 @@ import {
   type ResetDetectionResult,
   type ResetInspectionRpcReader,
   type TransactionAttemptEvidence,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import {
   FriendbotClient,
   InvalidRpcUrlError,
@@ -50,7 +50,7 @@ import {
   type SupportedNetwork,
   type TransactionExecutionResult,
   type TransactionObservationResult,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import {
   createExecutorComposition,
   evaluatePaymentDischarge,
@@ -99,8 +99,8 @@ import {
 } from "./seed-helpers.js";
 
 /**
- * Combined read-only Stellar RPC interface required by `@reseed/cli`.
- * Structurally satisfied by `@reseed/stellar`'s {@link StellarRpcClient}.
+ * Combined read-only Stellar RPC interface required by `@reseed-labs/cli`.
+ * Structurally satisfied by `@reseed-labs/stellar`'s {@link StellarRpcClient}.
  */
 export type CliRpcClient = LedgerStateReader &
   RpcSourceAccountProvider &
@@ -118,8 +118,8 @@ export type CliRpcClient = LedgerStateReader &
   };
 
 /**
- * Friendbot execution boundary required by `@reseed/cli`.
- * Structurally satisfied by `@reseed/stellar`'s {@link FriendbotClient}.
+ * Friendbot execution boundary required by `@reseed-labs/cli`.
+ * Structurally satisfied by `@reseed-labs/stellar`'s {@link FriendbotClient}.
  */
 export interface CliFriendbotClient {
   fundAccount(accountId: string): Promise<FriendbotFundingResult>;
@@ -1198,7 +1198,7 @@ async function runCliInternal(
       return CLI_EXIT_CODES.USAGE_ERROR;
     }
 
-    // Build unsigned transactions via existing @reseed/stellar builders (dry-run preview only).
+    // Build unsigned transactions via existing @reseed-labs/stellar builders (dry-run preview only).
     const unsignedTransactions: readonly BuiltUnsignedStepOutput[] = parsed.dryRun
       ? await buildPendingUnsignedTransactions(plan, report, rpcClient, addresses)
       : [];

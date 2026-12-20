@@ -1,4 +1,4 @@
-import { sanitizeErrorMessage } from "@reseed/stellar";
+import { sanitizeErrorMessage } from "@reseed-labs/stellar";
 
 export type ManifestDiagnosticPhase = "schema" | "resolver";
 

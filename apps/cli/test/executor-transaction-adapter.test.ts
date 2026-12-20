@@ -11,11 +11,11 @@ import {
   type SupportedNetwork,
   type TransactionExecutionResult,
   type TransactionObservationResult,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
-vi.mock("@reseed/stellar", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@reseed/stellar")>();
+vi.mock("@reseed-labs/stellar", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@reseed-labs/stellar")>();
   return {
     ...actual,
     buildDeploySacTransaction: vi.fn(actual.buildDeploySacTransaction),
@@ -47,7 +47,7 @@ import {
   type PaymentPlanStep,
   type ReconciledPlanStep,
   type TransactionAttemptEvidence,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import {
   collectRequiredSignerPublicKeys,
   createExecutorTransactionPortAdapter,

@@ -19,7 +19,7 @@ const lock = JSON.parse(await readFile(lockPath, "utf8"));
 for (const manifest of manifests) {
   manifest.version = version;
   for (const name of Object.keys(manifest.dependencies ?? {})) {
-    if (name.startsWith("@reseed/")) manifest.dependencies[name] = version;
+    if (name.startsWith("@reseed-labs/")) manifest.dependencies[name] = version;
   }
 }
 lock.version = version;
@@ -28,7 +28,7 @@ for (const path of ["", ...WORKSPACES.map((item) => item.path)]) {
   if (!entry) throw new Error("Workspace lock entry missing.");
   entry.version = version;
   for (const name of Object.keys(entry.dependencies ?? {})) {
-    if (name.startsWith("@reseed/")) entry.dependencies[name] = version;
+    if (name.startsWith("@reseed-labs/")) entry.dependencies[name] = version;
   }
 }
 for (const [index, path] of paths.entries()) await writeFile(join(root, path), JSON.stringify(manifests[index], null, 2) + "\n");

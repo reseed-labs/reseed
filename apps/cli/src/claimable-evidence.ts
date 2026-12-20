@@ -1,5 +1,5 @@
-import type { ExecutionPlan, ExecutorAttemptHistory, ReconciledPlanStep } from "@reseed/core";
-import { buildCreateClaimableBalanceTransaction, buildSponsoredTransaction } from "@reseed/stellar";
+import type { ExecutionPlan, ExecutorAttemptHistory, ReconciledPlanStep } from "@reseed-labs/core";
+import { buildCreateClaimableBalanceTransaction, buildSponsoredTransaction } from "@reseed-labs/stellar";
 import { deriveNonPaymentAttemptIdentity } from "./executor-transaction-adapter.js";
 import { mapExecutionStepToRequests } from "./execution-requests.js";
 

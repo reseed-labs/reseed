@@ -117,7 +117,7 @@ export interface FriendbotFundingResult {
 }
 
 /**
- * Internal HTTP response interface kept out of `@reseed/stellar`'s public barrel
+ * Internal HTTP response interface kept out of `@reseed-labs/stellar`'s public barrel
  * so `fetch` / `Response` implementation types never leak across workspace boundaries.
  */
 export interface FriendbotHttpResponse {
@@ -670,7 +670,7 @@ export class FriendbotClient {
 
 /**
  * Internal test factory allowing dependency-injected HTTP/timer/sleep transport
- * without exposing HTTP implementation types in `@reseed/stellar`'s public API.
+ * without exposing HTTP implementation types in `@reseed-labs/stellar`'s public API.
  */
 export function createFriendbotClientWithTransport(
   network: SupportedNetwork,

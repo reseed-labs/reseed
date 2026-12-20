@@ -1,4 +1,4 @@
-import { deriveAccountPublicKey, getExpectedPassphrase, type DecodedAccountEntry } from "@reseed/stellar";
+import { deriveAccountPublicKey, getExpectedPassphrase, type DecodedAccountEntry } from "@reseed-labs/stellar";
 import { describe, expect, it } from "vitest";
 import type { ManifestDiagnostic } from "../src/errors.js";
 import {

@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getExpectedPassphrase } from "@reseed/stellar";
+import { getExpectedPassphrase } from "@reseed-labs/stellar";
 import { runCli, type CliRpcClient } from "../src/cli.js";
 import { checkRuntime } from "../src/project-tooling.js";
 

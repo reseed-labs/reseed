@@ -10,7 +10,7 @@ import {
   signTransactionInMemory,
   type OfferOperationInput,
   type UnsignedTransactionResult,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { expect, it } from "vitest";
 import { startDisposableQuickstart } from "./quickstart-harness.js";
 
@@ -207,4 +207,4 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { CLI_EXIT_CODES } from "@reseed/cli";
+import { CLI_EXIT_CODES } from "@reseed-labs/cli";

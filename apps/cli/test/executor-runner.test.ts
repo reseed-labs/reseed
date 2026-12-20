@@ -16,8 +16,8 @@ import {
   type PaymentPlanStep,
   type ReconciledPlanStep,
   type TransactionAttemptEvidence,
-} from "@reseed/core";
-import { deriveAccountPublicKey } from "@reseed/stellar";
+} from "@reseed-labs/core";
+import { deriveAccountPublicKey } from "@reseed-labs/stellar";
 import { describe, expect, it, vi } from "vitest";
 import { ExecutorTransactionAdapterError } from "../src/executor-transaction-adapter.js";
 import { executeScheduledPlan, type ExecutorRunnerInput } from "../src/executor-runner.js";

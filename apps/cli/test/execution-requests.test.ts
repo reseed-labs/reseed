@@ -6,7 +6,7 @@ import {
   type RpcSourceAccountProvider,
   type SetOptionsSignerInput,
   type SupportedNetwork,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { describe, expect, it, vi } from "vitest";
 import {
   derivePaymentIdentitiesForManifest,
@@ -21,7 +21,7 @@ import {
   type PaymentIdentityInput,
   type PaymentPlanStep,
   type ReconciledPlanStep,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import {
   ExecutionRequestMappingError,
   mapExecutionStepToRequests,

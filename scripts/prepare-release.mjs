@@ -4,7 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertReleaseVersions, normalizeArchiveModes, WORKSPACES } from "./release-lib.mjs";
+import { archiveName, assertReleaseVersions, normalizeArchiveModes, WORKSPACES } from "./release-lib.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2);
@@ -70,7 +70,7 @@ try {
       { cwd: stage, encoding: "utf8" });
     if (packed.status !== 0) throw new Error(`npm pack failed for ${item.name} (exit ${String(packed.status)}). Check npm cache permissions.`);
     const filename = JSON.parse(packed.stdout)[0]?.filename;
-    if (typeof filename !== "string" || !/^[a-z0-9.-]+\.tgz$/.test(filename)) throw new Error("Unexpected archive name.");
+    if (filename !== archiveName(item, version) || !/^[a-z0-9.-]+\.tgz$/.test(filename)) throw new Error("Unexpected archive name.");
     const sha256 = createHash("sha256").update(await readFile(join(output, filename))).digest("hex");
     artifacts.push({ name: item.name, version, filename, sha256 });
   }

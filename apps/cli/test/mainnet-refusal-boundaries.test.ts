@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deriveAccountPublicKey } from "@reseed/stellar";
+import { deriveAccountPublicKey } from "@reseed-labs/stellar";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   CLI_EXIT_CODES,
@@ -117,7 +117,7 @@ function outputHasCode(output: Record<string, unknown>, code: string): boolean {
   );
 }
 
-describe("mainnet refusal boundaries in @reseed/cli", () => {
+describe("mainnet refusal boundaries in @reseed-labs/cli", () => {
   it("refuses mainnet manifests at every command before env, RPC, Friendbot, or evidence-store access", async () => {
     const dir = await makeTempDir();
     const manifestPath = await writeJson(dir, "mainnet.json", mainnetManifest());

@@ -3,7 +3,7 @@
  *
  * Decides whether the signatures actually applied to a transaction satisfy
  * each involved account's on-ledger thresholds, using only decoded ledger
- * account entries (`DecodedAccountEntry` from `@reseed/stellar`) and the
+ * account entries (`DecodedAccountEntry` from `@reseed-labs/stellar`) and the
  * public keys that signed. It performs no I/O, reads no environment, and
  * never claims authorization from signature presence alone: the ledger
  * entry's signers, weights, and thresholds are authoritative.
@@ -38,7 +38,7 @@
  * rejects surplus signatures (`TX_BAD_AUTH_EXTRA`); the transaction adapter
  * supplies a minimal signer set by construction, outside this evaluator.
  */
-import type { DecodedAccountEntry } from "@reseed/stellar";
+import type { DecodedAccountEntry } from "@reseed-labs/stellar";
 
 export interface LedgerAuthorizationOperation {
   /** Decoded operation type name (e.g. `"payment"`, `"setOptions"`). */

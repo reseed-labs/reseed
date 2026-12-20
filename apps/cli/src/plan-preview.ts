@@ -1,4 +1,4 @@
-import type { ExecutionPlanPreview } from "@reseed/core";
+import type { ExecutionPlanPreview } from "@reseed-labs/core";
 
 /** Render the same preview DTO exposed in JSON. */
 export function formatExecutionPlanPreview(preview: ExecutionPlanPreview): readonly string[] {

@@ -97,7 +97,7 @@ function expectNoCanaries(output: string): void {
   }
 }
 
-describe("@reseed/cli redaction matrix", () => {
+describe("@reseed-labs/cli redaction matrix", () => {
   it("runs validate and plan offline in JSON and human modes without echoing seed material", async () => {
     const dir = await makeTempDir();
     const validPath = join(dir, "valid.json");
