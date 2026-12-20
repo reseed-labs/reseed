@@ -1,41 +1,79 @@
 # Independent developer trial
 
-This exercise tests first use and recovery on disposable local Quickstart. A maintainer can rehearse it, but only a real external developer can supply independent feedback. No wallet, npm login or public network is needed.
+Try planning a fixture and tell us what was clear or confusing. The first exercise needs Git, Bash or zsh, npm and Node.js 22.13 or newer. Docker is optional. You need no npm login, repository write access, wallet or public Stellar network.
 
-## Before the session
+## Choose a revision
 
-Ask the tester to record the full reviewed revision, platform, shell, Node version, Docker version and whether they have used Reseed before. Use a clean machine or disposable directory, Bash or zsh with tracing off, Node 22.13 or newer and Docker. Leave port 8000 and the container name `reseed-quickstart` available. Do not stop another person's container. Agree on whether the tester wants to share feedback publicly.
-
-For a pre-merge trial use the head of [#249](https://github.com/reseed-labs/reseed/pull/249) for onboarding only. After integration test the exact reviewed main SHA. Confirm the full commit with the reviewer before building.
+Use a fresh directory in a disposable environment without credentials. Leave shell tracing off. Agree on a full commit SHA with the maintainer before the trial. For a trial of the latest main, compare with the commit shown on [main](https://github.com/reseed-labs/reseed/commits/main/).
 
 ```bash
-git clone https://github.com/reseed-labs/reseed.git reseed-trial
+git clone --branch main --single-branch https://github.com/reseed-labs/reseed.git reseed-trial
 cd reseed-trial
-git fetch origin pull/249/head
-git switch --detach FETCH_HEAD
 git rev-parse HEAD
 git status --porcelain
 node --version
-docker version
+npm --version
 ```
 
-For final main replace the fetch and switch lines with `git fetch origin main` and `git switch --detach "$approved"` where `approved` is the confirmed full main SHA. Require `git rev-parse FETCH_HEAD` to match. Stop for an unexpected commit or a nonempty working tree.
+For a pull request trial only, set `pr_number` to the agreed numeric PR number in the same shell. Fetch the public head and check the revision again.
 
-## Tasks for the tester
+```bash
+git fetch origin "refs/pull/${pr_number:?set the PR number first}/head"
+git switch --detach FETCH_HEAD
+git rev-parse HEAD
+git status --porcelain
+```
 
-1. Follow the [Quick Start](../README.md#quick-start) through step 4 in the same shell. Run the documented install and build. Use only the pinned local image and readiness check. Record the first confusing instruction, any help needed, elapsed time and exit codes. Avoid copying raw output into an issue.
-2. Check the plan against [the fixture](../examples/tutorials/local-fixture.json). Expect two account steps, one asset, one trustline and one data entry. The preview must submit nothing. The first successful apply provisions the accounts and writes ledger state. Verification should find all five steps present. Repeat apply with the same evidence and test-only seed. Expect no signing or submission. Inspect status and the attempt history.
-3. Leave the container running. Open another shell in the same checkout. Run `node apps/cli/dist/bin.js --help` and identify how to inspect an unresolved attempt without submitting a new transaction. Return to the original shell for the following read-only check.
+Stop if a command fails, the final SHA differs from the agreed revision or the status output is nonempty. Inspect the source and build scripts before running code. Record the SHA, your platform, shell, tool versions and whether this is your first use. Start a timer and note the first instruction that requires help.
+
+```bash
+npm ci --ignore-scripts
+npm run build
+```
+
+## Plan offline
+
+After installation these commands need no network, seed or Docker. Imagine your integration needs to decide when it can create a trustline. Read [the fixture](../examples/tutorials/local-fixture.json) and compare the compact example with the CLI plan.
+
+```bash
+node examples/integrations/plan.mjs examples/tutorials/local-fixture.json
+node apps/cli/dist/bin.js plan examples/tutorials/local-fixture.json --json
+```
+
+Which steps must finish before the trustline? Can you tell whether either command sent a transaction? Record your answer before checking below.
+
+<details>
+<summary>Check your interpretation</summary>
+
+Both plans describe five steps in three waves on Quickstart. Read the wave numbers to find execution order. Wave 0 covers the issuer and holder accounts. Wave 1 resolves the USD asset and includes a separate data entry. In wave 2, the `dependsOn` field for `trustline:0` lists `account:holder` and `asset:usd`. The data entry is not a prerequisite. A [trustline](https://developers.stellar.org/docs/learn/fundamentals/stellar-data-structures/accounts#trustlines) connects an account to an asset. The CLI reports a static preview and neither command submits anything.
+
+</details>
+
+You can [send feedback now](#share-your-experience). Mark the local execution, repeat and recovery steps as skipped if you stop here.
+
+## Optional local Quickstart exercise
+
+1. Check `docker version`, port 8000 and the container name `reseed-quickstart`. Stop if the port or name is in use. Use only the pinned local image and loopback endpoints in [Quick Start](../README.md#quick-start). Run steps 2 and 3 in the same shell. Wait for RPC and Friendbot readiness. Use the fresh test-only seed and new evidence directory throughout this run.
+2. The dry run should submit nothing. After a successful first apply, run **only the first code block of step 4**. Check that all five steps are present and the repeat apply requires no new submission. Inspect status and attempt history. Leave the container running for the next step.
+3. In another shell in the same checkout, run `node apps/cli/dist/bin.js --help`. Find how to investigate a pending attempt without sending anything. Return to the original shell and repeat this read-only check.
 
 ```bash
 node apps/cli/dist/bin.js inspect --network quickstart --evidence-store "$fixture_dir/evidence.json" --json
 ```
 
-4. If a real attempt is pending, keep the original shell, seed and evidence. Use the [recovery guide](tutorial-local-fixture.md#apply-and-verify) with the existing evidence path. Wait for the ledger and resolve the same hash before another apply. Do not create a new store, alter the journal or force a reset. If nothing was pending, report recovery as a walkthrough only.
-5. Follow the README cleanup instructions. Retain evidence privately until investigation ends. Stop immediately for an unexpected network, suspected secret exposure, duplicate send or unexplained reset. Report security issues [privately](https://github.com/reseed-labs/reseed/security/advisories/new).
+If any attempt is pending, pause the exercise, keep the original shell, seed and evidence, and follow the [recovery guide](tutorial-local-fixture.md#apply-and-verify). Resolve the same hash before any further apply. Never replace the store, edit the journal or force a reset. If nothing was pending, record recovery as a walkthrough only.
 
-## Record a real result
+Once finished, stop only the container you started. Keep evidence private if you need to investigate a result.
 
-Use [Developer feedback](https://github.com/reseed-labs/reseed/issues/new?template=feedback.md) with the tester's own consent and words. Include the task, commit, environment, run duration, earliest unexpected step, expected and actual behavior, sanitized diagnostic code, repeat result and a proposed improvement. Recording a blocker is useful even if the trial could not finish. Never attach keys, seeds, environment dumps, journal files, envelopes, sensitive screenshots or private paths.
+```bash
+docker stop reseed-quickstart
+unset RESEED_TEST_SEED
+```
 
-The maintainer checks that the submission is independent, acknowledges it, records a minimal reproduction, links any fix and invites the original tester to verify it. Keep the public issue URL or a consented sanitized reference, revision, date and follow-up outcome in the release record. Distinguish the initial report from a successful retest. Internal runs, template availability and invitations alone do not satisfy community feedback.
+## Share your experience
+
+With your consent, use [Developer feedback](https://github.com/reseed-labs/reseed/issues/new?template=feedback.md) to share your own observations. Include the full commit, environment, task, elapsed time, first confusing step, expected and observed behavior, repeat and recovery results where applicable, and one improvement. An unfinished attempt or a successful first run is useful. Include sanitized error codes only. Skip anything you prefer to keep private.
+
+Stop for an unexpected network, possible exposed secret, duplicate send or unexplained reset. Report security concerns [privately](https://github.com/reseed-labs/reseed/security/advisories/new). Never attach credentials, seeds, raw logs, environment dumps, journals, signed envelopes, sensitive screenshots or private paths.
+
+[Maintainers](maintainer-guide.md#developer-feedback) record independent reports and follow-up separately from internal rehearsals.

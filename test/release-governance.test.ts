@@ -34,6 +34,9 @@ it("routes public feedback to an existing template and security reports to priva
   for (const field of ["Task", "Experience", "Suggested improvement", "Environment"]) {
     expect(form).toContain("## " + field);
   }
+  for (const prompt of ["commit SHA", "Expected", "Observed", "Repeat", "Recovery", "consent"]) {
+    expect(form).toContain(prompt);
+  }
   expect(form).toContain("Do not include seeds");
   expect(form).toContain("https://github.com/reseed-labs/reseed/security/advisories/new");
 });

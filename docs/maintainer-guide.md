@@ -13,9 +13,10 @@ Use the issue templates for bugs, features, tasks and feedback. Labels can help 
 
 ### Developer feedback
 
-The [feedback form](https://github.com/reseed-labs/reseed/issues/new?template=feedback.md) asks for the task, experience, suggested improvement and test environment. Keep private material out of the public issue. Reproduce a report with disposable data, identify the affected guide or command, then link the verified fix back to the report. If the report concerns a vulnerability, use the [private channel](../SECURITY.md) instead.
-
-On 19 December 2026 the GitHub repository query for `issueTemplates` returned the Developer feedback form with its task, experience, environment and private reporting link. This verifies the intake path. No independent developer submission was observed. Use a real submission to evaluate response quality. Do not count an internal rehearsal as community adoption.
+1. Offer the [developer trial](external-developer-trial.md) with an agreed full commit SHA. Let the developer choose the task and whether to share a [public report](https://github.com/reseed-labs/reseed/issues/new?template=feedback.md). Use the [private channel](../SECURITY.md) for vulnerabilities.
+2. Acknowledge the report. Confirm that a developer outside the implementation team tried the task themselves. Record their observations separately from a code review. An invitation, an approval or a maintainer rehearsal alone cannot demonstrate community use.
+3. Reproduce the task on the reported revision using disposable data. Reply with the environment, result and next action. Record any difference or inability to reproduce openly. Distinguish a recovery walkthrough from a real pending attempt.
+4. Link the issue, a fix if needed and any subsequent retest. Invite the reporter to check the result without assuming a successful retest. In the release record, retain the date, revision, task, report URL or consented sanitized reference, reproduction and response. Keep logs, journals and personal details out of the record.
 
 ## Review and roadmap changes
 
