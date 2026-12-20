@@ -16,6 +16,8 @@ The output directory must not exist. The release manifest records archive names 
 
 Once a maintainer approves publication and registry ownership is verified, consumers can install `@reseed/cli` or the version-matched SDK packages from the registry. Until then, install the three generated archives together. Node 22.12 or newer is required.
 
+On POSIX systems the packager sets staged CLI entry points to `0755` and other staged files to `0644`. This keeps the archive permissions consistent whether the build starts from a clean checkout or npm previously linked an existing CLI executable. The packager leaves the workspace and process mask alone. Use the same toolchain and compare the SHA-256 entries in both release manifests.
+
 ## Versions and compatibility
 
 All workspaces and internal dependency pins share one version. Use `npm run release:version -- <version>` to update the workspace manifests, lockfile and CLI version. Review the resulting diff and run the checks again. The command does not commit or tag.
