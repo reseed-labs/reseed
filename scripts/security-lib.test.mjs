@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { auditLockfile, validateSbom } from "./security-lib.mjs";
+import { auditLockfile, matchReleaseArtifacts, productionSbom, validateSbom } from "./security-lib.mjs";
 
 test("lock auditing rejects unexpected origins, integrity and production licenses", () => {
   const valid = { resolved: "https://registry.npmjs.org/example/-/example.tgz", integrity: "sha512-" + Buffer.alloc(64).toString("base64"), license: "MIT" };
@@ -15,4 +15,125 @@ test("lock auditing rejects unexpected origins, integrity and production license
 test("SBOM validation requires the expected format and SDK", () => {
   assert.equal(validateSbom({ bomFormat: "CycloneDX", components: [{ name: "@stellar/stellar-sdk", version: "17.5.0" }] }), true);
   assert.equal(validateSbom({ bomFormat: "CycloneDX", components: [] }), false);
+});
+
+function inventoryFixture() {
+  const pin = "17.5.0";
+  const sdk = "@stellar/stellar-sdk@" + pin;
+  const lock = { name: "repo", version: "1", packages: {
+    "packages/stellar": { name: "@reseed/stellar", version: "1", dependencies: { "@stellar/stellar-sdk": pin } },
+    "node_modules/@stellar/stellar-sdk": { version: pin },
+    "node_modules/@reseed/stellar": { link: true },
+    "node_modules/devtool": { dev: true, version: "1" },
+    "node_modules/debug": { version: "4" },
+  } };
+  const full = {
+    bomFormat: "CycloneDX", metadata: { component: { name: "checkout", version: "1", "bom-ref": "repo@1" } },
+    components: [
+      { name: "stellar", version: "1", "bom-ref": "@reseed/stellar@1" },
+      { name: "@stellar/stellar-sdk", version: pin, "bom-ref": sdk },
+      { name: "debug", version: "4", "bom-ref": "debug@4" },
+      { name: "devtool", version: "1", "bom-ref": "devtool@1" },
+    ],
+    dependencies: [
+      { ref: "repo@1", dependsOn: ["@reseed/stellar@1", "devtool@1"] },
+      { ref: "@reseed/stellar@1", dependsOn: [sdk] },
+      { ref: sdk, dependsOn: ["debug@4"] },
+      { ref: "debug@4", dependsOn: [] },
+      { ref: "devtool@1", dependsOn: ["debug@4"] },
+    ],
+  };
+  return { full, lock };
+}
+
+test("SBOM root uses the locked identity across checkout directories", () => {
+  const { full, lock } = inventoryFixture();
+  const other = structuredClone(full);
+  other.metadata.component.name = "independent-rebuild";
+  const first = productionSbom(full, lock);
+  assert.equal(first.metadata.component.name, lock.name);
+  assert.equal(full.metadata.component.name, "checkout");
+  assert.deepEqual(productionSbom(other, lock), first);
+  for (const change of [{ version: "2" }, { "bom-ref": "other@1" }]) {
+    const wrong = structuredClone(full);
+    Object.assign(wrong.metadata.component, change);
+    assert.throws(() => productionSbom(wrong, lock), /root/);
+  }
+});
+
+test("production inventory retains shared transitive dependencies and rejects incomplete graphs", () => {
+  const { full, lock } = inventoryFixture();
+  const result = productionSbom(full, lock);
+  assert.deepEqual(result.components.map((item) => item.name), ["stellar", "@stellar/stellar-sdk", "debug"]);
+  assert.deepEqual(result.dependencies[0].dependsOn, ["@reseed/stellar@1"]);
+  assert.throws(() => productionSbom({ ...full, components: full.components.slice(0, 2) }, lock), /missing/);
+  assert.throws(() => productionSbom({ ...full, dependencies: full.dependencies.slice(0, 2) }, lock), /Disconnected/);
+  const renamed = structuredClone(full);
+  renamed.components[2].name = "other";
+  assert.throws(() => productionSbom(renamed, lock), /missing/);
+  assert.throws(() => productionSbom({ ...full, dependencies: full.dependencies.slice(0, 3) }, lock), /Missing/);
+  assert.throws(() => productionSbom({ ...full, dependencies: [...full.dependencies, full.dependencies[0]] }, lock), /Duplicate/);
+  const mismatched = structuredClone(lock);
+  mismatched.packages["packages/stellar"].dependencies["@stellar/stellar-sdk"] = "17.4.0";
+  assert.throws(() => productionSbom(full, mismatched), /SDK pin/);
+});
+
+test("release metadata must match the rebuilt version, name, filename and digest", () => {
+  const version = "1.0.0-rc.1";
+  const reference = { version, artifacts: ["cli", "core", "stellar"].map((name, index) => ({
+    name: "@reseed/" + name, version, filename: "reseed-" + name + "-" + version + ".tgz",
+    sha256: String(index).repeat(64),
+  })) };
+  assert.doesNotThrow(() => matchReleaseArtifacts(structuredClone(reference), reference, version));
+  assert.throws(() => matchReleaseArtifacts(reference, reference, "1.0.0"));
+  for (const change of [{ version: "1.0.0" }, { name: "@reseed/core" }, { filename: "../outside.tgz" },
+    { filename: reference.artifacts[1].filename }, { sha256: "d".repeat(64) }]) {
+    const manifest = structuredClone(reference);
+    Object.assign(manifest.artifacts[0], change);
+    assert.throws(() => matchReleaseArtifacts(manifest, reference, version), /identity/);
+  }
+});
+
+test("detached evidence binds the clean source, graph, file bytes and toolchain", async () => {
+  const { compareProof } = await import("./review-candidate.mjs");
+  const { createHash } = await import("node:crypto");
+  const commit = "1".repeat(40);
+  const sbom = { serialNumber: "one", metadata: { timestamp: "t1", component: { name: "repo" } },
+    components: [{ name: "sdk" }], dependencies: [{ ref: "sdk" }] };
+  const bytes = Buffer.from(JSON.stringify(sbom));
+  const supplied = { sourceRevision: commit, workingTreeClean: true, signed: false, npm: "11.17.0",
+    sbomSha256: createHash("sha256").update(bytes).digest("hex"), releaseManifestSha256: "a".repeat(64) };
+  const inventory = { ...sbom, serialNumber: "two", metadata: { ...sbom.metadata, timestamp: "t2" } };
+  const valid = { supplied, rebuilt: { ...supplied, sbomSha256: "b".repeat(64) }, commit, bytes, sbom, inventory };
+  assert.doesNotThrow(() => compareProof(valid));
+  for (const change of [{ workingTreeClean: false }, { signed: true }, { npm: "10" }, { sourceRevision: "2".repeat(40) },
+    { sbomSha256: "0".repeat(64) }, { releaseManifestSha256: "1".repeat(64) }]) {
+    assert.throws(() => compareProof({ ...valid, supplied: { ...supplied, ...change } }), /Build inputs/);
+  }
+  assert.throws(() => compareProof({ ...valid, bytes: Buffer.from("changed") }), /Build inputs/);
+  for (const change of [{ components: [] }, { dependencies: [] }, { metadata: { component: {} } }]) {
+    assert.throws(() => compareProof({ ...valid, inventory: { ...inventory, ...change } }), /SBOM/);
+  }
+});
+
+test("attestation requires the exact trusted workflow and reviewed commit", async () => {
+  const { attestationArgs } = await import("./review-candidate.mjs");
+  const { readFileSync, existsSync } = await import("node:fs");
+  const file = new URL("../release/templates/attest-candidate.yml", import.meta.url);
+  const workflow = readFileSync(file, "utf8");
+  assert.equal(existsSync(new URL("../.github/workflows/attest-candidate.yml", import.meta.url)), false);
+  const [build, attest] = workflow.split("\n  attest:\n");
+  assert.doesNotMatch(build, /id-token: write|attestations: write/);
+  assert.match(build, /\.prevent_self_review == true/);
+  assert.match(attest, /environment: reseed-provenance/);
+  assert.match(attest, /actions\/attest@[0-9a-f]{40}/);
+  assert.doesNotMatch(attest, /checkout@|run:|npm publish|contents: write/);
+  assert.doesNotMatch(workflow, /npm (stage )?publish|secrets\./);
+  for (const path of ["*.tgz", "release-manifest.json", "sbom.cdx.json", "build-inputs.json"]) assert.ok(attest.includes(path));
+  const sha = "a".repeat(40);
+  assert.throws(() => attestationArgs("example", "main"), /SHA/);
+  assert.deepEqual(attestationArgs("example", sha), ["attestation", "verify", "example", "--repo",
+    "reseed-labs/reseed", "--deny-self-hosted-runners", "--signer-workflow",
+    "reseed-labs/reseed/.github/workflows/attest-candidate.yml", "--source-ref", "refs/heads/main",
+    "--source-digest", sha, "--predicate-type", "https://slsa.dev/provenance/v1"]);
 });
