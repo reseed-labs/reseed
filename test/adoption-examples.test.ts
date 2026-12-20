@@ -12,3 +12,24 @@ describe("developer tutorial fixture", () => {
     );
   });
 });
+
+it("uses a supported fixture for every live README step", async () => {
+  const readme = await readFile("README.md", "utf8");
+  const quickstart = readme.split("## Commands at a glance")[0] ?? "";
+  expect(quickstart).toContain("node scripts/wait-quickstart.mjs");
+  const commands = quickstart.split("\n").filter((line) => line.startsWith("node apps/cli/dist/bin.js "));
+  const manifest = "examples/tutorials/local-fixture.json";
+  for (const command of ["validate", "plan", "apply", "verify", "status"]) {
+    expect(commands.some((line) => line.startsWith(`node apps/cli/dist/bin.js ${command} ${manifest}`))).toBe(true);
+  }
+  const applies = commands.filter((line) => line.includes(" apply ") && !line.includes("--dry-run"));
+  expect(applies).toHaveLength(2);
+  expect(applies[1]).toBe(applies[0]);
+  for (const line of applies) {
+    expect(line).toContain("--evidence-store");
+    expect(line).not.toContain("--allow-payments");
+  }
+  const fixture: unknown = JSON.parse(await readFile(manifest, "utf8"));
+  expect(validateAndBuildExecutionPlan(fixture).steps.every((step) =>
+    ["account", "asset", "trustline", "dataEntry"].includes(step.kind))).toBe(true);
+});

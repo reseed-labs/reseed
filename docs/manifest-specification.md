@@ -6,7 +6,7 @@ This document specifies the declarative JSON manifest format implemented by `@re
 
 ## 1. Overview & Supported Networks
 
-Reseed manifests are strict JSON documents describing classic Stellar fixtures and protocol-native Stellar Asset Contracts (SACs). Existing v1 manifests remain valid. Version 2 adds [offer declarations](#413-offers-v2-only) for offline validation. Schema parsing never reads environment variables (`process.env`), files, or network endpoints, never coerces invalid types, and rejects unknown properties at every level.
+Reseed manifests are strict JSON documents describing classic Stellar fixtures and protocol-native Stellar Asset Contracts (SACs). Existing v1 manifests remain valid. Version 2 adds [offers](#413-offers-v2-only), clawbacks, sponsorships and pools. Schema parsing never reads environment variables (`process.env`), files, or network endpoints, never coerces invalid types, and rejects unknown properties at every level.
 
 - **Supported networks (`network`):**
   - `quickstart` — Local Docker Stellar Quickstart (`Networks.STANDALONE`)
@@ -36,7 +36,13 @@ Root JSON value must be a plain object containing only the following keys:
 | `bumpSequences` | `ManifestBumpSequence[]` | No | Declared bump-sequence operations (defaults to `[]`). See §4.10. |
 | `trustlineFlags` | `ManifestTrustlineFlagChange[]` | No | Declared trustline flag changes (defaults to `[]`). See §4.11. |
 | `pathPayments` | `ManifestPathPayment[]` | No | Declared path payments (defaults to `[]`). See §4.12. |
-| `offers` | `ManifestOffer[]` | No | v2 only, defaults to `[]`. CLI execution remains unavailable. See §4.13. |
+| `offers` | `ManifestOffer[]` | No | v2 managed buy, sell and passive sell. See §4.13. |
+| `clawbacks` | `ManifestClawback[]` | No | v2 issuer burns. See [clawbacks](#clawback-declarations). |
+| `sponsorships` | `ManifestSponsorship[]` | No | v2 [sponsored reserves](#sponsored-reserves). |
+| `sponsorshipRevocations` | `ManifestSponsorshipRevocation[]` | No | v2 [revocations](#sponsorship-revocations). |
+| `liquidityPools` | `ManifestLiquidityPool[]` | No | v2 [reserve pairs](#liquidity-pool-declarations). |
+| `poolShareTrustlines` | `ManifestPoolShareTrustline[]` | No | v2 pool share limits. |
+| `poolOperations` | `ManifestPoolOperation[]` | No | v2 deposits and withdrawals. |
 
 Unknown top-level or nested keys produce `[schema:UNKNOWN_FIELD]`.
 
@@ -194,7 +200,7 @@ Declares trustline flag changes managed via `setTrustlineFlags` (ADR-0011 T1; su
 - `asset` (required): declared issued asset alias (`"native"` is rejected with `INVALID_ENUM`).
 - `flags` (required): non-empty map over `authorized` (bit 1), `authorizedToMaintainLiabilities` (bit 2), and `clawbackEnabled` (bit 4), each boolean (`true` sets, `false` clears). `authorized` and `authorizedToMaintainLiabilities` are mutually exclusive (`INVALID_TRUSTLINE_FLAGS`). `(issuer, trustor, asset)` declarations must be unique (`DUPLICATE_TRUSTLINE_FLAGS`).
 
-Planner step IDs are index-based (`bump:<index>`, `trustline-flags:<index>`). Bump steps depend on their target account. Trustline-flag steps depend on issuer, trustor, and the issued asset — and, when a `trustlines[]` declaration exists for the same trustor and issued asset, also on that matching `trustline:<index>` step. Stage ordering is only a deterministic tie-breaker, so this conditional DAG dependency is what guarantees the flags step executes in a strictly later wave than trustline creation. Reconciliation is ledger-truth based: a bump is `present` when the account sequence is already at or beyond `bumpTo` (otherwise `drifted`/`missing` with a `bumpSequence` action); trustline flags compare each declared bit against the decoded trustline entry (`present` when all declared bits match, otherwise `drifted` with a `setTrustlineFlags` action). A missing trustline reconciles as `missing`: with a planned matching trustline step it carries the `setTrustlineFlags` action (creation is ordered first by the DAG edge); with no matching creation step it carries **no executable remediation action** and an explicit create-first prerequisite reason, because `setTrustlineFlags` cannot create a trustline. Unresolvable public keys and RPC failures reconcile as `unknown`. CLI execution wiring is a follow-up T1 child and fails closed until then.
+Planner step IDs are index-based (`bump:<index>`, `trustline-flags:<index>`). Bump steps depend on their target account. Trustline-flag steps depend on issuer, trustor, and the issued asset — and, when a `trustlines[]` declaration exists for the same trustor and issued asset, also on that matching `trustline:<index>` step. Stage ordering is only a deterministic tie-breaker, so this conditional DAG dependency is what guarantees the flags step executes in a strictly later wave than trustline creation. Reconciliation is ledger-truth based: a bump is `present` when the account sequence is already at or beyond `bumpTo` (otherwise `drifted`/`missing` with a `bumpSequence` action); trustline flags compare each declared bit against the decoded trustline entry (`present` when all declared bits match, otherwise `drifted` with a `setTrustlineFlags` action). A missing trustline reconciles as `missing`: with a planned matching trustline step it carries the `setTrustlineFlags` action (creation is ordered first by the DAG edge); with no matching creation step it carries **no executable remediation action** and an explicit create-first prerequisite reason, because `setTrustlineFlags` cannot create a trustline. Unresolvable public keys and RPC failures reconcile as `unknown`. The live executor verifies the resulting sequence and flags and skips a converged target.
 
 ### 4.12 `pathPayments[]`
 
@@ -209,7 +215,7 @@ Declares path payments (ADR-0011 T2). Each entry is discriminated by `type`:
 - `strictReceive`: `sendMax` (required, `> 0`) and `destAmount` (required, `> 0`).
 - `path` (optional): array of `"native"` or issued asset aliases, at most 5 entries (`INVALID_PATH_PAYMENT` beyond the protocol bound). The path is explicit caller data — Reseed performs no pathfinding and makes no routing guarantees.
 
-Planner step IDs are index-based (`path-payment:<index>`) and are payment-family: they depend on sender/recipient accounts, issued send/dest assets, and their active trustlines (intermediate path assets settle via offers and impose no trustline requirement). Reconciliation always classifies path payments `unknown` with no automatic action (`PAYMENT_UNVERIFIABLE`), because their settlement cannot be proven from balances. The scheduler blocks them without `--allow-payments` authorization and executes them from that unknown state (no three-part payment identity is required). CLI execution wiring is a follow-up T2 child and fails closed until then.
+Planner step IDs are index-based (`path-payment:<index>`) and are payment-family: they depend on sender/recipient accounts, issued send/dest assets, and their active trustlines (intermediate path assets settle via offers and impose no trustline requirement). Reconciliation always classifies path payments `unknown` with no automatic action (`PAYMENT_UNVERIFIABLE`), because their settlement cannot be proven from balances. Sending requires `--allow-payments` and a durable evidence store. Live apply can verify the exact signed operation and delivered asset and amount through RPC. It can then discharge that path for execution and checkpoint promotion while its reconciliation state stays unknown. Reuse the same evidence store and keep the declaration order stable. Changed or unavailable evidence blocks another transfer. See [path settlement](adr/0016-path-payment-settlement.md).
 
 ---
 
@@ -330,7 +336,7 @@ Produces deterministic schema diagnostics (`UNSUPPORTED_VERSION`, `MAINNET_REFUS
 
 ### Moving from v1 to v2
 
-Existing v1 files need no changes. To opt in, set `version` to `2` and run `reseed validate` before adding offers. With `offers` omitted or empty, v2 produces the same plan steps as v1. Seed derivation, checkpoint and attempt history formats are unchanged. Older tools reject version 2. Never discard offer declarations to run a partial manifest.
+Existing v1 files need no changes. To opt in, set `version` to `2` and run `reseed validate` before adding offers. With all v2 resource lists omitted or empty, v2 produces the same plan steps as v1. Seed derivation, checkpoint and attempt history formats are unchanged. Older tools reject version 2. Never discard offer declarations to run a partial manifest.
 
 ### Introducing a new version
 
@@ -385,7 +391,8 @@ reseed plan examples/projects/basic/reseed.json --profile test --json
 ```
 
 The same `--profile` selection works with `validate`, `verify` and `apply`. Imports concatenate all resource arrays in order, including clawbacks, sponsorships, revocations and pool resources. Profile chains and import paths each allow 32 levels. The base and overlays share a budget of 256 document visits, counting repeated references even when a read is cached. JSON nesting is limited to 64 levels. Variable replacements together may insert up to 8,388,608 UTF-16 code units per resolution. An overlay replaces each root field it supplies, including entire arrays. Conflicting imports, duplicate identities, cycles and paths escaping the project directory fail. Public string variables use `${NAME}` and profile values override project values. Seed configuration cannot use substitutions. Keep secrets in the existing execution-time environment variable, outside project files.
-# Clawback declarations under development
+
+## Clawback declarations
 
 Manifest v2 accepts `clawbacks` declarations with a unique `alias`, an `issuer` account alias and a `type`. An `asset` declaration also requires `from`, an issued `asset` alias and a positive `amount`. A `claimableBalance` declaration requires `balance`, a declared balance alias or a 72 character v0 balance ID. The issuer must match the asset issuer when the declaration identifies it.
 
