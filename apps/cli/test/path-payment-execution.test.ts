@@ -1,3 +1,4 @@
+import { verifyPathAttempts } from "../src/path-payment-evidence.js";
 import {
   buildPathPaymentStrictReceiveTransaction,
   buildPathPaymentStrictSendTransaction,
@@ -679,5 +680,46 @@ describe("path-sensitive attempt fingerprints (ADR-0011 T1 review)", () => {
     expect(fingerprint(base.step, reordered)).not.toBe(
       fingerprint(base.step, reorderedSwapped),
     );
+  });
+});
+
+describe("path payment settlement", () => {
+  it("blocks ambiguous, changed and duplicated history before asking RPC for settlement", async () => {
+    const { plan, sendStep, receiveStep } = await reconciledPathSteps();
+    const memory = makeMemoryEvidenceStore();
+    const fake = makeFakeRpc();
+    const adapter = makeAdapter(plan, [sendStep], { evidenceStore: memory.store, rpcClient: fake.client });
+    const prepared = await adapter.prepare({ step: sendStep.step, allowPayments: true });
+    fake.sendSignedTransaction.mockResolvedValue({
+      outcome: "pending", ambiguous: true, resubmissionProhibited: true, network: "testnet",
+      txHash: prepared.txHash, sourceAccount: prepared.sourceAccount,
+      transactionSequence: prepared.transactionSequence, operationCount: 1,
+      sendAttempts: 1, pollAttempts: 0, sendStatus: "PENDING", diagnostic: "",
+    });
+    await adapter.submit({ prepared, allowPayments: true });
+    const prior = memory.getHistory().attempts[0];
+    if (!prior) throw new Error("Missing test attempt");
+    const confirmed = { ...prior, stage: "success", outcome: "success", resultCode: "txSuccess", getStatus: "SUCCESS" } as const;
+    const check = (history: ExecutorAttemptHistory["attempts"]) =>
+      verifyPathAttempts(plan, [sendStep, receiveStep], addresses, history, fake.client);
+    expect(await check([])).toEqual([
+      { stepId: sendStep.step.id, discharged: false }, { stepId: receiveStep.step.id, discharged: false },
+    ]);
+    for (const invalid of [[prior], [confirmed, confirmed], [{ ...confirmed, stepId: "path-payment:2" }],
+      [{ ...confirmed, payloadFingerprint: "0".repeat(64) }], [{ ...confirmed, logicalIntentId: "1".repeat(64) }],
+      [{ ...confirmed, occurrenceId: "2".repeat(64) }], [{ ...confirmed, sourceAccount: PK_RECEIVER }],
+      [{ ...confirmed, transactionSequence: "0" }]]) {
+      await expect(check(invalid)).rejects.toThrow(/history/);
+    }
+    expect(fake.getTransactionStatus).not.toHaveBeenCalled();
+
+    // Even a success status with the correct hash needs the actual XDR proof.
+    fake.getTransactionStatus.mockResolvedValue({
+      network: "testnet", txHash: confirmed.txHash, outcome: "success", ambiguous: false,
+      getStatus: "SUCCESS", resultCode: "txSuccess", diagnostic: "",
+    });
+    await expect(check([confirmed])).rejects.toThrow(/settlement evidence/);
+    expect(fake.getTransactionStatus).toHaveBeenCalledWith(confirmed.txHash);
+    expect(fake.sendSignedTransaction).toHaveBeenCalledTimes(1);
   });
 });
