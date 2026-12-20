@@ -4,7 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertReleaseVersions, WORKSPACES } from "./release-lib.mjs";
+import { assertReleaseVersions, normalizeArchiveModes, WORKSPACES } from "./release-lib.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2);
@@ -65,6 +65,7 @@ try {
     await writeFile(join(stage, "package.json"), JSON.stringify(publishManifest, null, 2) + "\n");
     await copyFile(join(root, "LICENSE"), join(stage, "LICENSE"));
     await copyFile(join(root, "release/readmes", item.readme + ".md"), join(stage, "README.md"));
+    await normalizeArchiveModes(stage, publishManifest.bin);
     const packed = spawnSync(process.execPath, [npm, "pack", "--ignore-scripts", "--json", "--pack-destination", output],
       { cwd: stage, encoding: "utf8" });
     if (packed.status !== 0) throw new Error(`npm pack failed for ${item.name} (exit ${String(packed.status)}). Check npm cache permissions.`);

@@ -1,3 +1,17 @@
+import { chmod, readdir } from "node:fs/promises";
+import { join } from "node:path";
+
+// Run only inside the private packaging stage. A prior npm install can make
+// an existing workspace bin executable while a clean TypeScript build does not.
+export async function normalizeArchiveModes(stage, bins = {}) {
+  const executables = new Set(Object.values(bins).map((path) => join(stage, path)));
+  for (const entry of await readdir(stage, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const file = join(entry.parentPath, entry.name);
+    await chmod(file, executables.has(file) ? 0o755 : 0o644);
+  }
+}
+
 export const WORKSPACES = [
   { path: "packages/stellar", name: "@reseed/stellar", readme: "stellar" },
   { path: "packages/core", name: "@reseed/core", readme: "core" },

@@ -102,8 +102,8 @@ An eighth issuer exercises `INVALID_RESULTING_ACCOUNT_FLAGS`. The CLI refuses to
 ## 6. CI Workflows
 
 - **[.github/workflows/ci.yml](../.github/workflows/ci.yml):** Runs on every `push` to `main` and every `pull_request` (`Typecheck, Lint, Build, and Test` -> `npm run check`, Docker-free).
-- **[.github/workflows/e2e-quickstart.yml](../.github/workflows/e2e-quickstart.yml):** Dedicated `Disposable Quickstart E2E` job (`timeout-minutes: 15`) running on `ubuntu-latest`:
+- **[.github/workflows/e2e-quickstart.yml](../.github/workflows/e2e-quickstart.yml):** Dedicated `Disposable Quickstart E2E` job (`timeout-minutes: 30`) running on `ubuntu-latest`:
   1. Checks out repo, sets up Node `22`, runs `npm ci` and `npm run build`.
   2. Pulls pinned `$RESEED_E2E_QUICKSTART_IMAGE`.
-  3. Executes `npm run test:e2e` (`timeout-minutes: 10`).
+  3. Executes `npm run test:e2e` (`timeout-minutes: 20`).
   4. Runs `if: always()` cleanup removing any lingering `reseed-qs-*` Docker containers.
