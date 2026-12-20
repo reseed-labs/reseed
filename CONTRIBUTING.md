@@ -1,5 +1,7 @@
 # Contributing to Reseed
 
+Use the [developer feedback form](https://github.com/reseed-labs/reseed/issues/new?template=feedback.md) for integration or documentation feedback. Keep vulnerability reports [private](SECURITY.md).
+
 Contributions are welcome. Reseed is an independent community project awaiting its first stable release
 for deterministic Stellar fixtures on `quickstart`, `testnet`, and `futurenet`.
 

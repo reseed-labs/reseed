@@ -39,6 +39,7 @@ recipes, and Quickstart E2E harness suites).
 reseed <command> <manifest>
   │
   ├─ parse          apps/cli parser.ts            (validate/plan/apply/seed/verify; seed = deprecated alias)
+  ├─ profile        core project.ts               (optional confined imports, overlays and public variables)
   ├─ schema         core schema.ts                (strict shapes/enums; no coercion)
   ├─ resolve        core resolver.ts              (global alias table, canonical identities)
   ├─ plan           core planner.ts               (deterministic DAG + waves)
@@ -51,7 +52,7 @@ reseed <command> <manifest>
   ├─ sign           stellar signing.ts            (in-memory only; keys never leave the boundary)
   ├─ evidence       apps/cli executor-evidence-store.ts (intent persisted BEFORE send)
   ├─ submit once    stellar rpc-client.ts         (zero automatic retries)
-  ├─ observe        getTransactionStatus polling  (bounded; ambiguous stays ambiguous)
+  ├─ observe        getTransaction polling  (bounded; ambiguous stays ambiguous)
   └─ verify/promote re-reconcile + payment discharge → checkpoint write (atomic, last)
 ```
 

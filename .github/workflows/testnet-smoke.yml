@@ -1,0 +1,61 @@
+name: Review Testnet smoke fixture
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Validate offline, initialize once, or resume a reviewed journal
+        type: choice
+        options: [validate, initialize, resume]
+        default: validate
+        required: true
+      expected-sha:
+        description: Full approved main commit for initialize or resume
+        type: string
+        default: ""
+      evidence-run-id:
+        description: Previous smoke workflow run ID for resume only
+        type: string
+        default: ""
+permissions:
+  contents: read
+  actions: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check requested mode and commit
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          EXPECTED: ${{ inputs.expected-sha }}
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            validate) ;;
+            initialize|resume) [[ "$GITHUB_REF" == refs/heads/main && "$EXPECTED" == "$GITHUB_SHA" ]] || exit 1 ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run build
+      - name: Validate the exact fixture without credentials
+        run: |
+          node apps/cli/dist/bin.js validate examples/tutorials/hosted-testnet.json
+          node apps/cli/dist/bin.js plan examples/tutorials/hosted-testnet.json
+  fixture:
+    needs: validate
+    if: inputs.mode == 'initialize' || inputs.mode == 'resume'
+    uses: ./.github/workflows/reseed-testnet.yml
+    with:
+      reseed-ref: ${{ github.sha }}
+      manifest: examples/tutorials/hosted-testnet.json
+      execute: true
+      initialize-evidence: ${{ inputs.mode == 'initialize' }}
+      evidence-run-id: ${{ inputs.evidence-run-id }}
+    secrets:
+      RESEED_TEST_SEED: ${{ secrets.RESEED_TEST_SEED }}
