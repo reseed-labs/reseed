@@ -8,8 +8,8 @@ The 1.0 release candidate is under review. Until a maintainer explicitly approve
 
 ### License and package metadata
 
-- [ ] Apache-2.0 `LICENSE` present at the repository root and `license` fields set in the root and workspace manifests. Until this is true, do not publish.
-- [ ] Copyright holder confirmed by a maintainer.
+- [x] Apache-2.0 `LICENSE` present at the repository root. The root manifest, all three workspace manifests and their lockfile entries declare `Apache-2.0`.
+- [x] The maintainer confirmed `Copyright 2026 Reseed Labs` on 19 December 2026. Recheck the notice and licenses when preparing release archives.
 - [ ] Target version decided; root and workspace `version` fields in sync (workspace dependencies pin exact sibling versions).
 - [ ] `private: true` removed only from packages included in an approved publication set (all manifests are currently `private`).
 - [ ] Registry name availability verified for each publishable package before its first publication.
