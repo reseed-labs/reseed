@@ -42,7 +42,7 @@ jobs:
 
 ## Approved testnet fixtures
 
-The `reseed-testnet.yml` reusable workflow skips execution unless `execute` is true. Configure a protected `reseed-testnet` environment in the caller repository, including required reviewers and trusted deployment branches. Use a dedicated test-only seed stored as `RESEED_TEST_SEED`. Never use a production key. The workflow accepts only testnet manifests with the environment seed reference and account, asset, trustline or data steps. Account creation through a source account and value-moving operations are excluded.
+The `reseed-testnet.yml` reusable workflow skips execution unless `execute` is true. Confirm a protected `reseed-testnet` environment exists in the caller repository, including required reviewers and trusted deployment branches. Use a dedicated test-only seed stored as `RESEED_TEST_SEED`. Never use a production key. The workflow accepts only testnet manifests with the environment seed reference and account, asset, trustline or data steps. Account creation through a source account and value-moving operations are excluded.
 
 ```yaml
 jobs:

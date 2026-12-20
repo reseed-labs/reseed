@@ -15,6 +15,9 @@ it("applies the documented tutorial fixture and verifies repeat execution", asyn
   const instance = await startDisposableQuickstart("tutorial");
   const dir = await mkdtemp(join(tmpdir(), "reseed-tutorial-"));
   try {
+    const readiness = await execute(process.execPath,
+      [resolve("scripts/wait-quickstart.mjs"), String(instance.port)], { timeout: 150_000 });
+    expect(readiness.stdout).toContain("Quickstart RPC and Friendbot are ready.");
     await instance.waitForReady();
     const rpc = new StellarRpcClient("quickstart", { rpcUrl: instance.rpcUrl });
     const fixture = resolve("examples/tutorials/local-fixture.json");

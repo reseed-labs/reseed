@@ -6,7 +6,7 @@ Reference for the `@reseed/cli` (`reseed`) command-line tool implemented in [app
 
 ## 1. Prerequisites & Setup
 
-- **Node.js:** `>= 22.12.0`
+- **Node.js** 22.13.0 or newer for development, 22.12.0 or newer for packaged use
 - **Install & build:**
 
 ```bash
@@ -37,16 +37,22 @@ Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print the installed
 
 | Flag | Commands | Description |
 |---|---|---|
-| `-m, --manifest <path>` | All (`validate`, `plan`, `apply`, `seed`, `verify`) | Manifest JSON path (alternative to single positional `<manifest.json>`; specifying conflicting paths fails with exit `2`). |
-| `--json` | All | Emits deterministic machine-readable JSON output to `stdout` (including on errors). |
-| `--rpc-url <url>` | `plan` (with `--checkpoint`), `apply`, `seed`, `verify` | Overrides the default Stellar RPC URL (`http://localhost:8000/rpc`, `https://soroban-testnet.stellar.org`, `https://rpc-futurenet.stellar.org`). Redacted in output. |
+| `-m, --manifest <path>` | `validate`, `resolve`, `export`, `plan`, `diff`, `apply`, `seed`, `verify`, `status` | Manifest JSON path (alternative to single positional `<manifest.json>`; specifying conflicting paths fails with exit `2`). |
+| `--json` | All commands | Emits machine-readable JSON to standard output. Live timing and ledger fields vary. |
+| `--profile <name>` | Manifest commands | Select a project profile explicitly. |
+| `--compare <path>`, `--compare-profile <name>` | `diff` | Choose one comparison target. |
+| `--report <path>` | `apply`, `seed` | Write a new structured report. |
+| `--network <name>` | `init`, `doctor`, `inspect`, `recover` | Select an approved development network. |
+| `--export` | `inspect` | Include public evidence with `--json`. |
+| `--migrate`, `--resolve` | `recover` | Upgrade local evidence or look up its transactions over RPC. Choose exactly one of these modes or `--dry-run`. |
+| `--rpc-url <url>` | `plan` and `diff` with `--checkpoint`, `apply`, `seed`, `verify`, `status`, network `doctor`, `recover --resolve` | Overrides the default Stellar RPC URL (`http://localhost:8000/rpc`, `https://soroban-testnet.stellar.org`, `https://rpc-futurenet.stellar.org`). Redacted in output. |
 | `--friendbot-url <url>` | `apply`, `seed` | Overrides the Friendbot faucet URL (`http://localhost:8000/friendbot`, `https://friendbot.stellar.org/`, `https://friendbot-futurenet.stellar.org/`). Redacted in output. |
-| `--checkpoint <path>` | `plan`, `apply`, `seed`, `verify` | Path to a prior `LedgerCheckpoint` JSON file for reset detection. |
+| `--checkpoint <path>` | `plan`, `diff`, `apply`, `seed`, `verify`, `status` | Path to a prior `LedgerCheckpoint` JSON file for reset detection. |
 | `--write-checkpoint <path>` | `apply`, `seed`, `verify` | Atomically saves the observed non-sensitive `LedgerCheckpoint` JSON after clean verification/seeding. |
-| `--dry-run` | `apply`, `seed` | Reconciles and builds unsigned Base64 `TransactionEnvelope` XDRs without calling Friendbot or writing files. |
+| `--dry-run` | `apply`, `seed`, `recover` | Recovery previews evidence. For fixture execution, reconciles and builds unsigned Base64 `TransactionEnvelope` XDRs without funding, signing, submission or checkpoint promotion. An explicitly requested report is still written. |
 | `--allow-payments` | `apply`, `seed` | Explicitly authorizes payment execution (ADR-0007 D3.1). Without it, payment steps are blocked by scheduler policy and never prepared or submitted (exit `5`). |
 | `--accept-reset` | `apply`, `seed` (live only) | Explicitly accept a detected network reset (`conflicting_history_detected` or `suspected_reset` against `--checkpoint`) and recover against live RPC state (ADR-0007 D5.2). Requires `--checkpoint <path>`; cannot be combined with `--dry-run`; rejected (exit `2`) for `validate`, `plan`, and `verify`. Never converts an `inconclusive` reset result into an accepted reset. |
-| `--evidence-store <path>` | `apply`, `seed` | Durable executor evidence-store file. **Required for live execution** (exit `2` if absent); no implicit default. The parent directory must already exist; a missing file is valid first-run empty history. Corrupt, inaccessible, or locked stores fail closed (exit `4`) before any mutation. |
+| `--evidence-store <path>` | `apply`, `seed`, `status`, `verify`, `inspect`, `recover` | Durable executor evidence-store file. **Required for live execution** (exit `2` if absent); no implicit default. The parent directory must already exist; a missing file is valid first-run empty history. Corrupt, inaccessible, or locked stores fail closed (exit `4`) before any mutation. |
 
 Incompatible flags (for example `--dry-run` on `validate`/`verify`, or `--rpc-url` without `--checkpoint` on `plan`) fail immediately with exit `2` (`USAGE_ERROR`).
 
@@ -60,7 +66,7 @@ Incompatible flags (for example `--dry-run` on `validate`/`verify`, or `--rpc-ur
 
 Performs offline JSON parsing, schema validation, mainnet refusal, and cross-resource reference resolution without touching environment secrets or RPC.
 
-Both manifest versions are supported. Version 2 adds [offer declarations](./manifest-specification.md#413-offers-v2-only) for offline validation. The v2 JSON result includes `summary.offers`. If the list contains any offers, `plan`, `verify`, `apply` and `seed` stop with `PLAN_UNSUPPORTED_RESOURCE` (exit `3`) before any RPC call or provisioning, even with `--dry-run` or `--allow-payments`.
+Both manifest versions are supported. Version 2 adds [offers](./manifest-specification.md#413-offers-v2-only), clawbacks, sponsorship windows, revocations and liquidity pools. Validation checks references offline. It cannot establish live authorization.
 
 ```bash
 node apps/cli/dist/bin.js validate manifest.json
@@ -113,10 +119,11 @@ node apps/cli/dist/bin.js verify manifest.json \
    - Executes `FriendbotClient.fundAccount` for each `missing` account with `funding.method === "friendbot"` (automatically handling Quickstart HTTP `502`/`503` warmup retries).
    - Verifies both `FriendbotFundingResult.accountId` and post-funding on-ledger `AccountEntry.accountId` via RPC `getAccountEntry`. **Every** Friendbot operation must reach `funded_and_verified`; any `failed`/`funded_unverified` result halts before execution composition (exit `4`).
    - Re-reconciles ledger state cleanly and re-applies the reset/RPC/seed/blocking gates to the refreshed report (an accepted reset bypasses only the reset-status check). Payment steps reconciling `unknown` (balance-unverifiable by design) pass this gate to scheduler policy; unknown non-payment steps and unactionable `missing`/`drifted` steps still block.
-   - Executes scheduled steps sequentially through the executor composition (sign in memory, persist intent, submit once, observe the same hash within a bounded wait and halt without a confirmed success). Supported live operations cover `createAccount`, single-request `setOptions`, `changeTrust`, `manageData` (`dataEntries[]`), `createClaimableBalance` / `claimClaimableBalance` (`claimableBalances[]` / `claimableClaims[]`, see [Manifest Specification](./manifest-specification.md) §4.7–§4.9), and `payment`. Both `payment` and `createClaimableBalance` value transfers require `--allow-payments` (ADR-0007 D3 / ADR-0009 D6); SAC deployment and multi-request `setOptions` steps halt as unsupported (exit `7`).
+   - Executes scheduled steps sequentially with durable intent before submission and a bounded wait for fresh pending hashes. Supported operations include account creation, atomic option changes, trustlines, data entries, claimable creation and receipt, bump sequence, trustline flags, payments, explicit strict paths, offers, clawbacks, sponsored reserves, revocations, pool share limits, deposits and withdrawals. See [classic operation boundaries](roadmap/audits/phase-9-completion-audit.md).
+   - Use `--allow-payments` only after reviewing payments, strict paths, claimable creation, offers, clawbacks, sponsorships, revocations and pool operations. A path transfer can settle with a nonzero CLI exit. Reconciliation stays unknown and path attempts do not discharge ordinary payment checkpoints. Inspect the transaction before taking further action. SAC deployment and steps requiring several transactions stop with exit 7. Earlier work may already have succeeded.
    - Re-verifies against live RPC after execution and reloads validated evidence. Exit `0` means every scheduled step succeeded with terminal evidence, non-payment resources verify `present`, and every payment has exact terminal-success evidence for its current identity — it does **not** mean universal ledger convergence: payment steps remain canonically `unknown`, and `ledgerConverged` stays `false` for payment manifests.
    - **Checkpoint promotion with payments (ADR-0007 D6.4):** `--write-checkpoint` promotes only when *all* of the following hold: exit `0`; a fresh post-execution report with a current checkpoint exists; no RPC/root-seed errors; no unaccepted blocking reset and reset status not `inconclusive`; every non-payment step verifies `present` and every payment step remains canonically `unknown`; `evaluatePaymentDischarge()` over the reloaded validated evidence reports `applicable === true` and `discharged === true` (terminal success — stage/outcome/`getStatus`/`resultCode` agreeing, exact logical intent + occurrence + payload fingerprint — for *every* payment step, from this run or prior recorded lineage in the same evidence store); and no unresolved attempts remain. Discharge affects checkpoint eligibility only: it never rewrites a payment's reconciliation status and never makes `ledgerConverged` true. Any failed condition preserves the existing checkpoint bytes exactly and emits `CHECKPOINT_WRITE_SKIPPED` naming the actual failed condition. Reuse the same `--evidence-store` path across runs/reset recovery so prior lineage is recognized and previously succeeded payments are never resubmitted. `verify` cannot discharge payments (it does not use the executor evidence store), so payment manifests always exit non-zero under `verify` and never promote there. For non-payment manifests the same gate applies with the discharge conditions vacuous (zero `unknown` steps required).
-   - **Friendbot evidence boundary:** Friendbot funding transactions are submitted by the Friendbot service, not by Reseed; the API returns no source account or sequence, so funding is **not** recorded as executor attempt evidence (no records are fabricated). Any returned `transactionHash`/`ledger` is surfaced in `friendbotExecutions`, and ledger usability is proven by the post-funding `getAccountEntry` verification. Durable Friendbot funding evidence remains an open ADR-0007 D3.4 gap.
+   - **Friendbot evidence.** The funding journal records intent before the external request. An account read proves existence only. A faucet request has no locally signed executor transaction.
 
 **Issuer flags.** If the combined changes would leave clawback enabled without revocability, reconciliation reports `INVALID_RESULTING_ACCOUNT_FLAGS`. For an existing account, `verify`, dry-run and live `apply` exit 5 after other prerequisites pass. The step has no update, signature, send or attempt record. A later safety failure on a fresh read stops the build or submission with exit 4. Reseed never adds revocability implicitly.
 
@@ -183,7 +190,7 @@ node apps/cli/dist/bin.js apply manifest.json \
   - **Exit `4` on `getHealth` / `getLatestLedger` / unreachable RPC:** Ensure Quickstart/RPC is running (`--rpc-url` uses HTTP only for loopback `quickstart`, HTTPS required for `testnet` / `futurenet`).
   - **Exit `7` (`UNSUPPORTED_OPERATION` / `MULTI_REQUEST_STEP`):** Expected in live `apply`/`seed` when a scheduled step needs SAC deployment or maps to multiple transactions; supported steps before it may already have executed and been recorded in the evidence store. In `--dry-run`, inspect `unsignedTransactions[].transactions[].transactionXdr` for the generated unsigned Base64 envelopes.
 
-# Offer evidence
+## Offer evidence
 
 For v2 manifests with offers, use the same `--evidence-store <path>` for
 `apply` and `verify`. Live offer operations require `--allow-payments`.
@@ -241,7 +248,7 @@ reseed recover --network testnet --evidence-store evidence.json --migrate --json
 reseed recover --network testnet --evidence-store evidence.json --resolve --rpc-url "$RPC_URL" --json
 ```
 
-The default recovery mode and `--dry-run` only inspect. `--migrate` atomically upgrades the local store to v2. `--resolve` queries RPC and records only matching terminal outcomes. It can also confirm the existence of a previously requested Friendbot account. Neither operation submits transactions. The commands return 0 on a successful inspection or update, 2 for invalid arguments, and 4 for file, integrity or RPC errors. An unresolved attempt can remain after a successful inspection. Inspect the report before resuming with `apply` and the same store.
+Choose exactly one recovery mode. `recover --dry-run` only inspects. Use `inspect` for a standalone read. `--migrate` atomically upgrades the local store to v2. `--resolve` queries RPC and records only matching terminal outcomes. It can also confirm the existence of a previously requested Friendbot account. Neither operation submits transactions. The commands return 0 on a successful inspection or update, 2 for invalid arguments, and 4 for file, integrity or RPC errors. An unresolved attempt can remain after a successful inspection. Inspect the report before resuming with `apply` and the same store.
 
 A checksum detects accidental corruption and does not authenticate the store. Keep backups and protect exported public metadata. If RPC retention has expired or evidence is contradictory, investigate manually. Do not delete the journal to force a replay. A confirmed claimable balance that is no longer present is not recreated. Predicate checks use the latest observed ledger close time, which may advance before transaction inclusion. See [ADR-0015](adr/0015-recovery-evidence.md).
 
