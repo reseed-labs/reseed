@@ -1,5 +1,7 @@
 # Phase 10 audit — Project profiles
 
+> Historical assessment. See the [cross-phase review](phase-1-20/03-phase-by-phase-audit.md) for later work and verification.
+
 **Scope:** [Roadmap Phase 10](../MASTER_ROADMAP.md#phase-10--manifest-profiles-and-reusable-environments), [ADR-0013](../../adr/0013-project-profiles.md).
 
 **Verdict:** `COMPLETE` for the implemented scope, pending merge. The progress ledger remains in progress until the implementation and audit merge.

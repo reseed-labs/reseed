@@ -7,6 +7,10 @@ committed code alone.
 
 **Last verified:** 2026-12-19
 
+## Independent verification
+
+The [engineering audit](audits/phase-1-20/README.md) separates established functionality, historical labels, pending owner decisions and live coverage. Use its [phase matrix](audits/phase-1-20/03-phase-by-phase-audit.md) and [verification update](audits/phase-1-20/FOLLOW-UP.md) when evaluating release readiness. Phase 20 remains at `1.0.0-rc.1`. The original audits capture the status at the time they were written.
+
 ## Historical baseline
 
 | Check | Result |

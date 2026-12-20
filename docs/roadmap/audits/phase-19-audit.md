@@ -1,5 +1,7 @@
 # Phase 19 audit — Governance and sustainability
 
+> Historical assessment. See the [cross-phase review](phase-1-20/03-phase-by-phase-audit.md) for later work and verification.
+
 **Verdict** — Implemented on the feature branch on 2026-12-18, pending review and merge.
 
 The [maintainer guide](../../maintainer-guide.md) defines triage, roadmap decisions, review, release preparation and deprecation procedures. [Contributing](../../../CONTRIBUTING.md), [security policy](../../../SECURITY.md) and [release readiness](../../release-readiness.md) link the workflow to existing policies.

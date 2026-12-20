@@ -39,6 +39,8 @@ jobs:
       - name: Verify package compatibility
         if: runner.os == 'Linux'
         run: |
+          npm run validate:examples
+          node scripts/check-docs-drift.mjs
           npm run release:test
           npm run release:api
           npm run release:contract

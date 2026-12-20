@@ -2,6 +2,8 @@
 
 The workspace is versioned `1.0.0-rc.1` for review. No stable release, registry publication or release tag has been made by this workflow. The version may change after review.
 
+See the [current engineering audit](roadmap/audits/phase-1-20/README.md) for verification results and open decisions.
+
 ## Candidate contract
 
 The package entry points are `@reseed/core`, `@reseed/stellar` and `@reseed/cli`. The CLI also exposes the `reseed` executable. The [manifest specification](manifest-specification.md) and [CLI reference](cli-usage.md) define the supported input, command, output and exit-code behavior.

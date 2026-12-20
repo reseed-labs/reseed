@@ -1,5 +1,7 @@
 # Phase 4 Completion Audit — Formal Manifest Schema and Validation Intelligence
 
+> Historical assessment. See the [cross-phase review](phase-1-20/03-phase-by-phase-audit.md) for later work and verification.
+
 **Date:** 2026-12-12
 **Tracking issue:** [#90](https://github.com/reseed-labs/reseed/issues/90)
 **Baseline:** `main@9e9686af423a73490c1bb6f5266e6bcdc4f8d3e2`

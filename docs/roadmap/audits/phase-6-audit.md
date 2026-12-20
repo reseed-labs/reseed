@@ -1,5 +1,7 @@
 # Phase 6 Completion Audit — Classic Account Data Management
 
+> Historical assessment. See the [cross-phase review](phase-1-20/03-phase-by-phase-audit.md) for later work and verification.
+
 **Date:** 2026-12-12
 **Tracking issue:** [#122](https://github.com/reseed-labs/reseed/issues/122)
 **Baseline:** `main@71b799e`

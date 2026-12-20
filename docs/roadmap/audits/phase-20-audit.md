@@ -1,5 +1,7 @@
 # Phase 20 audit — Stable release preparation
 
+> Historical assessment. See the [cross-phase review](phase-1-20/03-phase-by-phase-audit.md) for later work and verification.
+
 **Verdict** — Release candidate prepared on the feature branch on 2026-12-18. Stable release approval and publication remain pending.
 
 The workspace is synchronized at `1.0.0-rc.1`. The [candidate guide](../../stable-release-candidate.md) describes the public package entry points, CLI and manifest contracts, security limitations, migration policy and release gates. The [contract snapshot](../../../release/contract-snapshot.json) detects changes to built declarations, CLI help and exit codes. It conservatively includes internal declarations and comments.

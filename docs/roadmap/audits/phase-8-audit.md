@@ -1,5 +1,7 @@
 # Phase 8 Completion Audit — Signer and Threshold Convergence
 
+> Historical assessment. See the [cross-phase review](phase-1-20/03-phase-by-phase-audit.md) for later work and verification.
+
 **Date:** 2026-12-15
 **Tracking:** ADR-0010 (PR #157); PR2 issue #158, PR3 issue #160, PR4 issue #162, PR5 issue #164
 **Baseline:** `main@e5ce91d` (Phases 1–7 merged); implemented on `main` through PRs #159/#161/#163, this audit in PR5

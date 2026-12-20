@@ -1,5 +1,7 @@
 # Phase 9 audit — Classic operation coverage
 
+> Historical assessment. See the [cross-phase review](phase-1-20/03-phase-by-phase-audit.md) for later work and verification.
+
 This historical audit is superseded for current coverage by the [completion audit](phase-9-completion-audit.md).
 
 **Scope:** [Roadmap Phase 9](../MASTER_ROADMAP.md#phase-9--classic-stellar-operation-coverage), [ADR-0011](../../adr/0011-classic-operation-coverage.md), [ADR-0012](../../adr/0012-manifest-v2-offers.md).

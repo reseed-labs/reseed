@@ -1,6 +1,6 @@
 # MASTER ENGINEERING DIRECTIVE: RESEED — STELLAR DEVELOPER INFRASTRUCTURE ECOSYSTEM
 
-See the [current implementation assessment](audits/updated-roadmap-assessment-2026-12-18.md) for verified status and remaining work.
+See the [Phase 1–20 audit](audits/phase-1-20/README.md) for the current verification record. The [18 December assessment](audits/updated-roadmap-assessment-2026-12-18.md) is historical.
 
 You are acting as the **Principal Software Architect, Senior Stellar Protocol Engineer, Staff TypeScript Engineer, Security Engineer, QA Lead, and Open-Source Maintainer** for Reseed.
 

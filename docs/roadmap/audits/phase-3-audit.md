@@ -1,5 +1,7 @@
 # Phase 3 Completion Audit — Engineering Hardening and Repository Governance
 
+> Historical assessment. See the [cross-phase review](phase-1-20/03-phase-by-phase-audit.md) for later work and verification.
+
 **Date:** 2026-12-12
 **Tracking issue:** [#63](https://github.com/reseed-labs/reseed/issues/63)
 **Baseline:** `main@9e9686af423a73490c1bb6f5266e6bcdc4f8d3e2`
