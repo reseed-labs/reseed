@@ -1,9 +1,46 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { archiveName, assertReleaseVersions, changelogEntries, normalizeArchiveModes, WORKSPACES } from "./release-lib.mjs";
+import { promisify } from "node:util";
+import { archiveName, assertReleaseVersions, changelogEntries, consumerInstallArgs, normalizeArchiveModes, WORKSPACES } from "./release-lib.mjs";
+
+test("consumer verification refreshes cached metadata and still rejects missing versions", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "reseed-registry-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const name = "reseed-metadata-fixture";
+  const versions = {};
+  const server = createServer((req, res) => {
+    if (req.url !== "/" + name) return res.writeHead(404).end();
+    res.writeHead(200, { "content-type": "application/json", "cache-control": "public, max-age=3600", vary: "Accept" });
+    res.end(JSON.stringify({ name, versions, "dist-tags": { latest: Object.keys(versions).at(-1) } }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const registry = "http://127.0.0.1:" + server.address().port;
+  const npm = process.env.npm_execpath;
+  const command = npm ? process.execPath : "npm";
+  const run = async (args) => {
+    const cwd = await mkdtemp(join(root, "consumer-"));
+    await writeFile(join(cwd, "package.json"), '{"name":"consumer","private":true}');
+    return promisify(execFile)(command, [
+      ...(npm ? [npm] : []), ...args, "--registry=" + registry, "--cache=" + join(root, "cache"), "--fetch-retries=0",
+    ], { cwd, timeout: 15_000, env: { PATH: process.env.PATH, HOME: root, npm_config_prefer_offline: "true" } });
+  };
+  const install = (version) => run([...consumerInstallArgs([name + "@" + version]), "--package-lock-only"]);
+  // Warm both npm metadata formats, then make a new exact version available on loopback only.
+  versions["1.0.0"] = { name, version: "1.0.0", dist: { tarball: registry + "/old.tgz" } };
+  await install("1.0.0");
+  await run(["view", name, "version"]);
+  versions["1.0.1"] = { name, version: "1.0.1", dist: { tarball: registry + "/new.tgz" } };
+  await install("1.0.1");
+  await assert.rejects(install("2.0.0"), (error) => /\bETARGET\b/.test(error.stderr));
+});
 
 test("release versions and internal pins must agree", () => {
   const root = { version: "0.1.0" };
