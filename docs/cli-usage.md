@@ -31,7 +31,7 @@ reseed <command> [options] <manifest.json>
 reseed <command> --manifest <manifest.json> [options]
 ```
 
-Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print the installed CLI version.
+Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print the installed CLI version. Both use plain text even with `--json`. The [project tools](#project-tooling) and [evidence commands](#recovery-and-evidence) include forms that take no manifest.
 
 ### Flag Matrix
 
@@ -40,7 +40,8 @@ Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print the installed
 | `-m, --manifest <path>` | `validate`, `resolve`, `export`, `plan`, `diff`, `apply`, `seed`, `verify`, `status` | Manifest JSON path (alternative to single positional `<manifest.json>`; specifying conflicting paths fails with exit `2`). |
 | `--json` | All commands | Emits machine-readable JSON to standard output. Live timing and ledger fields vary. |
 | `--profile <name>` | Manifest commands | Select a project profile explicitly. |
-| `--compare <path>`, `--compare-profile <name>` | `diff` | Choose one comparison target. |
+| `--compare <path>` | `plan`, `diff` | Compare against a standalone manifest on the same network. Optional for `plan`. |
+| `--compare-profile <name>` | `diff` | Compare a second profile in the same project. Choose exactly one comparison target for `diff`. |
 | `--report <path>` | `apply`, `seed` | Write a new structured report. |
 | `--network <name>` | `init`, `doctor`, `inspect`, `recover` | Select an approved development network. |
 | `--export` | `inspect` | Include public evidence with `--json`. |
@@ -151,7 +152,9 @@ node apps/cli/dist/bin.js apply manifest.json \
 ## 4. Output Formats
 
 - **Human-readable (default):** Writes normal reports to `stdout` and errors/failure diagnostics to `stderr`.
-- **`--json`:** Always writes structured JSON to `stdout` (even on non-zero exit codes) containing `ok`, `command`, `exitCode`, redacted `rpcUrl`, `summary`, `steps`, `diagnostics`, and optional `unsignedTransactions`, `friendbotExecutions`, `currentCheckpoint`, `resetDetection`, `checkpointWrittenTo`, or `error`.
+- **`--json`** writes a result object to `stdout` for command successes and handled errors. Read `ok` and `exitCode` first. Errors can occur before a command is selected, so `command` can be absent. Use `error.code` when present and check `diagnostics` for other failures.
+
+Fields vary by command. For example, `doctor` returns `checks`, while a successful `plan` includes `steps`, `waveCount` and `preview`. A comparison adds `comparison`. Live commands can include a redacted `rpcUrl`, reconciliation `summary`, `currentCheckpoint` and `resetDetection`. Only read fields applicable to the selected command and outcome.
 
 ---
 

@@ -52,6 +52,10 @@ describe("project tooling", () => {
     const diff = await invoke(["diff", path, "--profile", "default", "--compare-profile", "other"]);
     expect(diff.exit).toBe(0);
     expect(diff.payload["comparison"]).toMatchObject({ added: [], removed: [], changed: [] });
+    const invalidPlan = await invoke(["plan", path, "--profile", "default", "--compare-profile", "other"]);
+    expect(invalidPlan.exit).toBe(2);
+    expect(invalidPlan.payload).toMatchObject({ ok: false, exitCode: 2, error: { code: "UNSUPPORTED_FLAG_FOR_COMMAND" } });
+    expect(invalidPlan.payload).not.toHaveProperty("command");
     expect((await invoke(["diff", path, "--profile", "default"])).exit).toBe(2);
     expect((await invoke(["diff", path, "--compare", path, "--compare-profile", "other"])).exit).toBe(2);
   });
