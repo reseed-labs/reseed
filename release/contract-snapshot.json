@@ -35,7 +35,7 @@
     "@reseed-labs/cli/cli.ts": "9318c1eeb7ef07355a336ea23f69f94e9e4105d9f010a84a04885e1d0d8f15d3",
     "@reseed-labs/cli/execution-requests.ts": "fbd811a8b2169a0a21547e2c5e5bb9b94147f267c37f2695211c617d31c67676",
     "@reseed-labs/cli/executor-composition.ts": "84e8ee6c9ad3919f8b99bc117a2894413c1b481d72447ed33b571d0fc5858fe4",
-    "@reseed-labs/cli/executor-evidence-store.ts": "b85f349569e14aa385e6edcffa2694716323d956323d0dc9200de97fa341082d",
+    "@reseed-labs/cli/executor-evidence-store.ts": "b978861f019e134190d278912f205cc80a2cdb188c9057b52fc1d5d31bb4aa47",
     "@reseed-labs/cli/executor-rpc-client.ts": "f690cbfe36e0e4bae35a65fa13c8da23673398dd7839cd87448fb25d2ba07d2b",
     "@reseed-labs/cli/executor-runner.ts": "1a6910c9de9ad05fd779060127b1d3a6cf7bda4308ee3c4b11aef7423e3bcc80",
     "@reseed-labs/cli/executor-transaction-adapter.ts": "be771624eac1bbd59de21bb4e2e248b7bad8b35470b99d4361142cf0324b216a",

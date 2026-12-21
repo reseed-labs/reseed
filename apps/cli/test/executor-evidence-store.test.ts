@@ -471,6 +471,20 @@ describe("filesystem executor evidence store", () => {
     }
   });
 
+  it("writes exactly the selected byte view without a Node Buffer requirement", () => {
+    const file = join(tempDir, "view.bin");
+    const fd = openSync(file, "w");
+    try {
+      const view = new Uint8Array([99, 0, 128, 255, 99]).subarray(1, 4);
+      writeAllSync(fd, view, (handle, bytes, offset, length, position) =>
+        writeSync(handle, bytes, offset, Math.min(1, length), position),
+      );
+    } finally {
+      closeSync(fd);
+    }
+    expect([...readFileSync(file)]).toEqual([0, 128, 255]);
+  });
+
   it("writeAllSync completes partial writes and fails closed on zero or throwing writers", () => {
     const partialPath = join(tempDir, "partial.bin");
     const fd = openSync(partialPath, "w");

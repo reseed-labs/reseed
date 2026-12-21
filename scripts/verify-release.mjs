@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { consumerInstallArgs } from "./release-lib.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const npm = process.env.npm_execpath;
@@ -26,8 +27,8 @@ try {
     const hash = createHash("sha256").update(await readFile(join(output, item.filename))).digest("hex");
     if (hash !== item.sha256) throw new Error("Archive checksum mismatch.");
   }
-  run([npm, "install", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund",
-    ...manifest.artifacts.map((item) => join(output, item.filename))], scratch);
+  const archives = manifest.artifacts.map((item) => join(output, item.filename));
+  run([npm, ...consumerInstallArgs(archives)], scratch);
   const license = await readFile(join(root, "LICENSE"), "utf8");
   if (!/^ +Copyright 2026 Reseed Labs\s*$/m.test(license)) throw new Error("Unconfirmed license attribution.");
   for (const item of manifest.artifacts) {
@@ -50,8 +51,15 @@ import { getExpectedPassphrase } from "@reseed-labs/stellar";
 if (typeof CLI_EXIT_CODES !== "object" || typeof validateAndBuildExecutionPlan !== "function" ||
     typeof getExpectedPassphrase !== "function") throw new Error("Unexpected package exports.");
 `);
-  run([join(root, "node_modules/typescript/bin/tsc"), "--strict", "--skipLibCheck",
-    "--module", "nodenext", "--moduleResolution", "nodenext", "--target", "es2022", "consumer.mts"], scratch);
+  // Keep ambient types from the workspace or a parent directory out of the consumer.
+  await writeFile(join(scratch, "tsconfig.json"), JSON.stringify({
+    compilerOptions: {
+      strict: true, skipLibCheck: false, noEmitOnError: true, types: [],
+      module: "NodeNext", moduleResolution: "NodeNext", target: "ES2022",
+    },
+    files: ["consumer.mts"],
+  }));
+  run([join(root, "node_modules/typescript/bin/tsc"), "--project", "tsconfig.json"], scratch);
   run([join(scratch, "consumer.mjs")], scratch);
   console.log("Release archives, isolated install, CLI and TypeScript consumer verified.");
 } finally {

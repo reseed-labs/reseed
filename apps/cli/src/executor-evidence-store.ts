@@ -204,12 +204,12 @@ function corruptError(reason: ExecutorEvidenceIntegrityReason | undefined): Exec
  * a writer error fails as `STORE_WRITE_FAILED` with a generic message.
  * Exported for direct testing of the partial-write loop.
  */
-export function writeAllSync(
+export function writeAllSync<T extends Uint8Array>(
   fd: number,
-  data: Buffer,
+  data: T,
   writeFn?: (
     fd: number,
-    buffer: Buffer,
+    buffer: T,
     offset: number,
     length: number,
     position: number | null,
