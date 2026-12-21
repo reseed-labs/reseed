@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { archiveName, WORKSPACES } from "./release-lib.mjs";
@@ -12,12 +12,41 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const readJson = async (file) => JSON.parse(await readFile(file, "utf8"));
 const repository = "reseed-labs/reseed";
+const predicate = "https://slsa.dev/provenance/v1";
 
 export function attestationArgs(file, commit) {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("Full approved source SHA required.");
   return ["attestation", "verify", file, "--repo", repository, "--deny-self-hosted-runners",
     "--signer-workflow", repository + "/.github/workflows/attest-candidate.yml", "--signer-digest", commit,
-    "--source-ref", "refs/heads/main", "--source-digest", commit, "--predicate-type", "https://slsa.dev/provenance/v1"];
+    "--source-ref", "refs/heads/main", "--source-digest", commit, "--predicate-type", predicate, "--format", "json"];
+}
+
+// https://cli.github.com/manual/gh_attestation_verify
+// The certificate carries GitHub's invocation identity. A workflow can choose
+// its own predicate fields, so a predicate URL cannot establish that identity.
+export function approvedInvocation(run) {
+  if (typeof run !== "string" || !/^[1-9][0-9]*$/.test(run)) throw new Error("Approved signing run ID required.");
+  return "https://github.com/" + repository + "/actions/runs/" + run + "/attempts/1";
+}
+
+export function requireCandidateStatement(results, invocation, expected) {
+  if (expected.size !== 6 || !Array.isArray(results)) throw new Error("Expected six signed candidate files.");
+  // Identical archives can have multiple valid attestations. One verified
+  // statement must cover this entire build, with no missing or extra files.
+  const matches = results.some((entry) => {
+    const result = entry?.verificationResult;
+    if (result?.signature?.certificate?.runInvocationURI !== invocation ||
+        result?.statement?.predicateType !== predicate) return false;
+    const subjects = result.statement.subject;
+    if (!Array.isArray(subjects) || subjects.length !== expected.size) return false;
+    const remaining = new Map(expected);
+    for (const subject of subjects) {
+      if (!remaining.has(subject?.name) || remaining.get(subject.name) !== subject.digest?.sha256) return false;
+      remaining.delete(subject.name);
+    }
+    return remaining.size === 0;
+  });
+  if (!matches) throw new Error("No complete candidate statement for the approved signing run and first attempt.");
 }
 
 async function exactFiles(directory, names) {
@@ -43,11 +72,13 @@ export function compareProof({ supplied, rebuilt, sbom, inventory, bytes, commit
 }
 
 async function main() {
-  const [packages, security, commit, mode, ...extra] = process.argv.slice(2);
+  const [packages, security, commit, mode, run, ...extra] = process.argv.slice(2);
   if (!packages || !security || !/^[a-f0-9]{40}$/.test(commit ?? "") ||
-      !["--unsigned", "--signed"].includes(mode) || extra.length || !process.env.npm_execpath) {
-    throw new Error("Use npm run security:review -- <packages> <security> <approved-source-sha> --signed|--unsigned");
+      !["--unsigned", "--signed"].includes(mode) || (mode === "--unsigned" && run !== undefined) ||
+      extra.length || !process.env.npm_execpath) {
+    throw new Error("Use npm run security:review -- <packages> <security> <approved-source-sha> (--signed <approved-run-id> | --unsigned)");
   }
+  const invocation = mode === "--signed" ? approvedInvocation(run) : undefined;
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
   if (git("rev-parse", "HEAD") !== commit || git("status", "--porcelain")) {
     throw new Error("A clean checkout at the approved source SHA is required.");
@@ -59,10 +90,15 @@ async function main() {
   const metadata = ["sbom.cdx.json", "build-inputs.json"];
   await exactFiles(archives, files);
   await exactFiles(proofs, metadata);
-  if (mode === "--signed") {
-    // https://cli.github.com/manual/gh_attestation_verify
-    for (const file of [...files.map((name) => join(archives, name)), ...metadata.map((name) => join(proofs, name))]) {
-      execFileSync("gh", attestationArgs(file, commit), { cwd: root, stdio: "inherit" });
+  if (invocation) {
+    const paths = [...files.map((name) => join(archives, name)), ...metadata.map((name) => join(proofs, name))];
+    const expected = new Map();
+    for (const file of paths) expected.set(basename(file), sha256(await readFile(file)));
+    for (const file of paths) {
+      const json = execFileSync("gh", attestationArgs(file, commit), {
+        cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"],
+      });
+      requireCandidateStatement(JSON.parse(json), invocation, expected);
     }
   }
   const scratch = await mkdtemp(join(tmpdir(), "reseed-detached-review-"));
@@ -76,7 +112,7 @@ async function main() {
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
-  console.log(mode === "--signed" ? "Verified six GitHub attestations and rebuilt candidate." :
+  console.log(invocation ? "Verified all six subjects and rebuilt candidate for " + invocation :
     "Verified rebuilt candidate only. No attestation verified.");
 }
 
