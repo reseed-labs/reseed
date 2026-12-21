@@ -102,13 +102,14 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PRODUCER: ${{ inputs.signed-run }}
           MANIFEST: ${{ inputs.expected-manifest }}
         run: |
           set -euo pipefail
           file=artifacts/approved/packages/release-manifest.json
           echo "$MANIFEST  $file" | sha256sum --check -
           jq -e '.version == "1.0.0" and (.artifacts | length == 3)' "$file" >/dev/null
-          npm run security:review -- artifacts/approved/packages artifacts/approved/security "$GITHUB_SHA" --signed
+          npm run security:review -- artifacts/approved/packages artifacts/approved/security "$GITHUB_SHA" --signed "$PRODUCER"
   stage:
     needs: review
     # A rerun of just this job must never reuse a previous review.

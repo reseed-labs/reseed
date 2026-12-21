@@ -18,7 +18,9 @@ test("npm staging stays inactive and only the protected, checkout-free job can r
   assert.equal(existsSync(new URL("../../workflows/npm-stage.yml", import.meta.url)), false);
   assert.equal(template.match(/id-token: write/g)?.length, 1);
   assert.doesNotMatch(review, /id-token: write|npm stage/);
-  assert.match(review, /npm run security:review .* "\$GITHUB_SHA" --signed/);
+  const verification = review.split("      - name: Require the authorized stable manifest")[1];
+  assert.ok(verification.includes("PRODUCER: ${{ inputs.signed-run }}"));
+  assert.match(verification, /npm run security:review .* "\$GITHUB_SHA" --signed "\$PRODUCER"/);
   assert.match(review, /artifact-ids: \$\{\{ steps.source.outputs.artifact-id \}\}/);
   assert.match(stage, /artifact-ids: \$\{\{ needs.review.outputs.artifact-id \}\}/);
   assert.equal(template.match(/digest-mismatch: error/g)?.length, 2);
