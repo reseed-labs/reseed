@@ -24,6 +24,30 @@ Review one concern per PR. Verify tests exercise the changed behavior, documenta
 
 Propose changes to phase scope or ordering in a tracking issue with the motivation, dependencies, risks and acceptance criteria. Record the owner's decision before updating the master roadmap. Changes to guardrails, CLI contracts, manifest schemas or evidence formats require an ADR before implementation. Preserve historical audits and record the actual branch, verification date and remaining limitations.
 
+### Independent review and past merges
+
+Before merging, compare the PR author's account with the intended merger. Stop if they match. A different authorized maintainer reviews the actual diff and merges only after the [required checks](release-readiness.md#pull-request-review) pass and discussions are resolved. Compare the SHA the reviewer examined with the current head. After a refresh, identify changes since review, rerun checks and ask the reviewer to confirm what they examined. A mergeable PR or a green check alone cannot establish independent judgment.
+
+If a past change was merged by its author, keep the original finding and dates. Have an independent reviewer inspect the exact landed change. The following example uses the historical squash of [#246](https://github.com/reseed-labs/reseed/pull/246). Start on current main in a fresh, full clone of `reseed-labs/reseed`. Check the PR, its final head and its merge commit against the [release record](https://github.com/reseed-labs/reseed/issues/252) before using the values. Use Node and [Git with local object checks](https://git-scm.com/docs/git).
+
+```bash
+set -eu
+git fetch --no-tags origin main:refs/remotes/origin/main
+git fetch --no-tags origin refs/pull/246/head
+parent=7e767aefaf0174e5a66e6476016a9e91a6e521c6
+head=28dc0df701c20a79ef763875bd0bcc772893d6a1
+landed=cfaf466b12303b9d8d3d7ef8724ec8be40a0a721
+test "$(git rev-parse FETCH_HEAD)" = "$head"
+node scripts/retrospective-diff.mjs "$parent" "$head" "$landed"
+```
+
+For another squash, replace the PR number and all three full SHAs. The script reads local Git objects, checks the single parent, main's first-parent history, ancestry of the final PR head and matching nonempty changes. It prints a diff command. Inspect and run that command to read the patch. The script cannot prove which PR supplied a SHA, who reviewed it or whether the code is safe. If the check fails or the PR was rebased or merged with multiple parents, stop and reconstruct the actual range from the repository history before reviewing.
+
+Record two separate entries in the tracking issue. One reply can cover several PRs if each has its own evidence.
+
+1. **Reviewer** — Give the UTC date, PR, actual parent and landed commit, your relationship to the change, files checked, commands and results, risks, findings and anything untested. State your judgment in your own words. Send suspected vulnerabilities through [private reporting](../SECURITY.md). Omit credentials, logs and journals.
+2. **Owner** — Link the dated finding, record the decision and unresolved risk, then link any correction and retest. Leave unresolved work open. A retrospective cannot provide approval before the original merge or authorize a release.
+
 ## Release procedure
 
 1. Review the [release checklist](release-readiness.md), changes since the previous release and migration notes.
