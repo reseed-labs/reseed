@@ -14,7 +14,13 @@ npm run release:pack -- --output /path/to/new-directory
 
 The manual [prepare workflow](../.github/workflows/prepare-release.yml) audits dependencies and runs `npm run release:check` before it packs the candidate. It verifies the SBOM and archive digests before upload. It has read-only repository access and no publication step. Use the source revision and checksums from the same build.
 
-The output directory must not exist. The release manifest records archive names and SHA-256 checksums. Verification installs the archives into a temporary consumer with a preference for the npm cache populated by `npm ci`, exercises the CLI and typechecks imports. The manual Prepare release archives workflow produces review artifacts.
+The output directory must not exist. The release manifest records archive names and SHA-256 checksums. Verification installs the archives into a temporary consumer with lifecycle scripts disabled, exercises the CLI and typechecks imports. The manual Prepare release archives workflow produces review artifacts.
+
+### If the consumer install reports ETARGET
+
+The workspace uses a lockfile. The temporary consumer resolves exact dependencies against your configured registry. Its [npm cache settings](https://docs.npmjs.com/cli/v11/using-npm/config/#prefer-online) request fresh metadata even when a cached version list looks current. Use a connection to your approved registry for this check.
+
+For example, if the missing package is the Stellar SDK, run `npm view @stellar/stellar-sdk@17.5.0 version --prefer-online --no-prefer-offline` in the same shell. Expect `17.5.0`. If it is missing, check the registry or mirror with its administrator. Keep the pin intact. If it is present, retry `npm run release:verify` and record the result. For persistent failures, share the commit, Node and npm versions, package name, requested version and error code only. Keep npm configuration, private registry URLs, credentials and raw logs private.
 
 Once a maintainer approves publication and registry ownership is verified, consumers can install `@reseed-labs/cli` or the version-matched SDK packages from the registry. Until then, install the three generated archives together. Node 22.12 or newer is required.
 
