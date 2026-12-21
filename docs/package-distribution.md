@@ -57,3 +57,7 @@ For separate evidence format upgrades, retain the original store and use the doc
 Publication, registry credentials and release tags require separate maintainer approval under the [release checklist](release-readiness.md).
 
 The [release contract guide](stable-release-candidate.md) describes the declaration and CLI snapshots used for stable review.
+
+## Proposed npm staging
+
+The [inactive template](../release/templates/npm-stage.yml) is for existing packages only. It rejects this review candidate. The [staging decision](adr/0020-npm-staging.md) covers first-use risks, owner decisions, signed inputs, dependency order and recovery. No npm publishing workflow is active.

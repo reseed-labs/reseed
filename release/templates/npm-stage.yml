@@ -1,0 +1,175 @@
+# INACTIVE. Activation and the first public registry operation need separate owner decisions.
+name: Stage one reviewed npm archive
+on:
+  workflow_dispatch:
+    inputs:
+      expected-sha:
+        description: Approved stable main commit
+        type: string
+        required: true
+      expected-manifest:
+        description: Approved SHA-256 of release-manifest.json
+        type: string
+        required: true
+      signed-run:
+        description: Successful attest-candidate run ID
+        type: string
+        required: true
+      package:
+        description: Existing npm package to stage for human review
+        type: choice
+        options: [stellar, core, cli]
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: reseed-npm-stage
+  cancel-in-progress: false
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.source.outputs.artifact-id }}
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
+    steps:
+      - id: source
+        name: Verify dispatch, signed producer and deployment protection
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED: ${{ inputs.expected-sha }}
+          PRODUCER: ${{ inputs.signed-run }}
+          MANIFEST: ${{ inputs.expected-manifest }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
+          [[ "$GITHUB_REPOSITORY" == reseed-labs/reseed && "$GITHUB_REF" == refs/heads/main ]] || exit 1
+          [[ "$GITHUB_REF_PROTECTED" == true && "$APPROVED" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$GITHUB_SHA" == "$APPROVED" && "$GITHUB_WORKFLOW_SHA" == "$APPROVED" ]] || exit 1
+          [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/npm-stage.yml@$GITHUB_REF" ]] || exit 1
+          [[ "$MANIFEST" =~ ^[0-9a-f]{64}$ && "$PRODUCER" =~ ^[1-9][0-9]*$ ]] || exit 1
+          [[ "$GITHUB_ACTOR_ID" =~ ^[1-9][0-9]*$ ]] || exit 1
+          repo="repos/$GITHUB_REPOSITORY"
+          environment="$repo/environments/reseed-npm"
+          gh api "$environment" | jq -e --arg actor "$GITHUB_ACTOR_ID" '
+            .name == "reseed-npm" and .can_admins_bypass == false and
+            .deployment_branch_policy.protected_branches == false and
+            .deployment_branch_policy.custom_branch_policies == true and
+            (.protection_rules | type == "array" and
+              (map(select(.type == "required_reviewers")) | length == 1 and
+                .[0].prevent_self_review == true and
+                (.[0].reviewers | type == "array" and any(.[];
+                  (.reviewer.id | type == "number" and . > 0 and . == floor) and
+                  (.type == "Team" or (.type == "User" and (.reviewer.id | tostring) != $actor))))))
+          ' >/dev/null
+          gh api "$environment/deployment-branch-policies" | jq -e '
+            .total_count == 1 and (.branch_policies | type == "array" and length == 1 and
+              .[0].type == "branch" and .[0].name == "main")
+          ' >/dev/null
+          run="$repo/actions/runs/$PRODUCER"
+          gh api "$run" | jq -e --arg sha "$APPROVED" --arg id "$PRODUCER" '
+            (.id | tostring) == $id and .run_attempt == 1 and .event == "workflow_dispatch" and
+            .path == ".github/workflows/attest-candidate.yml" and .status == "completed" and
+            .head_repository.full_name == "reseed-labs/reseed" and .head_branch == "main" and
+            .head_sha == $sha and .conclusion == "success"
+          ' >/dev/null
+          artifact=$(gh api "$run/artifacts" | jq -er --arg sha "$APPROVED" --arg id "$PRODUCER" '
+            select(.total_count == 1 and (.artifacts | type == "array" and length == 1)) |
+            .artifacts[0] | select(.name == "reviewed-candidate" and .expired == false and
+              (.workflow_run.id | tostring) == $id and .workflow_run.head_sha == $sha and
+              .workflow_run.head_branch == "main") | .id')
+          [[ "$artifact" =~ ^[1-9][0-9]*$ ]] || exit 1
+          echo "artifact-id=$artifact" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.13.0"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.source.outputs.artifact-id }}
+          run-id: ${{ inputs.signed-run }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: artifacts/approved
+      - run: npm ci
+      - name: Require the authorized stable manifest, six signed subjects and a matching rebuild
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST: ${{ inputs.expected-manifest }}
+        run: |
+          set -euo pipefail
+          file=artifacts/approved/packages/release-manifest.json
+          echo "$MANIFEST  $file" | sha256sum --check -
+          jq -e '.version == "1.0.0" and (.artifacts | length == 3)' "$file" >/dev/null
+          npm run security:review -- artifacts/approved/packages artifacts/approved/security "$GITHUB_SHA" --signed
+  stage:
+    needs: review
+    # A rerun of just this job must never reuse a previous review.
+    if: github.run_attempt == '1' && needs.review.outputs.artifact-id != ''
+    environment: reseed-npm
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "26.5.1"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.review.outputs.artifact-id }}
+          run-id: ${{ inputs.signed-run }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: candidate
+      - name: Check main again after approval
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/commits/main" | jq -e --arg sha "$GITHUB_SHA" '.sha == $sha' >/dev/null
+      - name: Stage one existing package for separate npm approval
+        shell: bash
+        env:
+          PACKAGE: ${{ inputs.package }}
+          MANIFEST: ${{ inputs.expected-manifest }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$MANIFEST" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          case "$PACKAGE" in stellar|core|cli) ;; *) exit 1 ;; esac
+          cd candidate/packages
+          echo "$MANIFEST  release-manifest.json" | sha256sum --check -
+          for pkg in stellar core cli; do
+            file="reseed-labs-$pkg-1.0.0.tgz"
+            [[ -f "$file" && ! -L "$file" ]] || exit 1
+            digest=$(jq -er --arg name "@reseed-labs/$pkg" --arg file "$file" '
+              select(.version == "1.0.0") | .artifacts[] |
+              select(.name == $name and .filename == $file and .version == "1.0.0") | .sha256
+            ' release-manifest.json)
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
+            echo "$digest  $file" | sha256sum --check -
+            # First-time staging makes a public placeholder. Never bootstrap via this workflow.
+            meta=$(curl -qfsS --max-time 20 "https://registry.npmjs.org/@reseed-labs%2f$pkg")
+            jq -e --arg name "@reseed-labs/$pkg" '
+              .name == $name and (.versions | type == "object" and length > 0)
+            ' <<< "$meta" >/dev/null
+            if [[ "$pkg" == "$PACKAGE" ]]; then
+              jq -e '.versions | has("1.0.0") | not' <<< "$meta" >/dev/null
+              break
+            fi
+            sri="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+            jq -e --arg sri "$sri" '.versions["1.0.0"].dist.integrity == $sri' <<< "$meta" >/dev/null
+          done
+          node -e 'const [major, minor] = process.argv[1].split(".").map(Number); if (!(major === 11 && minor >= 15)) process.exit(1)' "$(npm --version)"
+          npm stage publish "./$file" --ignore-scripts --registry=https://registry.npmjs.org/ --access public --provenance --tag latest
