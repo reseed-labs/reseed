@@ -126,6 +126,12 @@ test("attestation requires the exact trusted workflow and reviewed commit", asyn
   const [build, attest] = workflow.split("\n  attest:\n");
   assert.doesNotMatch(build, /id-token: write|attestations: write/);
   assert.match(build, /\.prevent_self_review == true/);
+  assert.ok(build.includes("artifact-id: ${{ steps.upload.outputs.artifact-id }}"));
+  assert.ok(attest.includes("if: github.run_attempt == '1' && needs.build.outputs.artifact-id != ''"));
+  assert.ok(attest.includes("artifact-ids: ${{ needs.build.outputs.artifact-id }}"));
+  assert.match(attest, /digest-mismatch: error/);
+  assert.match(attest, /push-to-registry: false/);
+  assert.match(attest, /create-storage-record: false/);
   assert.match(attest, /environment: reseed-provenance/);
   assert.match(attest, /actions\/attest@[0-9a-f]{40}/);
   assert.doesNotMatch(attest, /checkout@|run:|npm publish|contents: write/);
@@ -135,6 +141,6 @@ test("attestation requires the exact trusted workflow and reviewed commit", asyn
   assert.throws(() => attestationArgs("example", "main"), /SHA/);
   assert.deepEqual(attestationArgs("example", sha), ["attestation", "verify", "example", "--repo",
     "reseed-labs/reseed", "--deny-self-hosted-runners", "--signer-workflow",
-    "reseed-labs/reseed/.github/workflows/attest-candidate.yml", "--source-ref", "refs/heads/main",
+    "reseed-labs/reseed/.github/workflows/attest-candidate.yml", "--signer-digest", sha, "--source-ref", "refs/heads/main",
     "--source-digest", sha, "--predicate-type", "https://slsa.dev/provenance/v1"]);
 });
