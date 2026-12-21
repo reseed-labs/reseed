@@ -142,5 +142,42 @@ test("attestation requires the exact trusted workflow and reviewed commit", asyn
   assert.deepEqual(attestationArgs("example", sha), ["attestation", "verify", "example", "--repo",
     "reseed-labs/reseed", "--deny-self-hosted-runners", "--signer-workflow",
     "reseed-labs/reseed/.github/workflows/attest-candidate.yml", "--signer-digest", sha, "--source-ref", "refs/heads/main",
-    "--source-digest", sha, "--predicate-type", "https://slsa.dev/provenance/v1"]);
+    "--source-digest", sha, "--predicate-type", "https://slsa.dev/provenance/v1", "--format", "json"]);
+});
+
+test("signed review requires an independently supplied run ID and the first attempt", async () => {
+  const { approvedInvocation } = await import("./review-candidate.mjs");
+  assert.equal(approvedInvocation("12345678901"), "https://github.com/reseed-labs/reseed/actions/runs/12345678901/attempts/1");
+  for (const invalid of [undefined, null, 123, "", "0", "001", "-1", "1.2", "3/attempts/2", " 8", "9\n"]) {
+    assert.throws(() => approvedInvocation(invalid), /run ID/);
+  }
+});
+
+test("require one complete verified statement from the approved signing run", async () => {
+  const { approvedInvocation, requireCandidateStatement } = await import("./review-candidate.mjs");
+  const uri = approvedInvocation("42");
+  const names = ["cli.tgz", "core.tgz", "stellar.tgz", "release-manifest.json", "sbom.cdx.json", "build-inputs.json"];
+  const expected = new Map(names.map((name, i) => [name, String(i).repeat(64)]));
+  const subject = Array.from(expected, ([name, sha256]) => ({ name, digest: { sha256 } }));
+  // Synthetic CLI output only. No GitHub requests or real signatures.
+  const entry = (runInvocationURI, subjects = subject) => ({ verificationResult: {
+    signature: { certificate: { runInvocationURI } },
+    statement: { predicateType: "https://slsa.dev/provenance/v1", subject: subjects,
+      predicate: { runDetails: { metadata: { invocationId: uri } } } },
+  } });
+  const verify = (results) => requireCandidateStatement(results, uri, expected);
+  const other = entry(approvedInvocation("43"));
+  verify([other, entry(uri, [...subject].reverse())]);
+  const wrongType = entry(uri);
+  wrongType.verificationResult.statement.predicateType = "other";
+  for (const invalid of [
+    null, [], [null], [{}], [other], [wrongType], [entry(undefined)], [entry(uri + "0")],
+    [entry(uri.replace("/attempts/1", "/attempts/2"))], [entry(uri.replace("reseed-labs", "other"))],
+    [entry(uri, null)], [entry(uri, [...subject, subject[0]])],
+    [entry(uri, subject.slice(1)), entry(uri, subject.slice(0, 1))],
+    [entry(uri, [subject[1], ...subject.slice(1)])],
+    [entry(uri, [{ ...subject[0], name: "../cli.tgz" }, ...subject.slice(1)])],
+    [other, entry(uri, [{ ...subject[0], digest: subject[1].digest }, ...subject.slice(1)])],
+  ]) assert.throws(() => verify(invalid), /six signed|complete candidate/);
+  assert.throws(() => requireCandidateStatement([entry(uri, [])], uri, new Map()), /six signed/);
 });
