@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as stellar from "@reseed/stellar";
+import * as stellar from "@reseed-labs/stellar";
 import {
   buildClassicOperationsTransaction,
   deriveAccountPublicKey,
@@ -12,7 +12,7 @@ import {
   type SupportedNetwork,
   type TransactionExecutionResult,
   type TransactionObservationResult,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import {
   reconcileExecutionPlan,
   validateAndBuildExecutionPlan,
@@ -20,7 +20,7 @@ import {
   type ExecutorAttemptHistory,
   type LedgerStateReader,
   type ManifestAccountOptions,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
   createExecutorTransactionPortAdapter,
@@ -39,7 +39,7 @@ import {
   compareSignerHints,
   signerHintBytes,
 } from "../src/executor-transaction-adapter.js";
-import { computeDifferentialSetOptionsOperations } from "@reseed/core";
+import { computeDifferentialSetOptionsOperations } from "@reseed-labs/core";
 
 // Test-only values; never funded keys or production secrets.
 const TEST_ONLY_ROOT_SEED = "reseed-setoptions-execution-test-seed";

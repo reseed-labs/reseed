@@ -3,9 +3,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { validateAndBuildExecutionPlan } from "@reseed/core";
+import { validateAndBuildExecutionPlan } from "@reseed-labs/core";
 import { deriveKnownAddressMap, derivePredictedClaimableBalanceIds } from "../../apps/cli/src/seed-helpers.js";
-import { deriveAccountPublicKey, FriendbotClient, StellarRpcClient } from "@reseed/stellar";
+import { deriveAccountPublicKey, FriendbotClient, StellarRpcClient } from "@reseed-labs/stellar";
 import { expect, it } from "vitest";
 import { startDisposableQuickstart } from "./quickstart-harness.js";
 

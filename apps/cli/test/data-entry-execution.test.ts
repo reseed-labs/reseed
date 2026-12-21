@@ -7,12 +7,12 @@ import {
   getExpectedPassphrase,
   signTransactionInMemory,
   type DecodedAccountEntry,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import {
   reconcileExecutionPlan,
   validateAndBuildExecutionPlan,
   type LedgerStateReader,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createExecutorTransactionPortAdapter,

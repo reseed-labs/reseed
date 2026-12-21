@@ -110,7 +110,7 @@ export interface StellarRpcClientOptions {
  * Minimal structural subset of `@stellar/stellar-sdk` `rpc.Server` used by
  * {@link StellarRpcClient}, enabling dependency-injected unit tests without network calls.
  *
- * Kept out of the public `@reseed/stellar` barrel export so `@stellar/stellar-sdk`
+ * Kept out of the public `@reseed-labs/stellar` barrel export so `@stellar/stellar-sdk`
  * types never leak across the workspace boundary.
  */
 export interface RpcServerAdapter {

@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { isSupportedNetworkName, type SupportedNetwork } from "@reseed/stellar";
+import { isSupportedNetworkName, type SupportedNetwork } from "@reseed-labs/stellar";
 import { CLI_EXIT_CODES } from "./exit-codes.js";
 import { CliOperationError } from "./io.js";
 

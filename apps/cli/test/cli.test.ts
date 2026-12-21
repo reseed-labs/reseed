@@ -12,7 +12,7 @@ import {
   type DecodedAccountEntry,
   type FriendbotFundingResult,
   type TransactionObservationResult,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CLI_EXIT_CODES,
@@ -152,7 +152,7 @@ function accountEntry(accountId: string): DecodedAccountEntry {
   };
 }
 
-describe("@reseed/cli commands, exit codes, and security", () => {
+describe("@reseed-labs/cli commands, exit codes, and security", () => {
   it("handles help, version, and rejects invalid CLI arguments cleanly with exit code 2", async () => {
     const helpCap = captureIo();
     expect(await runCli(["--help"], helpCap.io)).toBe(CLI_EXIT_CODES.SUCCESS);

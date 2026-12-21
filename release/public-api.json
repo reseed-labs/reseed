@@ -1,5 +1,5 @@
 {
-  "@reseed/stellar": [
+  "@reseed-labs/stellar": [
     "BaseTransactionBuildOptions",
     "BuildBumpSequenceTxInput",
     "BuildChangeTrustTxInput",
@@ -201,7 +201,7 @@
     "verifySponsorshipEvidence",
     "verifySponsorshipRevocationEvidence"
   ],
-  "@reseed/core": [
+  "@reseed-labs/core": [
     "AccountOptionsPlanStep",
     "AccountPlanStep",
     "AssetPlanStep",
@@ -399,7 +399,7 @@
     "validateAttemptHistory",
     "validateManifestSchema"
   ],
-  "@reseed/cli": [
+  "@reseed-labs/cli": [
     "BuiltUnsignedStepOutput",
     "CLI_EXIT_CODES",
     "CLI_PACKAGE_BOUNDARY",

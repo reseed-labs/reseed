@@ -1,4 +1,4 @@
-import { deriveAccountPublicKey, type DecodedAccountEntry } from "@reseed/stellar";
+import { deriveAccountPublicKey, type DecodedAccountEntry } from "@reseed-labs/stellar";
 import { describe, expect, it } from "vitest";
 import {
   evaluateLedgerAuthorization,

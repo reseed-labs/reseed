@@ -2,7 +2,7 @@ import {
   deriveAccountPublicKey,
   getExpectedPassphrase,
   type DecodedAccountEntry,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { describe, expect, it, vi } from "vitest";
 import {
   reconcileExecutionPlan,

@@ -8,7 +8,7 @@ import {
   buildTrustlineLedgerKeyBase64,
   parseStellarAmountString,
   type SupportedNetwork,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import {
   ManifestValidationError,
   createDiagnostic,
@@ -56,7 +56,7 @@ const SIGNED_PAYLOAD_VERSION_BYTE = 15 << 3;
 const MAX_HOME_DOMAIN_BYTES = 32;
 
 // Valid StrKey Ed25519 public key used strictly as a local dummy account ID when
-// validating asset codes via `@reseed/stellar`'s issued-asset guard.
+// validating asset codes via `@reseed-labs/stellar`'s issued-asset guard.
 const DUMMY_FORMAT_VALID_ISSUER = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 
 const V1_KEYS = new Set([

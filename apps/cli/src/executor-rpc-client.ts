@@ -3,7 +3,7 @@
  * (P2-3). This leaf module exists to avoid a type-level dependency cycle:
  * `executor-composition.ts` imports the transaction adapter, so the
  * shared client type must live in neither of them. It imports only
- * public types from `@reseed/stellar`.
+ * public types from `@reseed-labs/stellar`.
  *
  * The shape is the exact intersection the adapter and composition need:
  * the adapter's `rpcClient` dependency (network/passphrase verification,
@@ -27,7 +27,7 @@ import type {
   SupportedNetwork,
   TransactionExecutionResult,
   TransactionObservationResult,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 
 export interface ExecutorRpcClient {
   readonly config: { readonly name: SupportedNetwork };

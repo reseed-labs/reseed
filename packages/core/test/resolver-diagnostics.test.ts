@@ -1,4 +1,4 @@
-import { deriveAccountPublicKey } from "@reseed/stellar";
+import { deriveAccountPublicKey } from "@reseed-labs/stellar";
 import { describe, expect, it } from "vitest";
 import type { ManifestDiagnostic } from "../src/errors.js";
 import { resolveManifestReferences } from "../src/index.js";

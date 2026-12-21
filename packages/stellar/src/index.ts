@@ -1,12 +1,12 @@
 /**
- * `@reseed/stellar` — Sole `@stellar/stellar-sdk` encapsulation boundary.
+ * `@reseed-labs/stellar` — Sole `@stellar/stellar-sdk` encapsulation boundary.
  *
  * Per AGENTS.md:
  * - Supported networks: `quickstart`, `testnet`, and `futurenet` only.
  * - Mainnet passphrase is refused.
  * - Stellar RPC only; no Horizon dependency and no RPC JSON views.
  */
-export const STELLAR_PACKAGE_BOUNDARY = "@reseed/stellar" as const;
+export const STELLAR_PACKAGE_BOUNDARY = "@reseed-labs/stellar" as const;
 
 export { bindHistoricalOfferIdentity, bindOfferEvidence, type OfferEvidenceInput } from "./offer-evidence.js";
 export {

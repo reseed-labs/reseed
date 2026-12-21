@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { validateAttemptHistory, type ExecutionPlan, type ExecutorAttemptHistory } from "@reseed/core";
+import { validateAttemptHistory, type ExecutionPlan, type ExecutorAttemptHistory } from "@reseed-labs/core";
 import { decodeOfferResultBase64, verifySponsorshipRevocationEvidence, type SponsorshipTarget,
-  type TransactionObservationResult } from "@reseed/stellar";
+  type TransactionObservationResult } from "@reseed-labs/stellar";
 import { toSetOptionsSignerInput } from "./seed-helpers.js";
 import type { SponsorshipExecutionEvidence } from "./sponsorship-evidence.js";
 

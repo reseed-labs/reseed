@@ -1,6 +1,6 @@
 # Reseed Manifest Specification (v1 and v2)
 
-This document specifies the declarative JSON manifest format implemented by `@reseed/core` ([manifest.ts](../packages/core/src/manifest.ts), [schema.ts](../packages/core/src/schema.ts), [resolver.ts](../packages/core/src/resolver.ts), and [planner.ts](../packages/core/src/planner.ts)).
+This document specifies the declarative JSON manifest format implemented by `@reseed-labs/core` ([manifest.ts](../packages/core/src/manifest.ts), [schema.ts](../packages/core/src/schema.ts), [resolver.ts](../packages/core/src/resolver.ts), and [planner.ts](../packages/core/src/planner.ts)).
 
 ---
 
@@ -64,11 +64,11 @@ All resource `alias` fields (and resource references) must satisfy:
 
 ### 4.1 `seed` (Test-Only Root Entropy)
 
-Used with deterministic HKDF-SHA256 derivation (`reseed-kdf-v1` inside `@reseed/stellar`) for `accounts[]` with `source: "derived"`. Both variants require literal `testOnly: true` (`false` or omitted fails validation):
+Used with deterministic HKDF-SHA256 derivation (`reseed-kdf-v1` inside `@reseed-labs/stellar`) for `accounts[]` with `source: "derived"`. Both variants require literal `testOnly: true` (`false` or omitted fails validation):
 
 1. **`mode: "env"` (recommended):**
    - `mode`: `"env"`
-   - `envVar`: string matching `^[A-Z][A-Z0-9_]{0,63}$` (environment variable read only at CLI execution time for `verify` / `apply` / `seed`, never by `@reseed/core`).
+   - `envVar`: string matching `^[A-Z][A-Z0-9_]{0,63}$` (environment variable read only at CLI execution time for `verify` / `apply` / `seed`, never by `@reseed-labs/core`).
    - `testOnly`: literal boolean `true`
 2. **`mode: "inlineTestSeed"`:**
    - `mode`: `"inlineTestSeed"`
@@ -320,11 +320,11 @@ Produces deterministic schema diagnostics (`UNSUPPORTED_VERSION`, `MAINNET_REFUS
 ## 7. Security Considerations & Current Limitations
 
 - **Secret hygiene:** Diagnostics and error constructors sanitize all output with `sanitizeErrorMessage`, stripping Stellar `S...` keys, Bearer tokens, URL credentials, and URL query strings.
-- **No floating-point money math:** Amounts and limits validate exact base-10 decimals and convert using `BigInt` stroops inside `@reseed/core` and `@reseed/stellar`.
+- **No floating-point money math:** Amounts and limits validate exact base-10 decimals and convert using `BigInt` stroops inside `@reseed-labs/core` and `@reseed-labs/stellar`.
 - **Execution limitations (current Phase 2 boundary):**
   - `payments[]` cannot be verified from Ledger-as-Truth `getAccountEntry` / `getTrustlineEntry` balances alone and are classified conservatively as `unknown` (`PAYMENT_UNVERIFIABLE`) during reconciliation. Live payment execution additionally requires explicit `--allow-payments`; payment steps remain canonically `unknown` even after execution, with ADR-0007 D6.4 evidence-based discharge applying only to checkpoint promotion.
   - `account.options.inflationDest` drift comparison is implemented against the decoded entry field (ADR-0010 D1); it remains `unknown` (`UNOBSERVABLE_INFLATION_DEST`) only when the target alias cannot be resolved to a public key (e.g. env-seed derived account without a root seed). Differential `setOptions` planning and multi-signer execution land in later Phase 8 PRs (ADR-0010 D3/D5); until then, options execution keeps its existing single-request-per-signer behavior.
-  - Transaction signing and RPC submission are implemented in `@reseed/stellar` and executed by the CLI (`reseed apply`, canonical; `reseed seed`, deprecated alias) under ADR-0007 safety rules (intent-first durable evidence, at-most-once submission, no automatic resubmission). `@reseed/core` itself remains pure and never signs or submits. SAC deployment and multi-request steps are unsupported in live execution (exit `7`); custom smart contract (`.wasm`) deployment, Horizon APIs, and mainnet support remain excluded.
+  - Transaction signing and RPC submission are implemented in `@reseed-labs/stellar` and executed by the CLI (`reseed apply`, canonical; `reseed seed`, deprecated alias) under ADR-0007 safety rules (intent-first durable evidence, at-most-once submission, no automatic resubmission). `@reseed-labs/core` itself remains pure and never signs or submits. SAC deployment and multi-request steps are unsupported in live execution (exit `7`); custom smart contract (`.wasm`) deployment, Horizon APIs, and mainnet support remain excluded.
 
 ---
 

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { deriveAccountPublicKey, deriveLiquidityPoolIdentity, FriendbotClient, StellarRpcClient } from "@reseed/stellar";
+import { deriveAccountPublicKey, deriveLiquidityPoolIdentity, FriendbotClient, StellarRpcClient } from "@reseed-labs/stellar";
 import { expect, it } from "vitest";
 import { startDisposableQuickstart } from "./quickstart-harness.js";
 

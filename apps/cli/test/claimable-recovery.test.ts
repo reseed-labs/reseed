@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   deriveAttemptId, reconcileExecutionPlan, validateAndBuildExecutionPlan,
   type ExecutorAttemptHistory, type ReconciledPlanStep,
-} from "@reseed/core";
-import { buildCreateClaimableBalanceTransaction, deriveAccountPublicKey, getExpectedPassphrase } from "@reseed/stellar";
+} from "@reseed-labs/core";
+import { buildCreateClaimableBalanceTransaction, deriveAccountPublicKey, getExpectedPassphrase } from "@reseed-labs/stellar";
 import { recoverClaimableBalanceIds } from "../src/claimable-evidence.js";
 import { mapExecutionStepToRequests } from "../src/execution-requests.js";
 import { deriveNonPaymentAttemptIdentity } from "../src/executor-transaction-adapter.js";

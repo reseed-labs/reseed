@@ -9,14 +9,14 @@ import {
   type SubmitSignedTransactionInput,
   type TransactionExecutionResult,
   type TransactionObservationResult,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import {
   reconcileExecutionPlan,
   validateAndBuildExecutionPlan,
   validateAttemptHistory,
   type ExecutorAttemptHistory,
   type LedgerStateReader,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import { describe, expect, it, vi } from "vitest";
 import {
   createExecutorTransactionPortAdapter,

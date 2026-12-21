@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
-import { deriveAccountPublicKey, FriendbotClient, StellarRpcClient } from "@reseed/stellar";
+import { deriveAccountPublicKey, FriendbotClient, StellarRpcClient } from "@reseed-labs/stellar";
 
 // Local disposable Quickstart only. Never take a network or remote URL as input.
 const port = Number(process.argv[2] ?? "8000");

@@ -1,5 +1,5 @@
-import type { LedgerCheckpoint } from "@reseed/core";
-import { getExpectedPassphrase } from "@reseed/stellar";
+import type { LedgerCheckpoint } from "@reseed-labs/core";
+import { getExpectedPassphrase } from "@reseed-labs/stellar";
 import {
   mkdir,
   mkdtemp,
