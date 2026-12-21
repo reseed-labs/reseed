@@ -20,6 +20,7 @@ See the [Phase 1–20 engineering audit](roadmap/audits/phase-1-20/README.md) fo
 
 ## Contribute
 
+- [Developer trial and feedback](external-developer-trial.md)
 - [Architecture](architecture.md)
 - [Contributing](../CONTRIBUTING.md)
 - [Security reporting](../SECURITY.md)
