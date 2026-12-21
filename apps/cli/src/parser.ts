@@ -48,10 +48,14 @@ export const CLI_USAGE_TEXT = `Reseed CLI (${CLI_VERSION}) — Deterministic, RP
 Usage:
   reseed <command> [options] <manifest.json>
   reseed <command> --manifest <manifest.json> [options]
+  reseed init <new-directory> --network <name> [--json]
+  reseed doctor [--network <name> --rpc-url <url>] [--json]
+  reseed inspect --network <name> --evidence-store <path> [--json]
+  reseed recover --network <name> --evidence-store <path> (--dry-run | --migrate | --resolve --rpc-url <url>) [--json]
 
 Commands:
   init        Create a new project directory with --network
-  diff        Compare a manifest or profile with --compare <manifest>
+  diff        Compare plans using exactly one of --compare or --compare-profile
   status      Read live ledger status without changing it
   export      Export the resolved manifest to stdout
   doctor      Check runtime and optionally the selected RPC network
@@ -66,19 +70,20 @@ Commands:
 
 Options:
   -m, --manifest <path>          Path to manifest JSON file
-      --json                     Emit machine-readable JSON output to stdout
+      --json                     Emit command results as JSON (help and version remain plain text)
       --profile <name>           Select an explicit project profile
-      --compare <manifest>       Compare a second standalone manifest
+      --compare <manifest>       Compare a second standalone manifest (plan or diff)
+      --compare-profile <name>   Compare another profile in the same project (diff only)
       --report <new-file>        Write a structured execution report (apply/seed)
       --rpc-url <url>            Override Stellar RPC endpoint URL
       --friendbot-url <url>      Override Friendbot faucet endpoint URL (apply/seed only)
       --checkpoint <path>        Prior LedgerCheckpoint JSON file for reset detection
       --write-checkpoint <path>  Save observed LedgerCheckpoint JSON (apply/seed/verify)
-      --dry-run                  Preview execution reconciliation & unsigned XDR without Friendbot calls (apply/seed)
+      --dry-run                  Preview apply/seed without funding or submission, or inspect recovery
       --allow-payments           Explicitly authorize payment execution (apply/seed only; ADR-0007 D3.1)
       --accept-reset             Accept a detected network reset and recover against live RPC (apply/seed live only; requires --checkpoint; ADR-0007 D5.2)
-      --evidence-store <path>    Executor evidence store (verify/apply/seed; required for live execution)
-      --network <name>           Explicit network for inspect/recover
+      --evidence-store <path>    Required for live apply/seed and inspect/recover, optional for status/verify
+      --network <name>           Select a network for init, doctor, inspect or recover
       --migrate                  Atomically migrate evidence format (recover only)
       --resolve                  Record proven RPC outcomes without submitting (recover only)
       --export                   Include validated public evidence in JSON (inspect only)

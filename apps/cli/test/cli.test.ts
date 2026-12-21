@@ -153,6 +153,21 @@ function accountEntry(accountId: string): DecodedAccountEntry {
 }
 
 describe("@reseed-labs/cli commands, exit codes, and security", () => {
+  it("documents both comparison targets and keeps help and version plain text with --json", async () => {
+    const help = captureIo();
+    expect(await runCli(["--help", "--json"], help.io)).toBe(CLI_EXIT_CODES.SUCCESS);
+    const text = help.stdoutLines.join("\n");
+    expect(text).toContain("--compare-profile <name>");
+    expect(text).toMatch(/--compare <manifest>.*plan.*diff/);
+    expect(text).toContain("reseed recover");
+    expect(help.stderrLines).toEqual([]);
+    const version = captureIo();
+    expect(await runCli(["--version", "--json"], version.io)).toBe(CLI_EXIT_CODES.SUCCESS);
+    const pkg = JSON.parse(await readFile("package.json", "utf8")) as { version: string };
+    expect(version.stdoutLines).toEqual([pkg.version]);
+    expect(version.stderrLines).toEqual([]);
+  });
+
   it("handles help, version, and rejects invalid CLI arguments cleanly with exit code 2", async () => {
     const helpCap = captureIo();
     expect(await runCli(["--help"], helpCap.io)).toBe(CLI_EXIT_CODES.SUCCESS);
