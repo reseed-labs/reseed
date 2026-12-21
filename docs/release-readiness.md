@@ -39,6 +39,7 @@ The [historical release assessment](roadmap/audits/phase-1-20/12-release-readine
 
 - [ ] Explicit maintainer approval recorded on the release issue or pull request before any tag or publication step.
 - [ ] No self-merge: the releasing change is reviewed and merged by a maintainer.
+- [ ] Check the release record for earlier author merges. Preserve the original findings and link the [independent retrospective and owner response](maintainer-guide.md#independent-review-and-past-merges) for each affected change, including unresolved risks and retests.
 
 ## 2. Maintenance procedures
 

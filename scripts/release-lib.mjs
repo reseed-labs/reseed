@@ -23,6 +23,11 @@ export function archiveName(workspace, version) {
   return workspace.name.slice(1).replace("/", "-") + "-" + version + ".tgz";
 }
 
+export function consumerInstallArgs(archives) {
+  // A locked workspace install can succeed while cached registry metadata omits a pinned version.
+  return ["install", "--no-prefer-offline", "--prefer-online", "--ignore-scripts", "--no-audit", "--no-fund", ...archives];
+}
+
 function assertDependency(name, dependency, version) {
   if (name.startsWith("@reseed/") || /^npm:@reseed(-labs)?\//.test(dependency)) {
     throw new Error("Unexpected legacy or aliased Reseed dependency.");
