@@ -14,6 +14,8 @@ After building, run `npm run release:contract`. For an intentional change, revie
 
 ## Verification
 
+`npm run release:verify` installs all three archives into a temporary TypeScript project. It checks the declarations with strict NodeNext resolution, library checking enabled and no automatically loaded ambient type packages. This catches undeclared type dependencies even when the workspace has Node types installed. The evidence writer accepts a byte view, including a Node Buffer. The package entry points and the stored evidence format are unchanged.
+
 Run `npm ci` in a clean checkout, then `npm run release:check`. This runs the core checks, example and documentation checks, release tests, API and contract checks, isolated archive installation and security unit tests. Also run the following in a clean output location.
 
 ```bash

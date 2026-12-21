@@ -51,8 +51,15 @@ import { getExpectedPassphrase } from "@reseed-labs/stellar";
 if (typeof CLI_EXIT_CODES !== "object" || typeof validateAndBuildExecutionPlan !== "function" ||
     typeof getExpectedPassphrase !== "function") throw new Error("Unexpected package exports.");
 `);
-  run([join(root, "node_modules/typescript/bin/tsc"), "--strict", "--skipLibCheck",
-    "--module", "nodenext", "--moduleResolution", "nodenext", "--target", "es2022", "consumer.mts"], scratch);
+  // Keep ambient types from the workspace or a parent directory out of the consumer.
+  await writeFile(join(scratch, "tsconfig.json"), JSON.stringify({
+    compilerOptions: {
+      strict: true, skipLibCheck: false, noEmitOnError: true, types: [],
+      module: "NodeNext", moduleResolution: "NodeNext", target: "ES2022",
+    },
+    files: ["consumer.mts"],
+  }));
+  run([join(root, "node_modules/typescript/bin/tsc"), "--project", "tsconfig.json"], scratch);
   run([join(scratch, "consumer.mjs")], scratch);
   console.log("Release archives, isolated install, CLI and TypeScript consumer verified.");
 } finally {
