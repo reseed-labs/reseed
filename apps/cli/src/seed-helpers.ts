@@ -2,7 +2,7 @@ import {
   assessSetOptionsSafety,
   computeDifferentialSetOptionsOperations,
   downstreamAuthorizationRequirements,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import type {
   DifferentialSetOptionsOperation,
   ExecutionPlan,
@@ -13,7 +13,7 @@ import type {
   PlanDiagnostic,
   ReconciliationReport,
   ResetDetectionResult,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import {
   InvalidInputError,
   MainnetRefusedError,
@@ -43,7 +43,7 @@ import {
   type RpcSourceAccountProvider,
   type SetOptionsSignerInput,
   type UnsignedTransactionResult,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 
 export type UnsignedBuildErrorCode = "VALIDATION_ERROR" | "RPC_ERROR" | "BUILDER_ERROR";
 
@@ -283,7 +283,7 @@ export function adaptMultiOperationResult(
 }
 
 /**
- * Attempts to construct unsigned Phase 1 transactions via `@reseed/stellar`
+ * Attempts to construct unsigned Phase 1 transactions via `@reseed-labs/stellar`
  * for pending non-Friendbot actions in the reconciliation report. Never signs
  * or submits transactions (`signed: false`, `submitted: false`).
  */

@@ -2,8 +2,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deriveAttemptId, type TransactionAttemptEvidence } from "@reseed/core";
-import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed/stellar";
+import { deriveAttemptId, type TransactionAttemptEvidence } from "@reseed-labs/core";
+import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed-labs/stellar";
 import { runCli, type CliRpcClient } from "../src/cli.js";
 import { createFilesystemExecutorEvidenceStore } from "../src/executor-evidence-store.js";
 

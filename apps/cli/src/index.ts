@@ -1,12 +1,12 @@
-import { CORE_PACKAGE_BOUNDARY } from "@reseed/core";
+import { CORE_PACKAGE_BOUNDARY } from "@reseed-labs/core";
 
 /**
- * Package boundary identifier for `@reseed/cli`.
+ * Package boundary identifier for `@reseed-labs/cli`.
  *
  * Must never import `@stellar/stellar-sdk` directly.
  */
 export const CLI_PACKAGE_BOUNDARY = {
-  package: "@reseed/cli",
+  package: "@reseed-labs/cli",
   coreBoundary: CORE_PACKAGE_BOUNDARY,
 } as const;
 

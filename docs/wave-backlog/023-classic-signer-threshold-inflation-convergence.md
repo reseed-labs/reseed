@@ -1,7 +1,7 @@
 # 023: Complete Signer Rotation, Threshold Ordering & `inflationDest` Drift Convergence (Post-P2-3)
 
 ## Goal / why it matters
-P2-1 completed `AccountEntry.inflationDest` decoding in `@reseed/stellar` (`DecodedAccountEntry.inflationDest: string | null`), yet [packages/core/src/reconciler.ts](../../packages/core/src/reconciler.ts) still intentionally treats `account.options.inflationDest` as `UNOBSERVABLE_INFLATION_DEST` (`unknown`). Additionally, applying multi-signer + threshold + `masterWeight: 0` updates safely requires ordering signer additions **before** lowering `masterWeight` or raising thresholds so an account never locks itself out mid-execution. Completing this after P2-3 merges enables full classic `accountOptions` convergence.
+P2-1 completed `AccountEntry.inflationDest` decoding in `@reseed-labs/stellar` (`DecodedAccountEntry.inflationDest: string | null`), yet [packages/core/src/reconciler.ts](../../packages/core/src/reconciler.ts) still intentionally treats `account.options.inflationDest` as `UNOBSERVABLE_INFLATION_DEST` (`unknown`). Additionally, applying multi-signer + threshold + `masterWeight: 0` updates safely requires ordering signer additions **before** lowering `masterWeight` or raising thresholds so an account never locks itself out mid-execution. Completing this after P2-3 merges enables full classic `accountOptions` convergence.
 
 ## Context (links to ADRs, docs, source files)
 - Existing reconciler (untouched during P2-1/P2-2): [packages/core/src/reconciler.ts](../../packages/core/src/reconciler.ts) (`evaluateAccountOptions`, `UNOBSERVABLE_INFLATION_DEST`)

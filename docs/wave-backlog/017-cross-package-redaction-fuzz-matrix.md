@@ -1,7 +1,7 @@
 # 017: Add Cross-Package Secret Redaction Matrix Tests (`core`, `stellar`, `cli`)
 
 ## Goal / why it matters
-Secret hygiene across Reseed depends on defense-in-depth at three independent boundaries (`@reseed/stellar`, `@reseed/core`, and `@reseed/cli`), yet existing redaction tests live scattered across individual feature specs. Adding focused redaction-matrix suites across all three workspaces systematically tests URL-encoded secrets, multi-token strings, `inlineTestSeed` rejection paths, and JSON error payloads offline.
+Secret hygiene across Reseed depends on defense-in-depth at three independent boundaries (`@reseed-labs/stellar`, `@reseed-labs/core`, and `@reseed-labs/cli`), yet existing redaction tests live scattered across individual feature specs. Adding focused redaction-matrix suites across all three workspaces systematically tests URL-encoded secrets, multi-token strings, `inlineTestSeed` rejection paths, and JSON error payloads offline.
 
 ## Context (links to ADRs, docs, source files)
 - Sanitizer & error classes: [packages/stellar/src/errors.ts](../../packages/stellar/src/errors.ts), [packages/core/src/errors.ts](../../packages/core/src/errors.ts), [apps/cli/src/io.ts](../../apps/cli/src/io.ts)

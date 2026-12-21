@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getExpectedPassphrase, type DecodedAccountEntry } from "@reseed/stellar";
+import { getExpectedPassphrase, type DecodedAccountEntry } from "@reseed-labs/stellar";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CLI_EXIT_CODES,
@@ -193,7 +193,7 @@ interface DryRunPaymentOutput {
   diagnostics: { code: string }[];
 }
 
-describe("explicit payment authorization boundaries in @reseed/cli", () => {
+describe("explicit payment authorization boundaries in @reseed-labs/cli", () => {
   it("live apply/seed without --allow-payments exit 5, never sign or submit, and write no evidence", async () => {
     const dir = await makeTempDir();
     const manifestPath = await writePaymentManifest(dir);

@@ -1,4 +1,4 @@
-import { deriveAccountPublicKey } from "@reseed/stellar";
+import { deriveAccountPublicKey } from "@reseed-labs/stellar";
 import {
   ManifestValidationError,
   createDiagnostic,

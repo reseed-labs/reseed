@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { promisify } from "node:util";
-import { deriveAccountPublicKey, FriendbotClient, StellarRpcClient, type RpcHealth, type RpcLatestLedger } from "@reseed/stellar";
+import { deriveAccountPublicKey, FriendbotClient, StellarRpcClient, type RpcHealth, type RpcLatestLedger } from "@reseed-labs/stellar";
 
 const execFileAsync = promisify(execFile);
 

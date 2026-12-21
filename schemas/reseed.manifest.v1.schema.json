@@ -27,7 +27,7 @@
             "envVar": {
               "type": "string",
               "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
-              "description": "Name of the environment variable the CLI reads at execution time. @reseed/core never reads it."
+              "description": "Name of the environment variable the CLI reads at execution time. @reseed-labs/core never reads it."
             },
             "testOnly": { "const": true }
           }

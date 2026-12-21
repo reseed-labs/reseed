@@ -1,4 +1,4 @@
-import { deriveAccountPublicKey } from "@reseed/stellar";
+import { deriveAccountPublicKey } from "@reseed-labs/stellar";
 import { describe, expect, it } from "vitest";
 import {
   CORE_PACKAGE_BOUNDARY,
@@ -13,7 +13,7 @@ import {
 // Test-only root entropy string (from ADR 0001 §3.2). Never use in production.
 const TEST_ONLY_ROOT_SEED = "reseed-test-only-seed-vector-do-not-use-in-prod";
 
-// Test-only derived public keys generated cleanly through @reseed/stellar (no SDK import).
+// Test-only derived public keys generated cleanly through @reseed-labs/stellar (no SDK import).
 const TEST_PK_A = deriveAccountPublicKey({
   rootSeed: TEST_ONLY_ROOT_SEED,
   network: "quickstart",
@@ -123,7 +123,7 @@ function buildFullValidManifest() {
 
 describe("packages/core manifest schema & validation", () => {
   it("validates and resolves a valid minimal manifest", () => {
-    expect(CORE_PACKAGE_BOUNDARY.package).toBe("@reseed/core");
+    expect(CORE_PACKAGE_BOUNDARY.package).toBe("@reseed-labs/core");
 
     const minimal = {
       version: RESEED_MANIFEST_VERSION,

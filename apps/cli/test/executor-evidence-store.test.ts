@@ -14,14 +14,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed/stellar";
+import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed-labs/stellar";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   deriveAttemptId,
   transitionAttempt,
   type ExecutorAttemptHistory,
   type TransactionAttemptEvidence,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import {
   createFilesystemExecutorEvidenceStore,
   ExecutorEvidenceStoreError,

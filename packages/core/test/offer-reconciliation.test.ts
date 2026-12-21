@@ -1,4 +1,4 @@
-import { deriveAccountPublicKey, getExpectedPassphrase, type DecodedOfferEntry, type DecodedOfferResult } from "@reseed/stellar";
+import { deriveAccountPublicKey, getExpectedPassphrase, type DecodedOfferEntry, type DecodedOfferResult } from "@reseed-labs/stellar";
 import { describe, expect, it, vi } from "vitest";
 import { reconcileExecutionPlan, validateAndBuildExecutionPlan, type LedgerStateReader } from "../src/index.js";
 

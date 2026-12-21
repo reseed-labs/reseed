@@ -1,6 +1,6 @@
 # Package distribution
 
-Reseed prepares three version-aligned archives for `@reseed/stellar`, `@reseed/core` and `@reseed/cli`. Source workspace packages remain private. The preparation script stages publishable copies with JavaScript, declarations, source maps, sources, licenses and package-specific READMEs. It never publishes.
+Reseed prepares three version-aligned archives for `@reseed-labs/stellar`, `@reseed-labs/core` and `@reseed-labs/cli`. Source workspace packages remain private. The preparation script stages publishable copies with JavaScript, declarations, source maps, sources, licenses and package-specific READMEs. It never publishes.
 
 ## Verify and prepare
 
@@ -16,7 +16,7 @@ The manual [prepare workflow](../.github/workflows/prepare-release.yml) audits d
 
 The output directory must not exist. The release manifest records archive names and SHA-256 checksums. Verification installs the archives into a temporary consumer with a preference for the npm cache populated by `npm ci`, exercises the CLI and typechecks imports. The manual Prepare release archives workflow produces review artifacts.
 
-Once a maintainer approves publication and registry ownership is verified, consumers can install `@reseed/cli` or the version-matched SDK packages from the registry. Until then, install the three generated archives together. Node 22.12 or newer is required.
+Once a maintainer approves publication and registry ownership is verified, consumers can install `@reseed-labs/cli` or the version-matched SDK packages from the registry. Until then, install the three generated archives together. Node 22.12 or newer is required.
 
 On POSIX systems the packager sets staged CLI entry points to `0755` and other staged files to `0644`. This keeps the archive permissions consistent whether the build starts from a clean checkout or npm previously linked an existing CLI executable. The packager leaves the workspace and process mask alone. Use the same toolchain and compare the SHA-256 entries in both release manifests.
 
@@ -24,11 +24,35 @@ On POSIX systems the packager sets staged CLI entry points to `0755` and other s
 
 All workspaces and internal dependency pins share one version. Use `npm run release:version -- <version>` to update the workspace manifests, lockfile and CLI version. Review the resulting diff and run the checks again. The command does not commit or tag.
 
-The current version is a 1.0 release candidate. Breaking changes require a documented migration and a minor version change. The export-name baseline detects removed public names, including type exports. It does not establish behavioral or signature compatibility. Review declaration changes and run consumer tests for each release. Update the baseline with `node scripts/check-public-api.mjs --write` only after reviewing the API change.
+The [pre-1.0 policy](maintainer-guide.md#support-and-deprecation) requires a minor version change and a documented migration for breaking changes. The owner retained `1.0.0-rc.1` for local review of this scope change. Resolve the version policy during release review before authorizing any publication.
+
+The export-name baseline detects removed public names, including type exports. It does not establish behavioral or signature compatibility. Review declaration changes and run consumer tests for each release. Update the baseline with `node scripts/check-public-api.mjs --write` only after reviewing the API change.
 
 ## Migration
 
-Install matching package versions together. When moving between evidence formats, retain the original store and use the documented explicit migration command. Review the [CLI recovery guide](cli-usage.md#recovery-and-evidence) before resuming. Review manifest and API changes in the release changelog before upgrading.
+The [npm scope decision](adr/0018-npm-scope.md) changes the package identities for local archive users. The version string alone cannot distinguish earlier archives from the new build.
+
+| Earlier package | New package | Review archive at `1.0.0-rc.1` |
+| --- | --- | --- |
+| `@reseed/stellar` | `@reseed-labs/stellar` | `reseed-labs-stellar-1.0.0-rc.1.tgz` |
+| `@reseed/core` | `@reseed-labs/core` | `reseed-labs-core-1.0.0-rc.1.tgz` |
+| `@reseed/cli` | `@reseed-labs/cli` | `reseed-labs-cli-1.0.0-rc.1.tgz` |
+
+1. Build from one reviewed checkout. Run `npm ci`, `npm run release:verify`, then `npm run release:pack` with an unused output directory. The default is `artifacts/packages`. Verify the new archives with `npm run security:verify -- --release artifacts/packages` before using them. Keep the previous evidence with its original commit.
+2. In your consuming project, replace the earlier dependency entries and import paths together. Avoid aliases or fallback downloads from the earlier scope. Install the three verified tarballs in one command. For example, set `archives` to the absolute path of the verified directory and run the following in a fresh consumer project.
+
+   ```bash
+   npm install --ignore-scripts --no-audit --no-fund \
+     "$archives/reseed-labs-stellar-1.0.0-rc.1.tgz" \
+     "$archives/reseed-labs-core-1.0.0-rc.1.tgz" \
+     "$archives/reseed-labs-cli-1.0.0-rc.1.tgz"
+   npm ls @reseed-labs/stellar @reseed-labs/core @reseed-labs/cli
+   node node_modules/.bin/reseed --version
+   ```
+
+3. Verify all three names resolve at `1.0.0-rc.1`, review the consumer lockfile for old references and run your integration tests. The command remains `reseed`. This rename requires no changes to fixture manifests, checkpoints or evidence stores.
+
+For separate evidence format upgrades, retain the original store and use the documented explicit migration command. Review the [CLI recovery guide](cli-usage.md#recovery-and-evidence) before resuming. Review manifest and API changes in the release changelog before upgrading.
 
 Publication, registry credentials and release tags require separate maintainer approval under the [release checklist](release-readiness.md).
 

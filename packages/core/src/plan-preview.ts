@@ -1,5 +1,5 @@
 import type { ExecutionPlan, ExecutionPlanStep, ExecutionPlanStepKind } from "./planner.js";
-import { DEFAULT_BASE_FEE_STROOPS } from "@reseed/stellar";
+import { DEFAULT_BASE_FEE_STROOPS } from "@reseed-labs/stellar";
 import { findDuplicatePlanActions, type PlanComparison } from "./plan-comparison.js";
 import type { ReconciledPlanStep, ResourceReconciliationStatus } from "./reconciler.js";
 

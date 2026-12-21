@@ -1,4 +1,4 @@
-import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed/stellar";
+import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed-labs/stellar";
 import { describe, expect, it } from "vitest";
 import {
   ManifestValidationError,

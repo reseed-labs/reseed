@@ -1,4 +1,4 @@
-import type { SupportedNetwork } from "@reseed/stellar";
+import type { SupportedNetwork } from "@reseed-labs/stellar";
 
 /** Latest schema version. Existing v1 inputs retain their declared version. */
 export const RESEED_MANIFEST_VERSION = 2 as const;

@@ -1,5 +1,5 @@
-import { deriveAttemptId, validateAndBuildExecutionPlan, type TransactionAttemptEvidence } from "@reseed/core";
-import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed/stellar";
+import { deriveAttemptId, validateAndBuildExecutionPlan, type TransactionAttemptEvidence } from "@reseed-labs/core";
+import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed-labs/stellar";
 import { describe, expect, it, vi } from "vitest";
 import { loadSponsorshipRevocationEvidence } from "../src/sponsorship-revocation-evidence.js";
 

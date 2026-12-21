@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { claimableBalanceNodeId, normalizePaymentAmountToStroops, validateAttemptHistory, type ExecutionPlan, type ClawbackPlanStep,
-  type ExecutorAttemptHistory } from "@reseed/core";
-import { verifyClawbackEvidence, type ClawbackOperationInput, type TransactionObservationResult } from "@reseed/stellar";
+  type ExecutorAttemptHistory } from "@reseed-labs/core";
+import { verifyClawbackEvidence, type ClawbackOperationInput, type TransactionObservationResult } from "@reseed-labs/stellar";
 
 export function clawbackFingerprint(network: ExecutionPlan["network"], alias: string, issuer: string,
   intent: ClawbackOperationInput): string {

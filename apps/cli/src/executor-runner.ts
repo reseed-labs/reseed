@@ -42,8 +42,8 @@ import {
   type ExecutorTransactionPort,
   type PaymentIdentity,
   type TransactionAttemptEvidence,
-} from "@reseed/core";
-import { sanitizeErrorMessage } from "@reseed/stellar";
+} from "@reseed-labs/core";
+import { sanitizeErrorMessage } from "@reseed-labs/stellar";
 import { ExecutorTransactionAdapterError } from "./executor-transaction-adapter.js";
 
 export interface ExecutorRunnerInput {

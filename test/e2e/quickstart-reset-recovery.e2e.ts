@@ -4,13 +4,13 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { CLI_EXIT_CODES } from "@reseed/cli";
-import { detectNetworkReset, validateAttemptHistory, type LedgerCheckpoint } from "@reseed/core";
+import { CLI_EXIT_CODES } from "@reseed-labs/cli";
+import { detectNetworkReset, validateAttemptHistory, type LedgerCheckpoint } from "@reseed-labs/core";
 import {
   StellarRpcClient,
   deriveAccountPublicKey,
   getExpectedPassphrase,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   startDisposableQuickstart,

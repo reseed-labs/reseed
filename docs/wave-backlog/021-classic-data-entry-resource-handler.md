@@ -1,7 +1,7 @@
 # 021: Add Classic `accounts[].data` (`manageData`) Manifest, Reconciler & Executor Resource Handler (Post-P2-3)
 
 ## Goal / why it matters
-Protocols frequently bootstrap on-chain metadata via Stellar account data entries (`MANAGE_DATA`), which require idempotent set/update/delete convergence against live RPC `LedgerKey.data` state. Once P2-3 merges the core executor architecture and `020` provides the `@reseed/stellar` `DataEntry` codecs and `manageData` builders, adding a clean `DataEntry` resource handler lets manifests declare and converge `accounts[].data` deterministically.
+Protocols frequently bootstrap on-chain metadata via Stellar account data entries (`MANAGE_DATA`), which require idempotent set/update/delete convergence against live RPC `LedgerKey.data` state. Once P2-3 merges the core executor architecture and `020` provides the `@reseed-labs/stellar` `DataEntry` codecs and `manageData` builders, adding a clean `DataEntry` resource handler lets manifests declare and converge `accounts[].data` deterministically.
 
 ## Context (links to ADRs, docs, source files)
 - Stellar boundary prerequisites: Issue `020` (`packages/stellar/src/xdr.ts`, `transactions.ts`)
@@ -27,7 +27,7 @@ Protocols frequently bootstrap on-chain metadata via Stellar account data entrie
 - `packages/core/src/schema.ts`, `packages/core/src/resolver.ts`, `packages/core/src/reconciler.ts`, `packages/stellar/**`, `apps/cli/**`
 
 ## Independent? (yes/no; if no, name the dependency issue)
-no — Blocked until P2-3 (`packages/core` executor and `reseed apply`) merges into `main`, and depends on Issue `020` (`@reseed/stellar` `DataEntry` codecs & `manageData` builders).
+no — Blocked until P2-3 (`packages/core` executor and `reseed apply`) merges into `main`, and depends on Issue `020` (`@reseed-labs/stellar` `DataEntry` codecs & `manageData` builders).
 
 ## How to test (exact commands; must pass offline unless marked Quickstart)
 ```bash

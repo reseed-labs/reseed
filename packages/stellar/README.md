@@ -1,4 +1,4 @@
-# `@reseed/stellar`
+# `@reseed-labs/stellar`
 
 Sole `@stellar/stellar-sdk` encapsulation package for **Reseed** (pinned to `@stellar/stellar-sdk` `17.5.0`).
 
@@ -41,7 +41,7 @@ Use `buildOfferLedgerKeyBase64(sellerId, offerId)` with `getLedgerEntriesBase64`
 
 - **Constants:** `RESEED_KDF_VERSION`, `RESEED_KDF_MIN_SEED_BYTES`, `RESEED_KDF_ALIAS_PATTERN`
 - **Public derivation functions:** `deriveAccountPublicKey`, `deriveContractSalt`, `deriveContractId`, `deriveSacId`
-- **Secret isolation:** Uses Node.js `crypto.hkdfSync` (`SHA-256`) with strict domain separation (`reseed:v1:account:<network>:<alias>` and `reseed:v1:salt:<network>:<alias>`). Raw seeds and `Keypair` instances exist strictly in memory inside `@reseed/stellar` and are never exposed in public exports, DTOs, logs, or error messages.
+- **Secret isolation:** Uses Node.js `crypto.hkdfSync` (`SHA-256`) with strict domain separation (`reseed:v1:account:<network>:<alias>` and `reseed:v1:salt:<network>:<alias>`). Raw seeds and `Keypair` instances exist strictly in memory inside `@reseed-labs/stellar` and are never exposed in public exports, DTOs, logs, or error messages.
 
 ### Friendbot Client (Task 5, test-only networks)
 
@@ -65,7 +65,7 @@ Use `buildOfferLedgerKeyBase64(sellerId, offerId)` with `getLedgerEntriesBase64`
 
 ### In-Memory Signing & Bounded RPC Submission (P2-2)
 
-- **In-memory signing (`signTransactionInMemory`):** Decodes base64 classic `TransactionEnvelope` XDR, derives ephemeral Ed25519 keys strictly inside `@reseed/stellar` via `reseed-kdf-v1`, wipes intermediate `ikm` and `derivedBytes` buffers with `.fill(0)` in `finally` blocks (best-effort only under JavaScript/V8 string and GC semantics; never claims process-wide heap erasure), and returns a plain `SignedTransactionResult` (`signed: true`, `submitted: false`, `authorizationVerified: false`, exact `signerPublicKeys`). Never exposes `Keypair`, `S...` seeds, raw private bytes, or `rootSeed`.
+- **In-memory signing (`signTransactionInMemory`):** Decodes base64 classic `TransactionEnvelope` XDR, derives ephemeral Ed25519 keys strictly inside `@reseed-labs/stellar` via `reseed-kdf-v1`, wipes intermediate `ikm` and `derivedBytes` buffers with `.fill(0)` in `finally` blocks (best-effort only under JavaScript/V8 string and GC semantics; never claims process-wide heap erasure), and returns a plain `SignedTransactionResult` (`signed: true`, `submitted: false`, `authorizationVerified: false`, exact `signerPublicKeys`). Never exposes `Keypair`, `S...` seeds, raw private bytes, or `rootSeed`.
 - **External signers (ADR-0006 D2):** `"external"` signer inputs abort before signing with typed `ExternalSignerUnsupportedError`. The error's `alias` is scrubbed in place with the same sanitizer as its message, stack, and cause chain (including candidate root-seed values) before `signTransactionInMemory` rethrows, so secret-shaped alias text never surfaces from the signing boundary.
 - **RPC submission & bounded polling (`StellarRpcClient`):**
   - `sendSignedTransaction` calls Stellar RPC `sendTransaction` at most **once** (`MAX_SEND_TRANSACTION_RETRIES = 0` permanently).

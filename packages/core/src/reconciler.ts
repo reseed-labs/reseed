@@ -23,7 +23,7 @@ import {
   type RpcHealth,
   type RpcLatestLedger,
   type RpcNetworkInfo,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import {
   createReconciliationDiagnostic,
   type ReconciliationDiagnostic,
@@ -62,8 +62,8 @@ function decimalAmountToStroops(validatedDecimal: string): bigint {
 
 /**
  * Minimal read-only Stellar RPC client contract consumed by {@link reconcileExecutionPlan}.
- * Structurally compatible with `@reseed/stellar`'s `StellarRpcClient` without importing
- * any `@stellar/stellar-sdk` types into `@reseed/core`.
+ * Structurally compatible with `@reseed-labs/stellar`'s `StellarRpcClient` without importing
+ * any `@stellar/stellar-sdk` types into `@reseed-labs/core`.
  */
 export interface LedgerDataEntryObservation {
   readonly accountId: string;
@@ -221,7 +221,7 @@ export interface ReconciliationSummary {
 export interface ReconcileExecutionPlanOptions {
   /**
    * Optional caller-supplied root seed when `manifest.seed.mode === "env"`.
-   * `@reseed/core` never reads `process.env` directly and never persists or echoes this value.
+   * `@reseed-labs/core` never reads `process.env` directly and never persists or echoes this value.
    */
   readonly rootSeed?: string;
   /**

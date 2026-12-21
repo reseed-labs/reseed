@@ -1,4 +1,4 @@
-# 003: Add Exhaustive Error-Code & Subclass Invariant Table Tests in `@reseed/stellar`
+# 003: Add Exhaustive Error-Code & Subclass Invariant Table Tests in `@reseed-labs/stellar`
 
 ## Goal / why it matters
 `packages/stellar/src/errors.ts` now defines 11 typed subclasses of `StellarBoundaryError` (including `ExternalSignerUnsupportedError` and `PaymentOptInRequiredError` added in P2-2), while `packages/stellar/test/errors.test.ts` currently covers only general `sanitizeErrorMessage`/`sanitizeErrorCause` and `RpcRequestError`. An explicit table-driven unit test locks every subclass `code`, `name`, inheritance, safe metadata, and secret redaction invariant against accidental regressions.
@@ -36,10 +36,10 @@ npm run check
 
 ## Out of scope
 - Refactoring error class constructors or changing error codes
-- Adding new runtime dependencies or touching `@reseed/core` / `@reseed/cli`
+- Adding new runtime dependencies or touching `@reseed-labs/core` / `@reseed-labs/cli`
 
 ## Complexity: Trivial, with a one-line rationale
-Single-file unit test expansion locking all existing `@reseed/stellar` error classes (~1 hour).
+Single-file unit test expansion locking all existing `@reseed-labs/stellar` error classes (~1 hour).
 
 ## Suggested labels
 `good first issue`, `complexity: trivial`, `area: stellar`, `area: testing`

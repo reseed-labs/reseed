@@ -1,6 +1,6 @@
 import { readFile, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import { ProjectResolutionError, type ProjectDocumentReader } from "@reseed/core";
+import { ProjectResolutionError, type ProjectDocumentReader } from "@reseed-labs/core";
 
 /** Resolve references within the project directory, including through symlinks. */
 export async function createProjectDocumentReader(projectPath: string): Promise<ProjectDocumentReader> {

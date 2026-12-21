@@ -4,14 +4,14 @@ import {
   type ExecutionPlan,
   type ExecutorAttemptHistory,
   type OfferPlanStep,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import {
   bindHistoricalOfferIdentity,
   bindOfferEvidence,
   type ClassicAssetRef,
   type DecodedOfferResult,
   type TransactionObservationResult,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 
 export interface OfferExecutionEvidence {
   readonly authorizedOfferSteps: ReadonlySet<string>;

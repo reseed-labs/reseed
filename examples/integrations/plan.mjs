@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { validateAndBuildExecutionPlan } from "@reseed/core";
+import { validateAndBuildExecutionPlan } from "@reseed-labs/core";
 
 const path = process.argv[2];
 if (!path) {

@@ -3,9 +3,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { CLI_EXIT_CODES } from "@reseed/cli";
-import { validateAttemptHistory, type ManifestAccountFlagName } from "@reseed/core";
-import { STELLAR_ACCOUNT_FLAGS, StellarRpcClient, deriveAccountPublicKey } from "@reseed/stellar";
+import { CLI_EXIT_CODES } from "@reseed-labs/cli";
+import { validateAttemptHistory, type ManifestAccountFlagName } from "@reseed-labs/core";
+import { STELLAR_ACCOUNT_FLAGS, StellarRpcClient, deriveAccountPublicKey } from "@reseed-labs/stellar";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   startDisposableQuickstart,

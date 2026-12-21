@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { SupportedNetwork } from "@reseed/stellar";
+import type { SupportedNetwork } from "@reseed-labs/stellar";
 import { CLI_EXIT_CODES } from "./exit-codes.js";
 import { CliOperationError } from "./io.js";
 

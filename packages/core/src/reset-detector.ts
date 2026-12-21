@@ -10,12 +10,12 @@ import {
   type RpcLatestLedger,
   type RpcNetworkInfo,
   type SupportedNetwork,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { createResetDiagnostic, type ResetDetectionDiagnostic } from "./errors.js";
 
 /**
  * Minimal read-only Stellar RPC interface required by {@link inspectNetworkForReset}.
- * Structurally satisfied by `@reseed/stellar`'s `StellarRpcClient`.
+ * Structurally satisfied by `@reseed-labs/stellar`'s `StellarRpcClient`.
  */
 export interface ResetInspectionRpcReader {
   getNetwork(): Promise<RpcNetworkInfo>;

@@ -25,7 +25,7 @@ Stellar classic fixtures for vesting, escrow, and conditional distributions freq
 - `packages/stellar/**`, `packages/core/src/reconciler.ts`, `apps/cli/**`, `docs/manifest-specification.md`
 
 ## Independent? (yes/no; if no, name the dependency issue)
-no — Blocked until P2-3 (`packages/core` executor and `reseed apply`) merges into `main`, and depends on Issue `020` (`@reseed/stellar` `ClaimableBalance` XDR/builders).
+no — Blocked until P2-3 (`packages/core` executor and `reseed apply`) merges into `main`, and depends on Issue `020` (`@reseed-labs/stellar` `ClaimableBalance` XDR/builders).
 
 ## How to test (exact commands; must pass offline unless marked Quickstart)
 ```bash
@@ -36,7 +36,7 @@ npm run build
 
 ## Out of scope
 - Indexing or searching unknown claimable balances via Horizon `/claimable_balances` (explicit `AGENTS.md` violation)
-- Modifying `@reseed/stellar` XDR/builders (owned by `020`)
+- Modifying `@reseed-labs/stellar` XDR/builders (owned by `020`)
 
 ## Complexity: High, with a one-line rationale
 Requires an ADR resolving non-deterministic Stellar `BalanceID` reconciliation without Horizon plus handler implementation and offline tests (~1–2 days).
