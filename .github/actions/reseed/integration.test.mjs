@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import "./npm-stage.test.mjs";
 import { resolveWorkspaceManifest, runValidation } from "./run.mjs";
 import { assertSafeTestnetPlan } from "./testnet.mjs";
 
