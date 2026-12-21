@@ -1,5 +1,5 @@
-import { validateAndBuildExecutionPlan, type ReconciledPlanStep } from "@reseed/core";
-import { deriveAccountPublicKey } from "@reseed/stellar";
+import { validateAndBuildExecutionPlan, type ReconciledPlanStep } from "@reseed-labs/core";
+import { deriveAccountPublicKey } from "@reseed-labs/stellar";
 import { describe, expect, it } from "vitest";
 import { mapExecutionStepToRequests } from "../src/execution-requests.js";
 import { deriveNonPaymentAttemptIdentity } from "../src/executor-transaction-adapter.js";

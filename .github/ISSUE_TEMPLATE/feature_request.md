@@ -17,7 +17,7 @@ title: "[Feature]: "
 
 - [ ] Within scope per `CONTRIBUTING.md` (deterministic derivation/validation,
       planning, reconciliation, RPC reads, Friendbot funding, classic
-      building, in-memory signing/bounded submission in `@reseed/stellar`,
+      building, in-memory signing/bounded submission in `@reseed-labs/stellar`,
       implemented CLI commands).
 - [ ] Does not require mainnet, Horizon, custom `.wasm` deployment/invocation,
       indexers/dashboards, or production key management.

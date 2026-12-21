@@ -425,7 +425,7 @@ describe("packages/stellar reseed-kdf-v1 deterministic derivation", () => {
   });
 
   it("never exposes secrets in public exports, DTOs, or error messages", () => {
-    // Verify Keypair-returning internal helper is NOT exposed on @reseed/stellar public barrel.
+    // Verify Keypair-returning internal helper is NOT exposed on @reseed-labs/stellar public barrel.
     expect("deriveEd25519KeypairInternal" in stellarPublicBarrel).toBe(false);
 
     // Test-only ephemeral secret seed for redaction checks.

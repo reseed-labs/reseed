@@ -21,23 +21,23 @@ function inventoryFixture() {
   const pin = "17.5.0";
   const sdk = "@stellar/stellar-sdk@" + pin;
   const lock = { name: "repo", version: "1", packages: {
-    "packages/stellar": { name: "@reseed/stellar", version: "1", dependencies: { "@stellar/stellar-sdk": pin } },
+    "packages/stellar": { name: "@reseed-labs/stellar", version: "1", dependencies: { "@stellar/stellar-sdk": pin } },
     "node_modules/@stellar/stellar-sdk": { version: pin },
-    "node_modules/@reseed/stellar": { link: true },
+    "node_modules/@reseed-labs/stellar": { link: true },
     "node_modules/devtool": { dev: true, version: "1" },
     "node_modules/debug": { version: "4" },
   } };
   const full = {
     bomFormat: "CycloneDX", metadata: { component: { name: "checkout", version: "1", "bom-ref": "repo@1" } },
     components: [
-      { name: "stellar", version: "1", "bom-ref": "@reseed/stellar@1" },
+      { name: "stellar", version: "1", "bom-ref": "@reseed-labs/stellar@1" },
       { name: "@stellar/stellar-sdk", version: pin, "bom-ref": sdk },
       { name: "debug", version: "4", "bom-ref": "debug@4" },
       { name: "devtool", version: "1", "bom-ref": "devtool@1" },
     ],
     dependencies: [
-      { ref: "repo@1", dependsOn: ["@reseed/stellar@1", "devtool@1"] },
-      { ref: "@reseed/stellar@1", dependsOn: [sdk] },
+      { ref: "repo@1", dependsOn: ["@reseed-labs/stellar@1", "devtool@1"] },
+      { ref: "@reseed-labs/stellar@1", dependsOn: [sdk] },
       { ref: sdk, dependsOn: ["debug@4"] },
       { ref: "debug@4", dependsOn: [] },
       { ref: "devtool@1", dependsOn: ["debug@4"] },
@@ -65,7 +65,7 @@ test("production inventory retains shared transitive dependencies and rejects in
   const { full, lock } = inventoryFixture();
   const result = productionSbom(full, lock);
   assert.deepEqual(result.components.map((item) => item.name), ["stellar", "@stellar/stellar-sdk", "debug"]);
-  assert.deepEqual(result.dependencies[0].dependsOn, ["@reseed/stellar@1"]);
+  assert.deepEqual(result.dependencies[0].dependsOn, ["@reseed-labs/stellar@1"]);
   assert.throws(() => productionSbom({ ...full, components: full.components.slice(0, 2) }, lock), /missing/);
   assert.throws(() => productionSbom({ ...full, dependencies: full.dependencies.slice(0, 2) }, lock), /Disconnected/);
   const renamed = structuredClone(full);
@@ -81,12 +81,13 @@ test("production inventory retains shared transitive dependencies and rejects in
 test("release metadata must match the rebuilt version, name, filename and digest", () => {
   const version = "1.0.0-rc.1";
   const reference = { version, artifacts: ["cli", "core", "stellar"].map((name, index) => ({
-    name: "@reseed/" + name, version, filename: "reseed-" + name + "-" + version + ".tgz",
+    name: "@reseed-labs/" + name, version, filename: "reseed-labs-" + name + "-" + version + ".tgz",
     sha256: String(index).repeat(64),
   })) };
   assert.doesNotThrow(() => matchReleaseArtifacts(structuredClone(reference), reference, version));
   assert.throws(() => matchReleaseArtifacts(reference, reference, "1.0.0"));
-  for (const change of [{ version: "1.0.0" }, { name: "@reseed/core" }, { filename: "../outside.tgz" },
+  for (const change of [{ version: "1.0.0" }, { name: "@reseed-labs/core" }, { filename: "../outside.tgz" },
+    { name: "@reseed/cli" }, { filename: "reseed-cli-" + version + ".tgz" },
     { filename: reference.artifacts[1].filename }, { sha256: "d".repeat(64) }]) {
     const manifest = structuredClone(reference);
     Object.assign(manifest.artifacts[0], change);
@@ -125,6 +126,12 @@ test("attestation requires the exact trusted workflow and reviewed commit", asyn
   const [build, attest] = workflow.split("\n  attest:\n");
   assert.doesNotMatch(build, /id-token: write|attestations: write/);
   assert.match(build, /\.prevent_self_review == true/);
+  assert.ok(build.includes("artifact-id: ${{ steps.upload.outputs.artifact-id }}"));
+  assert.ok(attest.includes("if: github.run_attempt == '1' && needs.build.outputs.artifact-id != ''"));
+  assert.ok(attest.includes("artifact-ids: ${{ needs.build.outputs.artifact-id }}"));
+  assert.match(attest, /digest-mismatch: error/);
+  assert.match(attest, /push-to-registry: false/);
+  assert.match(attest, /create-storage-record: false/);
   assert.match(attest, /environment: reseed-provenance/);
   assert.match(attest, /actions\/attest@[0-9a-f]{40}/);
   assert.doesNotMatch(attest, /checkout@|run:|npm publish|contents: write/);
@@ -134,6 +141,6 @@ test("attestation requires the exact trusted workflow and reviewed commit", asyn
   assert.throws(() => attestationArgs("example", "main"), /SHA/);
   assert.deepEqual(attestationArgs("example", sha), ["attestation", "verify", "example", "--repo",
     "reseed-labs/reseed", "--deny-self-hosted-runners", "--signer-workflow",
-    "reseed-labs/reseed/.github/workflows/attest-candidate.yml", "--source-ref", "refs/heads/main",
+    "reseed-labs/reseed/.github/workflows/attest-candidate.yml", "--signer-digest", sha, "--source-ref", "refs/heads/main",
     "--source-digest", sha, "--predicate-type", "https://slsa.dev/provenance/v1"]);
 });

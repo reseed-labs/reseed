@@ -42,11 +42,11 @@ import {
   type ExecutorTransactionPort,
   type PaymentIdentity,
   type TransactionAttemptEvidence,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import {
   DEFAULT_TX_POLL_INTERVAL_MS, DEFAULT_TX_POLL_MAX_ATTEMPTS, DEFAULT_TX_POLL_TIMEOUT_MS,
   sanitizeErrorMessage,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
 import {
   createExecutorTransactionPortAdapter,

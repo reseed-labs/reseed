@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { validateAndBuildExecutionPlan } from "@reseed/core";
+import { validateAndBuildExecutionPlan } from "@reseed-labs/core";
 
 describe("developer tutorial fixture", () => {
   it("validates and produces the documented Quickstart resources", async () => {

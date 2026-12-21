@@ -1,0 +1,13 @@
+# ADR 0019 · Bind release provenance to the reviewed main commit
+
+Proposed for Phase 16 in [#252](https://github.com/reseed-labs/reseed/issues/252). The attestation workflow remains an [inactive template](../../release/templates/attest-candidate.yml). Enabling it requires a separate reviewed decision.
+
+## Decision
+
+Allow a new manual run of the first-party workflow only for the reviewed protected main revision. Check the source and workflow revisions before checkout. Read the environment and its branch rules separately. A custom policy flag alone cannot prove that only the main branch can deploy. Require disabled administrator bypass, a required reviewer other than the initiating account or a reviewer team, and prevention of self-review.
+
+Only the read-only build job checks out code and runs package tools. Pass the uploaded artifact ID to the isolated signing job. Refuse signing on a rerun, including a retry of the signing job alone. Verify the source commit and the signer workflow commit separately for every subject. This workflow lives in the same repository and revision as the build. A reusable signer would require a new trust decision.
+
+## Limitations
+
+GitHub settings can change after preflight. A reviewer must confirm the controls and the exact build before approving the deployment. API metadata cannot establish a person's independence or a team's membership. Missing evidence stops the release. The [verification procedure](../supply-chain.md#signed-build-provenance) requires a fresh independent rebuild and valid GitHub attestations. No npm permission, release tag or signing operation is part of this decision.

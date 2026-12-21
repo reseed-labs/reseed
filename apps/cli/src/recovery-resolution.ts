@@ -1,5 +1,5 @@
-import { isUnresolvedAttemptStage, transitionAttempt, type ExecutorAttemptHistory } from "@reseed/core";
-import { decodeClaimableBalanceResultIdHex, type TransactionObservationResult } from "@reseed/stellar";
+import { isUnresolvedAttemptStage, transitionAttempt, type ExecutorAttemptHistory } from "@reseed-labs/core";
+import { decodeClaimableBalanceResultIdHex, type TransactionObservationResult } from "@reseed-labs/stellar";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
 
 /** Persist only matching terminal RPC evidence. This never submits or retries. */

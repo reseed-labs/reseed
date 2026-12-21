@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { WORKSPACES } from "./release-lib.mjs";
+import { archiveName, WORKSPACES } from "./release-lib.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -16,7 +16,7 @@ const repository = "reseed-labs/reseed";
 export function attestationArgs(file, commit) {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("Full approved source SHA required.");
   return ["attestation", "verify", file, "--repo", repository, "--deny-self-hosted-runners",
-    "--signer-workflow", repository + "/.github/workflows/attest-candidate.yml",
+    "--signer-workflow", repository + "/.github/workflows/attest-candidate.yml", "--signer-digest", commit,
     "--source-ref", "refs/heads/main", "--source-digest", commit, "--predicate-type", "https://slsa.dev/provenance/v1"];
 }
 
@@ -55,7 +55,7 @@ async function main() {
   const archives = resolve(packages);
   const proofs = resolve(security);
   const { version } = await readJson(join(root, "package.json"));
-  const files = ["release-manifest.json", ...WORKSPACES.map((item) => "reseed-" + item.readme + "-" + version + ".tgz")];
+  const files = ["release-manifest.json", ...WORKSPACES.map((item) => archiveName(item, version))];
   const metadata = ["sbom.cdx.json", "build-inputs.json"];
   await exactFiles(archives, files);
   await exactFiles(proofs, metadata);

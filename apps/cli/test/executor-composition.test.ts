@@ -14,7 +14,7 @@ import {
   type PaymentPlanStep,
   type ReconciledPlanStep,
   type TransactionAttemptEvidence,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import {
   deriveAccountPublicKey,
   getExpectedPassphrase,
@@ -24,7 +24,7 @@ import {
   type SupportedNetwork,
   type TransactionExecutionResult,
   type TransactionObservationResult,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
   createExecutorComposition,

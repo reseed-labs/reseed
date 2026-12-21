@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { SUPPORTED_NETWORKS, parseStellarAmountString } from "@reseed/stellar";
+import { SUPPORTED_NETWORKS, parseStellarAmountString } from "@reseed-labs/stellar";
 import { describe, expect, it } from "vitest";
 import { RESEED_MANIFEST_VERSION, validateManifestSchema } from "../src/index.js";
 

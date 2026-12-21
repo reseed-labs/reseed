@@ -2,7 +2,7 @@ import {
   assertNotMainnetPassphrase,
   assertSupportedNetworkName,
   getExpectedPassphrase,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import {
   PlanBuildError,
   createPlanDiagnostic,

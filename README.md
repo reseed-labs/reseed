@@ -6,6 +6,8 @@ Reseed is RPC-only (plus Friendbot funding on supported test networks), supports
 
 **Release candidate `1.0.0-rc.1`.** Stable approval and publication are pending. See the [progress ledger](docs/roadmap/PROGRESS.md), [candidate gates](docs/stable-release-candidate.md) and [contribution guide](CONTRIBUTING.md).
 
+The candidate packages now use `@reseed-labs`. The command remains `reseed`. If you installed local archives under the earlier scope, follow the [package migration steps](docs/package-distribution.md#migration).
+
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 ## Quick Start
@@ -105,9 +107,9 @@ See [ADR-0007](./docs/adr/0007-ledger-as-source-of-truth.md) and the [Security M
 
 Reseed is a strict three-layer TypeScript monorepo:
 
-- [`apps/cli`](./apps/cli/README.md) (`@reseed/cli`) — argument parsing, manifest/checkpoint I/O, orchestration, executor composition, evidence persistence, and human/JSON output with stable exit codes.
-- [`packages/core`](./packages/core/README.md) (`@reseed/core`) — SDK-independent manifest validation, deterministic DAG planning, ledger reconciliation, reset detection, and scheduler/executor policy including three-part payment identity and discharge logic.
-- [`packages/stellar`](./packages/stellar/README.md) (`@reseed/stellar`) — the sole Stellar SDK boundary: networks and RPC, deterministic derivation, base64 XDR codecs/builders, Friendbot funding, in-memory signing, and bounded transaction submission.
+- [`apps/cli`](./apps/cli/README.md) (`@reseed-labs/cli`) — argument parsing, manifest/checkpoint I/O, orchestration, executor composition, evidence persistence, and human/JSON output with stable exit codes.
+- [`packages/core`](./packages/core/README.md) (`@reseed-labs/core`) — SDK-independent manifest validation, deterministic DAG planning, ledger reconciliation, reset detection, and scheduler/executor policy including three-part payment identity and discharge logic.
+- [`packages/stellar`](./packages/stellar/README.md) (`@reseed-labs/stellar`) — the sole Stellar SDK boundary: networks and RPC, deterministic derivation, base64 XDR codecs/builders, Friendbot funding, in-memory signing, and bounded transaction submission.
 
 ## Documentation
 

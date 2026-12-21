@@ -18,7 +18,7 @@ import {
   parseStellarAmountString,
   sanitizeErrorMessage,
   type SupportedNetwork,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import type { ExecutionPlan, ExecutionPlanStep, ExecutionPlanStepKind } from "./planner.js";
 import type { PlannedActionKind, ReconciledPlanStep } from "./reconciler.js";
 
@@ -33,7 +33,7 @@ export type ExecutorContractErrorCode =
 
 /**
  * Typed contract violation raised by pure executor helpers. Never carries secrets:
- * messages are sanitized through `@reseed/stellar`'s `sanitizeErrorMessage`.
+ * messages are sanitized through `@reseed-labs/stellar`'s `sanitizeErrorMessage`.
  */
 export class ExecutorContractError extends Error {
   readonly code: ExecutorContractErrorCode;
@@ -2535,7 +2535,7 @@ export interface ExecutorSubmissionOutcome {
 
 /**
  * Transaction execution port implemented in the CLI layer on top of
- * `@reseed/stellar` signing and bounded RPC submission.
+ * `@reseed-labs/stellar` signing and bounded RPC submission.
  */
 export interface ExecutorTransactionPort {
   /** Builds and signs in memory; never submits. */

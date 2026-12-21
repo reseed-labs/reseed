@@ -1,7 +1,7 @@
 # 015: Add Reusable Manifest Recipes with Offline CI Validation Suite
 
 ## Goal / why it matters
-New users and outside contributors lack ready-to-run, copy-pasteable recipe manifests (`examples/recipes/` does not exist yet — `UNVERIFIED` target path) illustrating realistic multi-account, issued-asset, trustline, and SAC setups. Adding canonical recipe manifests backed by offline CI verification ensures every documented example continuously compiles cleanly through `@reseed/core`'s validator, resolver, and DAG planner.
+New users and outside contributors lack ready-to-run, copy-pasteable recipe manifests (`examples/recipes/` does not exist yet — `UNVERIFIED` target path) illustrating realistic multi-account, issued-asset, trustline, and SAC setups. Adding canonical recipe manifests backed by offline CI verification ensures every documented example continuously compiles cleanly through `@reseed-labs/core`'s validator, resolver, and DAG planner.
 
 ## Context (links to ADRs, docs, source files)
 - Manifest schema & planning entrypoints: [packages/core/src/index.ts](../../packages/core/src/index.ts) (`validateAndBuildExecutionPlan`)
@@ -13,7 +13,7 @@ New users and outside contributors lack ready-to-run, copy-pasteable recipe mani
 ## Acceptance criteria (testable, checkbox list)
 - [ ] `examples/recipes/asset-and-sac.manifest.json` declares a realistic `quickstart` fixture (`env` root seed `RESEED_TEST_SEED` with `testOnly: true`, `deployer` + `issuer` accounts, `USDC` issued asset, trustline, and `sacs[]`) using zero real secrets or mainnet references.
 - [ ] `examples/recipes/README.md` documents how to validate, plan, and preview each recipe offline (strictly keeping `reseed apply` marked as pending P2-3 or optional post-P2-3 integration in issue `024`).
-- [ ] `test/recipes-ci.test.ts` automatically loads every `*.manifest.json` under `examples/recipes/`, asserts `validateAndBuildExecutionPlan()` succeeds, asserts deterministic topological wave ordering, and verifies `reseed-kdf-v1` derives non-empty `G...` addresses (via `@reseed/stellar`'s `deriveAccountPublicKey` or `inlineTestSeed` resolution in `resolveManifestReferences`) without secret leakage.
+- [ ] `test/recipes-ci.test.ts` automatically loads every `*.manifest.json` under `examples/recipes/`, asserts `validateAndBuildExecutionPlan()` succeeds, asserts deterministic topological wave ordering, and verifies `reseed-kdf-v1` derives non-empty `G...` addresses (via `@reseed-labs/stellar`'s `deriveAccountPublicKey` or `inlineTestSeed` resolution in `resolveManifestReferences`) without secret leakage.
 - [ ] The new tests must fail when the behavior under test is deliberately broken; the PR description shows the mutation used and the failing output.
 - [ ] `npm run check` passes completely offline.
 

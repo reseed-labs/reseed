@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { isSupportedNetworkName, type SupportedNetwork } from "@reseed/stellar";
+import { isSupportedNetworkName, type SupportedNetwork } from "@reseed-labs/stellar";
 
 export class ProjectResolutionError extends Error {
   constructor(readonly code: string, message: string) {

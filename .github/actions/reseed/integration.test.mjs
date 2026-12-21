@@ -159,3 +159,82 @@ test("preparation fails before checkout for an unreviewed source", async () => {
     assert.notEqual(check(change), 0);
   }
 });
+
+const provenanceSha = "a".repeat(40);
+const approvalRule = {
+  type: "required_reviewers", prevent_self_review: true,
+  reviewers: [{ type: "User", reviewer: { id: 42 } }],
+};
+const protectedEnvironment = {
+  name: "reseed-provenance", can_admins_bypass: false,
+  deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+  protection_rules: [approvalRule],
+};
+const mainBranch = { type: "branch", name: "main" };
+
+// Exercise the template's actual pre-checkout shell with only synthetic API responses.
+function provenancePreflight(overrides = {}) {
+  const workflow = readFileSync(new URL("../../../release/templates/attest-candidate.yml", import.meta.url), "utf8");
+  const guard = /run: \|\n([\s\S]+?)\n {6}- uses: actions\/checkout@/.exec(workflow)?.[1];
+  assert.ok(guard);
+  const mock = [
+    "gh() {",
+    '  [[ "$1" == api ]] || return 1',
+    '  case "$2" in',
+    '    repos/reseed-labs/reseed/environments/reseed-provenance) echo "$ENV_JSON" ;;',
+    '    repos/reseed-labs/reseed/environments/reseed-provenance/deployment-branch-policies) echo "$RULES_JSON" ;;',
+    '    *) return 1 ;;',
+    '  esac',
+    '}',
+  ].join("\n");
+  const result = spawnSync("bash", ["-c", mock + "\n" + guard], {
+    env: { PATH: process.env.PATH, GITHUB_REPOSITORY: "reseed-labs/reseed", GITHUB_REF: "refs/heads/main",
+      GITHUB_WORKFLOW_REF: "reseed-labs/reseed/.github/workflows/attest-candidate.yml@refs/heads/main",
+      GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_RUN_ATTEMPT: "1", GITHUB_REF_PROTECTED: "true",
+      GITHUB_ACTOR_ID: "7", APPROVED: provenanceSha, GITHUB_SHA: provenanceSha, GITHUB_WORKFLOW_SHA: provenanceSha,
+      ENV_JSON: JSON.stringify(protectedEnvironment),
+      RULES_JSON: JSON.stringify({ total_count: 1, branch_policies: [mainBranch] }), ...overrides },
+  });
+  assert.ifError(result.error);
+  return result.status;
+}
+
+test("provenance requires a fresh protected main dispatch at the reviewed workflow revision", () => {
+  assert.equal(provenancePreflight(), 0);
+  for (const change of [
+    { GITHUB_REPOSITORY: "other/reseed" }, { GITHUB_REF: "refs/tags/main" }, { GITHUB_REF_PROTECTED: "false" },
+    { GITHUB_EVENT_NAME: "push" }, { GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_WORKFLOW_SHA: "b".repeat(40) },
+    { GITHUB_WORKFLOW_REF: "other/reseed/.github/workflows/attest-candidate.yml@refs/heads/main" },
+    { APPROVED: "b".repeat(40) }, { APPROVED: "main", GITHUB_SHA: "main", GITHUB_WORKFLOW_SHA: "main" },
+  ]) assert.notEqual(provenancePreflight(change), 0, JSON.stringify(change));
+});
+
+test("provenance refuses bypass, missing protection and an initiator-only reviewer list", () => {
+  const check = (env) => provenancePreflight({ ENV_JSON: JSON.stringify({ ...protectedEnvironment, ...env }) });
+  const withRule = (change) => check({ protection_rules: [{ ...approvalRule, ...change }] });
+  assert.equal(withRule({ reviewers: [{ type: "Team", reviewer: { id: 12 } }] }), 0);
+  for (const change of [
+    { name: "other" }, { can_admins_bypass: true }, { can_admins_bypass: undefined },
+    { deployment_branch_policy: null }, { deployment_branch_policy: { protected_branches: true } },
+    { protection_rules: [] }, { protection_rules: [approvalRule, approvalRule] },
+  ]) assert.notEqual(check(change), 0, JSON.stringify(change));
+  for (const change of [
+    { prevent_self_review: false }, { reviewers: [] }, { reviewers: [{}] },
+    { reviewers: [{ type: "User", reviewer: { id: 7 } }] },
+    { reviewers: [{ type: "Team", reviewer: { id: 0 } }] },
+  ]) assert.notEqual(withRule(change), 0, JSON.stringify(change));
+  for (const value of ["", "null", "{"]) assert.notEqual(provenancePreflight({ ENV_JSON: value }), 0);
+});
+
+test("provenance requires exactly one deployment rule for the literal main branch", () => {
+  for (const rules of [
+    [], [mainBranch, { type: "tag", name: "release" }], [{ type: "tag", name: "main" }],
+    [{ name: "main" }], [{ type: "branch", name: "main*" }], [{ type: "branch", name: "topic" }],
+  ]) {
+    const RULES_JSON = JSON.stringify({ total_count: rules.length, branch_policies: rules });
+    assert.notEqual(provenancePreflight({ RULES_JSON }), 0, RULES_JSON);
+  }
+  for (const value of ["", "null", "{", JSON.stringify({ total_count: 2, branch_policies: [mainBranch] })]) {
+    assert.notEqual(provenancePreflight({ RULES_JSON: value }), 0);
+  }
+});

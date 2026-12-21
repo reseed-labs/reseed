@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { validateAttemptHistory, type ExecutionPlan, type ExecutionPlanStep,
-  type ExecutorAttemptHistory } from "@reseed/core";
+  type ExecutorAttemptHistory } from "@reseed-labs/core";
 import { deriveLiquidityPoolIdentity, parseStellarAmountString, verifyPoolOperationEvidence, type ClassicAssetRef, type PoolOperationInput,
-  type TransactionObservationResult } from "@reseed/stellar";
+  type TransactionObservationResult } from "@reseed-labs/stellar";
 
 export interface PoolExecutionEvidence {
   readonly authorizedPoolSteps: ReadonlySet<string>;

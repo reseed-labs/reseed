@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { validateAttemptHistory, type ExecutionPlan, type ExecutorAttemptHistory, type ExecutionPlanStep } from "@reseed/core";
-import { verifySponsorshipEvidence, type SponsoredEntryOperation, type TransactionObservationResult } from "@reseed/stellar";
+import { validateAttemptHistory, type ExecutionPlan, type ExecutorAttemptHistory, type ExecutionPlanStep } from "@reseed-labs/core";
+import { verifySponsorshipEvidence, type SponsoredEntryOperation, type TransactionObservationResult } from "@reseed-labs/stellar";
 import { mapExecutionStepToRequests } from "./execution-requests.js";
 
 export interface SponsorshipExecutionEvidence {

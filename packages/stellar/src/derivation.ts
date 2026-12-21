@@ -172,7 +172,7 @@ function deriveAlias32Bytes(
  * Internal `packages/stellar`-only helper that derives an ephemeral Ed25519
  * `Keypair` under `reseed-kdf-v1`, passes it to `fn` strictly in memory, and
  * clears `derivedBytes` with `.fill(0)` in `finally` (best-effort under V8).
- * Never re-exported across `@reseed/stellar`.
+ * Never re-exported across `@reseed-labs/stellar`.
  */
 export function withDerivedEd25519KeypairInternal<T>(
   input: DeriveForAliasInput,
@@ -198,8 +198,8 @@ export function withDerivedEd25519KeypairInternal<T>(
 
 /**
  * Internal `packages/stellar`-only Ed25519 keypair derivation (`reseed-kdf-v1`).
- * Never re-exported across the `@reseed/stellar` barrel so raw seeds and
- * `Keypair` instances remain strictly in-memory inside `@reseed/stellar`.
+ * Never re-exported across the `@reseed-labs/stellar` barrel so raw seeds and
+ * `Keypair` instances remain strictly in-memory inside `@reseed-labs/stellar`.
  */
 export function deriveEd25519KeypairInternal(input: DeriveForAliasInput): Keypair {
   return withDerivedEd25519KeypairInternal(input, (keypair) => keypair);

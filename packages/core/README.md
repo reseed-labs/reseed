@@ -1,4 +1,4 @@
-# `@reseed/core`
+# `@reseed-labs/core`
 
 Pure manifest schema, validation, cross-resource reference resolution, deterministic DAG planning, Ledger-as-Truth reconciliation, and network reset detection layer for **Reseed** (`zero @stellar/stellar-sdk` imports).
 
@@ -74,7 +74,7 @@ Produces deterministic `ManifestDiagnostic` entries for `[schema:UNSUPPORTED_VER
 ## DAG Planning, Reconciliation & Reset Detection (`Task 9`)
 
 - **Deterministic DAG planner (`planner.ts`):** Splits accounts into creation/funding (`account:<alias>`) and configuration (`account-options:<alias>`), models asset -> trustline -> issued payment and SAC dependencies, enforces active trustline prerequisites for non-issuer issued-asset senders and recipients (issuer exempt), detects dependency cycles (`PLAN_DEPENDENCY_CYCLE`) and missing dependencies (`PLAN_MISSING_DEPENDENCY`), and computes a stable Kahn topological order breaking ties deterministically by resource stage, declaration index, and step ID.
-- **Ledger-as-Truth reconciler (`reconciler.ts`):** Consumes a read-only `LedgerStateReader` (satisfied structurally by `@reseed/stellar`'s `StellarRpcClient`) and classifies each plan step as `present`, `missing`, `drifted`, or `unknown` without ever signing or submitting transactions (`signed: false`, `submitted: false`).
+- **Ledger-as-Truth reconciler (`reconciler.ts`):** Consumes a read-only `LedgerStateReader` (satisfied structurally by `@reseed-labs/stellar`'s `StellarRpcClient`) and classifies each plan step as `present`, `missing`, `drifted`, or `unknown` without ever signing or submitting transactions (`signed: false`, `submitted: false`).
   - Missing `env` root seeds or failing/incomplete RPC lookups (including `getNetwork`, `getLatestLedger`, or `getHealth`) always produce `unknown` rather than `missing`.
   - Both native XLM and issued-asset `payments[]` are classified as `unknown` with `PAYMENT_UNVERIFIABLE` and never emit automatic `payment` actions, because current ledger entry balances cannot prove whether specific transfers occurred without transaction history or a durable idempotency mechanism.
   - The reconciler compares `inflationDest` against the decoded account field. An unresolved destination remains unknown. See [ADR-0010](../../docs/adr/0010-signer-convergence.md).
@@ -87,7 +87,7 @@ Produces deterministic `ManifestDiagnostic` entries for `[schema:UNSUPPORTED_VER
 
 - Custom smart contracts / `.wasm` deployment and initialization
 - Mainnet support and Horizon APIs
-- Signing and transaction submission **inside `@reseed/core` itself**: this package stays pure (schema, planning, reconciliation, reset detection, scheduling/policy). In-memory signing and RPC submission live in `@reseed/stellar` and are executed by the CLI's executor composition in `apps/cli` (canonical `reseed apply`, deprecated `seed` alias), under ADR-0007 opt-in, evidence, and no-auto-retry rules. SAC deployment and multi-request steps are unsupported there and halt safely (exit `7`).
+- Signing and transaction submission **inside `@reseed-labs/core` itself**: this package stays pure (schema, planning, reconciliation, reset detection, scheduling/policy). In-memory signing and RPC submission live in `@reseed-labs/stellar` and are executed by the CLI's executor composition in `apps/cli` (canonical `reseed apply`, deprecated `seed` alias), under ADR-0007 opt-in, evidence, and no-auto-retry rules. SAC deployment and multi-request steps are unsupported there and halt safely (exit `7`).
 
 ## Detailed Documentation
 

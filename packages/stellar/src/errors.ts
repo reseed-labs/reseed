@@ -113,7 +113,7 @@ function buildSanitizedErrorOptions(options?: ErrorOptions): ErrorOptions | unde
 }
 
 /**
- * Base error class for all errors emitted by `@reseed/stellar`.
+ * Base error class for all errors emitted by `@reseed-labs/stellar`.
  */
 export class StellarBoundaryError extends Error {
   readonly code: string;
@@ -171,7 +171,7 @@ export class InvalidRpcUrlError extends StellarBoundaryError {
 }
 
 /**
- * Thrown when an invalid Stellar public key or XDR payload is supplied to `@reseed/stellar`.
+ * Thrown when an invalid Stellar public key or XDR payload is supplied to `@reseed-labs/stellar`.
  */
 export class InvalidInputError extends StellarBoundaryError {
   constructor(message: string) {

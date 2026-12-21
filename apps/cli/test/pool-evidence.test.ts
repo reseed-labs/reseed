@@ -1,10 +1,10 @@
-import { deriveAttemptId, validateAndBuildExecutionPlan, type TransactionAttemptEvidence } from "@reseed/core";
-import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed/stellar";
+import { deriveAttemptId, validateAndBuildExecutionPlan, type TransactionAttemptEvidence } from "@reseed-labs/core";
+import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed-labs/stellar";
 import { describe, expect, it, vi } from "vitest";
 import { loadPoolEvidence, poolFingerprint, resolvePoolIntent } from "../src/pool-evidence.js";
 
-vi.mock("@reseed/stellar", async (original) => ({
-  ...await original<typeof import("@reseed/stellar")>(), verifyPoolOperationEvidence: vi.fn(),
+vi.mock("@reseed-labs/stellar", async (original) => ({
+  ...await original<typeof import("@reseed-labs/stellar")>(), verifyPoolOperationEvidence: vi.fn(),
 }));
 // Test-only derived keys.
 const address = (alias: string) => deriveAccountPublicKey({ rootSeed: "pool-evidence-test-only", network: "testnet", alias }).publicKey;

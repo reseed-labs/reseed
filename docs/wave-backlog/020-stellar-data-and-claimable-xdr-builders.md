@@ -1,4 +1,4 @@
-# 020: [Blocked] Add `DataEntry` (`manageData`) and `ClaimableBalanceEntry` XDR Codecs & Unsigned Builders in `@reseed/stellar`
+# 020: [Blocked] Add `DataEntry` (`manageData`) and `ClaimableBalanceEntry` XDR Codecs & Unsigned Builders in `@reseed-labs/stellar`
 
 > **Status: BLOCKED** — No concrete consumer exists on `main@151f1c6` or among unblocked issues (`#16`–`#30`), and no ADR or ADR amendment in `docs/adr/0000`–`0007` authorizes shipping `DataEntry` / `ClaimableBalanceEntry` codecs ahead of their consumers (`021`, `022`). Wait until P2-3 merges and ADR-0008 / ADR-0009 (or an explicit ADR-0007 amendment resolving Horizon-free `ClaimableBalanceID` reconciliation) are approved before implementing.
 
@@ -48,7 +48,7 @@ npm run build
 - Horizon claimable balance listing APIs (forbidden by `AGENTS.md`)
 
 ## Complexity: High, with a one-line rationale
-Touches XDR codecs, classic multi-op transaction builders, and barrel exports across `@reseed/stellar` with recursive predicate XDR handling and comprehensive unit tests, blocked pending consumer ADRs (~1–2 days).
+Touches XDR codecs, classic multi-op transaction builders, and barrel exports across `@reseed-labs/stellar` with recursive predicate XDR handling and comprehensive unit tests, blocked pending consumer ADRs (~1–2 days).
 
 ## Suggested labels
 `complexity: high`, `area: stellar`, `area: xdr`, `area: transactions`

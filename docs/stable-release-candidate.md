@@ -6,7 +6,7 @@ See the [current engineering audit](roadmap/audits/phase-1-20/README.md) for ver
 
 ## Candidate contract
 
-The package entry points are `@reseed/core`, `@reseed/stellar` and `@reseed/cli`. The CLI also exposes the `reseed` executable. The [manifest specification](manifest-specification.md) and [CLI reference](cli-usage.md) define the supported input, command, output and exit-code behavior.
+The package entry points are `@reseed-labs/core`, `@reseed-labs/stellar` and `@reseed-labs/cli`. The CLI also exposes the `reseed` executable. The [manifest specification](manifest-specification.md) and [CLI reference](cli-usage.md) define the supported input, command, output and exit-code behavior.
 
 The [contract snapshot](../release/contract-snapshot.json) records hashes of every built declaration, the CLI help text with its version normalized, and the exit-code mapping. This conservative check also covers internal declaration files and comments. It detects changes requiring review. It cannot establish semantic compatibility by itself. Review behavioral tests, declarations and consumer checks when accepting a change.
 

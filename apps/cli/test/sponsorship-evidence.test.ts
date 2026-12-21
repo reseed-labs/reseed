@@ -1,12 +1,12 @@
-import { deriveAttemptId, validateAndBuildExecutionPlan, type TransactionAttemptEvidence } from "@reseed/core";
-import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed/stellar";
+import { deriveAttemptId, validateAndBuildExecutionPlan, type TransactionAttemptEvidence } from "@reseed-labs/core";
+import { deriveAccountPublicKey, getExpectedPassphrase } from "@reseed-labs/stellar";
 import { describe, expect, it, vi } from "vitest";
 import { mapExecutionStepToRequests } from "../src/execution-requests.js";
 import { deriveNonPaymentAttemptIdentity } from "../src/executor-transaction-adapter.js";
 import { loadSponsorshipEvidence } from "../src/sponsorship-evidence.js";
 
-vi.mock("@reseed/stellar", async (original) => ({
-  ...await original<typeof import("@reseed/stellar")>(),
+vi.mock("@reseed-labs/stellar", async (original) => ({
+  ...await original<typeof import("@reseed-labs/stellar")>(),
   verifySponsorshipEvidence: vi.fn(),
 }));
 

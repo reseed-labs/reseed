@@ -2,14 +2,14 @@ import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, readFile, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import type { LedgerCheckpoint } from "@reseed/core";
+import type { LedgerCheckpoint } from "@reseed-labs/core";
 import {
   MainnetRefusedError,
   assertNetworkPassphraseMatches,
   assertNotMainnetPassphrase,
   assertSupportedNetworkName,
   sanitizeErrorMessage,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { CLI_EXIT_CODES, type CliExitCode } from "./exit-codes.js";
 
 /**
@@ -32,7 +32,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Redacts sensitive seed strings from text using `@reseed/stellar` sanitizer plus
+ * Redacts sensitive seed strings from text using `@reseed-labs/stellar` sanitizer plus
  * explicit replacement for any in-memory root seed supplied during the current run.
  */
 export function sanitizeCliText(text: string, rootSeed?: string): string {

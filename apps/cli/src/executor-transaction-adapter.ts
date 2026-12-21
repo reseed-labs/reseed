@@ -6,7 +6,7 @@
  * Boundary: this adapter maps each requested step through the real Task 2
  * mapper (against the canonical-bound reconciler view captured at
  * construction), builds the exact mapped request with the existing
- * `@reseed/stellar` builders, and signs it in memory via
+ * `@reseed-labs/stellar` builders, and signs it in memory via
  * `signTransactionInMemory()`. Only the SDK-free `ExecutorPreparedTransaction`
  * metadata leaves the adapter; signed XDR is kept in a private, unexported
  * `WeakMap` keyed by the exact prepared object returned to the caller.
@@ -54,7 +54,7 @@ import {
   type ReconciledPlanStep,
   type TransactionAttemptEvidence,
   type UnmatchedPaymentHistoryAuthorization,
-} from "@reseed/core";
+} from "@reseed-labs/core";
 import {
   buildOfferTransaction,
   buildSponsoredTransaction,
@@ -91,7 +91,7 @@ import {
   type TransactionObservationResult,
   type TransactionSignerInput,
   type UnsignedTransactionResult,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import type { ExecutorEvidenceStore } from "./executor-evidence-store.js";
 import type { ExecutorRpcClient } from "./executor-rpc-client.js";
 import { revocationFingerprint, type SponsorshipRevocationEvidence } from "./sponsorship-revocation-evidence.js";
@@ -149,7 +149,7 @@ export class ExecutorTransactionAdapterError extends Error {
   readonly code: ExecutorTransactionAdapterErrorCode;
   /** Underlying mapper errors, preserved without lossy transformation. */
   readonly mappingErrors?: readonly ExecutionRequestMappingError[];
-  /** Sanitized `@reseed/stellar` error code for build/signing failures. */
+  /** Sanitized `@reseed-labs/stellar` error code for build/signing failures. */
   readonly causeCode?: string;
   readonly blockedBasis?: string;
   readonly authorizationReason?: string;

@@ -13,10 +13,25 @@ export async function normalizeArchiveModes(stage, bins = {}) {
 }
 
 export const WORKSPACES = [
-  { path: "packages/stellar", name: "@reseed/stellar", readme: "stellar" },
-  { path: "packages/core", name: "@reseed/core", readme: "core" },
-  { path: "apps/cli", name: "@reseed/cli", readme: "cli" },
+  { path: "packages/stellar", name: "@reseed-labs/stellar", readme: "stellar" },
+  { path: "packages/core", name: "@reseed-labs/core", readme: "core" },
+  { path: "apps/cli", name: "@reseed-labs/cli", readme: "cli" },
 ];
+
+// Derive filenames from the fixed allowlist, never from a downloaded manifest.
+export function archiveName(workspace, version) {
+  return workspace.name.slice(1).replace("/", "-") + "-" + version + ".tgz";
+}
+
+function assertDependency(name, dependency, version) {
+  if (name.startsWith("@reseed/") || /^npm:@reseed(-labs)?\//.test(dependency)) {
+    throw new Error("Unexpected legacy or aliased Reseed dependency.");
+  }
+  if (!name.startsWith("@reseed-labs/")) return;
+  if (!WORKSPACES.some((item) => item.name === name) || dependency !== version) {
+    throw new Error("Internal dependencies must pin a release workspace at the release version.");
+  }
+}
 
 export function assertReleaseVersions(root, manifests, cliVersion) {
   const version = root.version;
@@ -25,8 +40,10 @@ export function assertReleaseVersions(root, manifests, cliVersion) {
   }
   for (const manifest of manifests) {
     if (manifest.version !== version) throw new Error("Workspace versions must match the root.");
-    for (const [name, dependency] of Object.entries(manifest.dependencies ?? {})) {
-      if (name.startsWith("@reseed/") && dependency !== version) throw new Error("Internal dependencies must pin the release version.");
+    for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+      for (const [name, dependency] of Object.entries(manifest[field] ?? {})) {
+        assertDependency(name, dependency, version);
+      }
     }
   }
   if (cliVersion !== version) throw new Error("CLI version must match the release version.");

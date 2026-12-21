@@ -10,7 +10,7 @@ npm run build
 node examples/integrations/plan.mjs examples/tutorials/local-fixture.json
 ```
 
-The example prints only network, step identifiers and waves. Consumers can import `validateAndBuildExecutionPlan` from `@reseed/core` and handle validation errors at their application boundary. Package installation and compatibility are covered in the [distribution guide](package-distribution.md).
+The example prints only network, step identifiers and waves. Consumers can import `validateAndBuildExecutionPlan` from `@reseed-labs/core` and handle validation errors at their application boundary. Package installation and compatibility are covered in the [distribution guide](package-distribution.md).
 
 ## Run in CI
 

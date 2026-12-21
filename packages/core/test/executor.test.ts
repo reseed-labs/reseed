@@ -1,7 +1,7 @@
 import {
   deriveAccountPublicKey,
   getExpectedPassphrase,
-} from "@reseed/stellar";
+} from "@reseed-labs/stellar";
 import { describe, expect, it } from "vitest";
 import {
   ExecutorContractError,
