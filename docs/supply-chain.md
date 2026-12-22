@@ -45,6 +45,34 @@ npm run security:review -- "$review_dir/packages" "$review_dir/security" "$appro
 
 Stop on any nonzero exit. The verifier checks exactly three archives and three metadata files, rejects links, repacks from source, compares manifest identities, checks each digest and reconstructs the production inventory from the lockfile. In our npm 11.17 rehearsal, the raw inventory used the checkout directory for the root name. Generation now checks the root reference and version and writes the locked package name before hashing. Rebuild in a differently named directory to confirm portability. Only the SBOM serial number and timestamp can vary between builds. Downloaded root metadata is compared without rewriting it. A different toolchain, dirty checkout, unreviewed revision, edited component or altered graph must fail. This procedure establishes local integrity. Unsigned mode provides no proof of signer identity.
 
+### Investigating an archive identity mismatch
+
+Check the producer's Node and npm versions, the full source revision and the
+working tree before repacking. A clean Git status can still hide a checkout
+that converted LF to CRLF. The packager copies TypeScript sources, the
+license and the package READMEs byte for byte. The build report also hashes
+the raw lockfile. [Git attributes](https://git-scm.com/docs/gitattributes)
+keep these inputs at LF in new checkouts of revisions containing the rules.
+
+For a review of an earlier revision, use a fresh directory with checkout
+conversion disabled locally. Set `approved` to the independently reviewed
+full commit SHA first. Stop on any failed command.
+
+```bash
+git clone --no-checkout -c core.autocrlf=false https://github.com/reseed-labs/reseed.git reseed-review
+cd reseed-review
+git switch --detach "${approved:?set the reviewed commit first}"
+test "$(git rev-parse HEAD)" = "$approved"
+test -z "$(git status --porcelain)"
+git ls-files --eol -- LICENSE package-lock.json release/readmes packages/stellar/src packages/core/src apps/cli/src
+```
+
+Check for `i/lf` and `w/lf` on the text inputs. Repeat the original verification
+with the exact toolchain, artifact and mode. Keep signed reviews in signed
+mode. Never normalize downloaded files, edit the manifest or substitute a
+different commit to make a digest match. If verification still fails, record
+the platform, tool versions and differing file hashes and stop the release.
+
 ## Signed build provenance
 
 The [candidate workflow](../.github/workflows/attest-candidate.yml) accepts only a [manual dispatch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch). Review the workflow, its five pinned actions and its permissions independently before merging to `main`. Only the protected signing job requests `id-token: write` and `attestations: write`. Review the [attestation action](https://github.com/actions/attest/commit/1e69f48acb82d1966a394da916b4c1698aa569d6) and its inputs. Keep the environment separate from Testnet and npm.

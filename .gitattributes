@@ -1,0 +1,6 @@
+# Release archives copy source, license and README bytes. Build inputs hash the lockfile.
+/LICENSE text eol=lf
+/package-lock.json text eol=lf
+/release/readmes/*.md text eol=lf
+/packages/*/src/**/*.ts text eol=lf
+/apps/*/src/**/*.ts text eol=lf
