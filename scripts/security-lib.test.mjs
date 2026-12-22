@@ -120,9 +120,14 @@ test("detached evidence binds the clean source, graph, file bytes and toolchain"
 test("attestation requires the exact trusted workflow and reviewed commit", async () => {
   const { attestationArgs } = await import("./review-candidate.mjs");
   const { readFileSync, existsSync } = await import("node:fs");
-  const file = new URL("../release/templates/attest-candidate.yml", import.meta.url);
-  const workflow = readFileSync(file, "utf8");
-  assert.equal(existsSync(new URL("../.github/workflows/attest-candidate.yml", import.meta.url)), false);
+  const { createHash } = await import("node:crypto");
+  const file = new URL("../.github/workflows/attest-candidate.yml", import.meta.url);
+  const workflow = readFileSync(file, "utf8").replaceAll("\r\n", "\n");
+  assert.equal(existsSync(new URL("../release/templates/attest-candidate.yml", import.meta.url)), false);
+  // Review the entire policy (including action pins and triggers) before updating this snapshot.
+  assert.equal(createHash("sha256").update(workflow).digest("hex"),
+    "5b169eab540d2852c39d0cb86af46274db0c92645b2a1904d7b63fc75fb1b7d0");
+  assert.match(workflow, /^on:\n  workflow_dispatch:\n    inputs:\n      expected-sha:/m);
   const [build, attest] = workflow.split("\n  attest:\n");
   assert.doesNotMatch(build, /id-token: write|attestations: write/);
   assert.match(build, /\.prevent_self_review == true/);
@@ -133,6 +138,7 @@ test("attestation requires the exact trusted workflow and reviewed commit", asyn
   assert.match(attest, /push-to-registry: false/);
   assert.match(attest, /create-storage-record: false/);
   assert.match(attest, /environment: reseed-provenance/);
+  assert.match(attest, /permissions:\n      contents: read\n      id-token: write\n      attestations: write\n    steps:/);
   assert.match(attest, /actions\/attest@[0-9a-f]{40}/);
   assert.doesNotMatch(attest, /checkout@|run:|npm publish|contents: write/);
   assert.doesNotMatch(workflow, /npm (stage )?publish|secrets\./);
