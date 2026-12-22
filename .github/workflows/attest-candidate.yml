@@ -1,4 +1,4 @@
-# INACTIVE template. Activation requires a separate approved workflow PR.
+# A manual dispatch requires separate owner authorization for the reviewed main SHA.
 name: Attest reviewed candidate
 on:
   workflow_dispatch:
@@ -32,7 +32,8 @@ jobs:
           [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/attest-candidate.yml@$GITHUB_REF" ]] || exit 1
           [[ "$GITHUB_ACTOR_ID" =~ ^[1-9][0-9]*$ ]] || exit 1
           environment="repos/$GITHUB_REPOSITORY/environments/reseed-provenance"
-          gh api "$environment" | jq -e --arg actor "$GITHUB_ACTOR_ID" '
+          gh api "$environment" | jq -es --arg actor "$GITHUB_ACTOR_ID" '
+            select(length == 1) | .[0] |
             .name == "reseed-provenance" and .can_admins_bypass == false and
             .deployment_branch_policy.protected_branches == false and
             .deployment_branch_policy.custom_branch_policies == true and
@@ -43,7 +44,8 @@ jobs:
                   (.reviewer.id | type == "number" and . > 0 and . == floor) and
                   (.type == "Team" or (.type == "User" and (.reviewer.id | tostring) != $actor))))))
           ' > /dev/null
-          gh api "$environment/deployment-branch-policies" | jq -e '
+          gh api "$environment/deployment-branch-policies" | jq -es '
+            select(length == 1) | .[0] |
             .total_count == 1 and
             (.branch_policies | type == "array" and length == 1 and
               .[0].type == "branch" and .[0].name == "main")

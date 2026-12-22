@@ -173,9 +173,9 @@ const protectedEnvironment = {
 };
 const mainBranch = { type: "branch", name: "main" };
 
-// Exercise the template's actual pre-checkout shell with only synthetic API responses.
+// Exercise the workflow's actual pre-checkout shell with only synthetic API responses.
 function provenancePreflight(overrides = {}) {
-  const workflow = readFileSync(new URL("../../../release/templates/attest-candidate.yml", import.meta.url), "utf8");
+  const workflow = readFileSync(new URL("../../workflows/attest-candidate.yml", import.meta.url), "utf8");
   const guard = /run: \|\n([\s\S]+?)\n {6}- uses: actions\/checkout@/.exec(workflow)?.[1];
   assert.ok(guard);
   const mock = [
@@ -204,7 +204,7 @@ test("provenance requires a fresh protected main dispatch at the reviewed workfl
   assert.equal(provenancePreflight(), 0);
   for (const change of [
     { GITHUB_REPOSITORY: "other/reseed" }, { GITHUB_REF: "refs/tags/main" }, { GITHUB_REF_PROTECTED: "false" },
-    { GITHUB_EVENT_NAME: "push" }, { GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_WORKFLOW_SHA: "b".repeat(40) },
+    { GITHUB_EVENT_NAME: "push" }, { GITHUB_EVENT_NAME: "pull_request" }, { GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_WORKFLOW_SHA: "b".repeat(40) },
     { GITHUB_WORKFLOW_REF: "other/reseed/.github/workflows/attest-candidate.yml@refs/heads/main" },
     { APPROVED: "b".repeat(40) }, { APPROVED: "main", GITHUB_SHA: "main", GITHUB_WORKFLOW_SHA: "main" },
   ]) assert.notEqual(provenancePreflight(change), 0, JSON.stringify(change));
@@ -238,4 +238,11 @@ test("provenance requires exactly one deployment rule for the literal main branc
   for (const value of ["", "null", "{", JSON.stringify({ total_count: 2, branch_policies: [mainBranch] })]) {
     assert.notEqual(provenancePreflight({ RULES_JSON: value }), 0);
   }
+});
+
+test("provenance fails closed on ambiguous environment or branch responses", () => {
+  const env = JSON.stringify(protectedEnvironment);
+  const policies = JSON.stringify({ total_count: 1, branch_policies: [mainBranch] });
+  assert.notEqual(provenancePreflight({ ENV_JSON: `{}\n${env}` }), 0);
+  assert.notEqual(provenancePreflight({ RULES_JSON: `{}\n${policies}` }), 0);
 });
