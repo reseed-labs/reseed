@@ -17,6 +17,14 @@ Ordinary `npm run check` verifies strict TypeScript and ESLint boundaries across
 
 ---
 
+### README Quick Start check
+
+After the E2E suite, the same hosted job runs a [separate walkthrough](../test/readme-quickstart.sh) of the [Quick Start](../README.md#quick-start). The job supplies the initial installation and build. An [offline test](../test/adoption-examples.test.ts) compares the documented Bash blocks with the reviewed commands in the job and script. The script never executes Markdown.
+
+To repeat the check, use a disposable environment with Bash, Docker, jq, port 8000 available and no container named `reseed-quickstart`. Run `npm ci`, `npm run build` and `bash test/readme-quickstart.sh` from the repository root. The script uses a fresh test-only seed with the pinned loopback network. It verifies the first apply, checks that the repeat needs no signing, submission or funding, and inspects the same evidence. It discards its temporary evidence on exit. No journal is uploaded.
+
+An unsuccessful command fails the walkthrough. It never retries a live apply automatically. For diagnosis on a fresh disposable network, use the [manual tutorial](./tutorial-local-fixture.md) so you can retain evidence locally. This CI check cannot establish external developer feedback.
+
 ## 2. Pinned Quickstart Container Image
 
 The E2E harness and CI workflow pin an immutable SHA-256 container digest (no unpinned `:latest` tag):
@@ -106,4 +114,5 @@ An eighth issuer exercises `INVALID_RESULTING_ACCOUNT_FLAGS`. The CLI refuses to
   1. Checks out repo, sets up Node `22`, runs `npm ci` and `npm run build`.
   2. Pulls pinned `$RESEED_E2E_QUICKSTART_IMAGE`.
   3. Executes `npm run test:e2e` (`timeout-minutes: 20`).
-  4. Runs `if: always()` cleanup removing any lingering `reseed-qs-*` Docker containers.
+  4. Runs the [README walkthrough](#readme-quick-start-check) on a fresh disposable network with a six-minute timeout.
+  5. Runs `if: always()` cleanup removing any lingering `reseed-qs-*` Docker containers.
