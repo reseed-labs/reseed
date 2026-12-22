@@ -4,10 +4,33 @@ import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { archiveName, assertReleaseVersions, changelogEntries, consumerInstallArgs, normalizeArchiveModes, WORKSPACES } from "./release-lib.mjs";
+
+test("release inputs retain LF bytes when Git converts other text to CRLF", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "reseed-checkout-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args) => promisify(execFile)("git", ["-c", "core.autocrlf=true", ...args], {
+    cwd: root,
+    env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1" },
+  });
+  await git("init", "--quiet");
+  await writeFile(join(root, ".gitattributes"), await readFile(new URL("../.gitattributes", import.meta.url)));
+  const inputs = ["LICENSE", "package-lock.json", ...WORKSPACES.flatMap(({ path, readme }) => [
+    path + "/src/index.ts", path + "/src/nested/helper.ts", "release/readmes/" + readme + ".md",
+  ])];
+  for (const file of [...inputs, "unrelated.txt"]) {
+    await mkdir(dirname(join(root, file)), { recursive: true });
+    await writeFile(join(root, file), "one\ntwo\n");
+  }
+  await git("add", ".");
+  await git("checkout-index", "--all", "--prefix=replay/");
+  const replay = (file) => readFile(join(root, "replay", file), "utf8");
+  assert.equal(await replay("unrelated.txt"), "one\r\ntwo\r\n");
+  for (const file of inputs) assert.equal(await replay(file), "one\ntwo\n", file);
+});
 
 test("consumer verification refreshes cached metadata and still rejects missing versions", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "reseed-registry-"));
