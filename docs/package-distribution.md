@@ -16,7 +16,7 @@ The manual [prepare workflow](../.github/workflows/prepare-release.yml) audits d
 
 The output directory must not exist. The release manifest records archive names and SHA-256 checksums. Verification installs the archives into a temporary consumer with lifecycle scripts disabled. It audits the resulting production lockfile before exercising the CLI and typechecking imports. Each preparation job on Node 22.12, 24 and 26 repeats the audit on its own clean install of the downloaded archives before running the CLI.
 
-Local verification limits each npm configuration and audit subprocess to one minute and each other subprocess to five minutes. The hosted install, audit and CLI step has an eight-minute limit per runtime. Failures identify the operation without printing child process output. Investigate registry errors privately in a fresh directory.
+Local verification limits each npm configuration and audit subprocess to one minute and each other subprocess to five minutes. The hosted install, audit and CLI step has an eight-minute limit per runtime. Failures identify the operation without printing child process output. If the job reports `Consumer npm configuration check failed.`, npm could not read its offline setting. Check `npm config get offline` privately in the same environment. A successful online check returns `false`.
 
 ### If the consumer audit fails
 

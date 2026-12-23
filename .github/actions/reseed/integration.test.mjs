@@ -167,7 +167,7 @@ case "$1" in
     chmod +x node_modules/.bin/reseed ;;
   config)
     [[ "$*" == "config get offline" ]] || exit 2
-    [[ "$CASE" != config-failure ]] || exit 1
+    if [[ "$CASE" == config-failure ]]; then echo "private diagnostic"; exit 1; fi
     if [[ "$CASE" == offline ]]; then echo true; else echo false; fi ;;
   audit)
     [[ "$*" == "audit --omit=dev --audit-level=high --json" && -f package-lock.json ]] || exit 2
@@ -191,6 +191,10 @@ esac`, { mode: 0o700 });
       env: { PATH: root + ":" + process.env.PATH, TMPDIR: root, GITHUB_WORKSPACE: root, TRACE: trace, CASE: name, REPORT: data } });
     assert.ifError(result.error);
     assert.doesNotMatch(result.stdout + result.stderr, /private diagnostic/);
+    if (name === "config-failure") {
+      assert.equal(result.status, 1);
+      assert.equal(result.stderr.trim(), "Consumer npm configuration check failed.");
+    }
     assert.equal(result.status === 0, name === "clean", name);
     const expected = name === "clean" ? "audit\nCLI --version\nCLI --help\nCLI validate\nCLI plan\n" :
       ["offline", "install-failure", "config-failure"].includes(name) ? "" : "audit\n";

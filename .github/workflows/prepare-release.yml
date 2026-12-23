@@ -75,7 +75,10 @@ jobs:
             exit 1
           fi
           # This job has no source checkout. Match auditConsumer in scripts/release-lib.mjs.
-          offline=$(npm config get offline 2>/dev/null) || exit 1
+          if ! offline=$(npm config get offline 2>/dev/null); then
+            echo "Consumer npm configuration check failed." >&2
+            exit 1
+          fi
           [[ "$offline" == false ]] || { echo "Consumer audit requires an online registry." >&2; exit 1; }
           npm audit --omit=dev --audit-level=high --json 2>/dev/null | jq -se '
             length == 1 and (.[0] |
