@@ -143,6 +143,61 @@ test("candidate preparation verifies contracts before packaging and security evi
   }
 });
 
+test("each preparation consumer audits its own install before CLI execution and keeps diagnostics private", async (t) => {
+  const workflow = readFileSync(new URL("../../workflows/prepare-release.yml", import.meta.url), "utf8");
+  const step = workflow.split("      - name: Install and audit the actual archives before running the CLI")[1];
+  assert.match(step, /timeout-minutes: 8/);
+  const script = step.split("run: |\n")[1].replace(/^ {10}/gm, "");
+  const root = await mkdtemp(join(tmpdir(), "reseed-consumer-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const packages = join(root, "candidate/packages");
+  await mkdir(packages, { recursive: true });
+  await writeFile(join(packages, "release-manifest.json"), '{"version":"test"}');
+  // Stub npm and the installed CLI. Only jq, Bash and local filesystem tools run.
+  await writeFile(join(root, "npm"), `#!/bin/bash
+set -eu
+echo "private diagnostic" >&2
+case "$1" in
+  install)
+    [[ "$*" == "install --ignore-scripts --package-lock --no-audit --no-fund "* ]] || exit 2
+    [[ "$CASE" != install-failure ]] || exit 1
+    mkdir -p node_modules/.bin
+    touch package-lock.json
+    printf '%s\\n' '#!/bin/bash' 'echo "CLI $1" >> "$TRACE"' 'echo test' > node_modules/.bin/reseed
+    chmod +x node_modules/.bin/reseed ;;
+  config)
+    [[ "$*" == "config get offline" ]] || exit 2
+    [[ "$CASE" != config-failure ]] || exit 1
+    if [[ "$CASE" == offline ]]; then echo true; else echo false; fi ;;
+  audit)
+    [[ "$*" == "audit --omit=dev --audit-level=high --json" && -f package-lock.json ]] || exit 2
+    echo audit >> "$TRACE"
+    echo "$REPORT"
+    [[ "$CASE" != audit-failure ]] ;;
+  *) exit 2 ;;
+esac`, { mode: 0o700 });
+  const report = (high = 0, critical = 0, prod = 4) => JSON.stringify({ auditReportVersion: 2,
+    metadata: { dependencies: { prod }, vulnerabilities: { high, critical } } });
+  for (const [name, data] of [
+    ["clean", report()], ["offline", report()], ["install-failure", report()], ["audit-failure", report()],
+    ["high", report(1)], ["critical", report(0, 1)], ["short", report(0, 0, 2)], ["malformed", "private diagnostic"],
+    ["empty", ""], ["multiple", report() + "\n" + report()], ["incomplete", "{}"],
+    ["config-failure", report()], ["invalid-count", report(0, 0, 3.5)],
+    ["error", JSON.stringify({ ...JSON.parse(report()), error: "private diagnostic" })],
+  ]) {
+    const trace = join(root, name);
+    await writeFile(trace, "");
+    const result = spawnSync("bash", ["-c", script], { cwd: root, encoding: "utf8", timeout: 10_000,
+      env: { PATH: root + ":" + process.env.PATH, TMPDIR: root, GITHUB_WORKSPACE: root, TRACE: trace, CASE: name, REPORT: data } });
+    assert.ifError(result.error);
+    assert.doesNotMatch(result.stdout + result.stderr, /private diagnostic/);
+    assert.equal(result.status === 0, name === "clean", name);
+    const expected = name === "clean" ? "audit\nCLI --version\nCLI --help\nCLI validate\nCLI plan\n" :
+      ["offline", "install-failure", "config-failure"].includes(name) ? "" : "audit\n";
+    assert.equal(readFileSync(trace, "utf8"), expected, name);
+  }
+});
+
 test("preparation fails before checkout for an unreviewed source", async () => {
   const { readFile } = await import("node:fs/promises");
   const { spawnSync: runShell } = await import("node:child_process");

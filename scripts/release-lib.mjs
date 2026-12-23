@@ -29,12 +29,27 @@ export function consumerInstallArgs(archives) {
   return ["install", "--package-lock", "--no-prefer-offline", "--prefer-online", "--ignore-scripts", "--no-audit", "--no-fund", ...archives];
 }
 
+// npm diagnostics can contain private registry URLs. Use a fixed operation
+// label and never include command arguments or child output in failures.
+function runPrivate(label, args, cwd, timeout, spawn) {
+  const result = spawn(process.execPath, args, {
+    cwd, encoding: "utf8", timeout, killSignal: "SIGKILL", maxBuffer: 10 * 1024 * 1024,
+  });
+  if (result.error?.code === "ETIMEDOUT") throw new Error(`${label} timed out.`);
+  if (result.error || result.signal || result.status === null) throw new Error(`${label} did not complete.`);
+  return result;
+}
+
+export function runReleaseStep(label, args, cwd, spawn = spawnSync) {
+  const result = runPrivate(label, args, cwd, 300_000, spawn);
+  if (result.status !== 0) throw new Error(`${label} failed (exit ${result.status}).`);
+  return result.stdout.trim();
+}
+
 // Root overrides do not travel with tarballs. Audit the actual consumer graph
 // before executing any of its code. Never echo npm output or registry URLs.
 export function auditConsumer(npm, cwd, spawn = spawnSync) {
-  const run = (...args) => spawn(process.execPath, [npm, ...args], {
-    cwd, encoding: "utf8", maxBuffer: 10 * 1024 * 1024,
-  });
+  const run = (...args) => runPrivate("Consumer audit", [npm, ...args], cwd, 60_000, spawn);
   // npm can report zero advisories with exit code 0 in offline mode.
   const offline = run("config", "get", "offline");
   if (offline.status !== 0 || offline.stdout.trim() !== "false") {

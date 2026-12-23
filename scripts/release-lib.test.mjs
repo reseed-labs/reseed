@@ -7,13 +7,28 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { archiveName, assertReleaseVersions, auditConsumer, changelogEntries, consumerInstallArgs, normalizeArchiveModes, WORKSPACES } from "./release-lib.mjs";
+import { archiveName, assertReleaseVersions, auditConsumer, changelogEntries, consumerInstallArgs, normalizeArchiveModes, runReleaseStep, WORKSPACES } from "./release-lib.mjs";
+
+test("release steps bound execution and suppress both output streams on failure", () => {
+  const install = (result) => runReleaseStep("Consumer install", ["private argument"], "scratch", (_, args, options) => {
+    assert.equal(options.timeout, 300_000);
+    assert.equal(options.killSignal, "SIGKILL");
+    assert.deepEqual(args, ["private argument"]);
+    return { stdout: "private output", stderr: "private diagnostic", ...result };
+  });
+  assert.throws(() => install({ status: 17 }), { message: "Consumer install failed (exit 17)." });
+  assert.throws(() => install({ status: null, error: { code: "ETIMEDOUT" } }), { message: "Consumer install timed out." });
+  assert.throws(() => install({ status: null, signal: "SIGTERM" }), { message: "Consumer install did not complete." });
+  assert.equal(install({ status: 0, stdout: "1.0.0-rc.1\n" }), "1.0.0-rc.1");
+});
 
 test("consumer audit checks the isolated production graph before accepting the install", () => {
   const calls = [];
   const spawn = (command, args, options) => {
     assert.equal(command, process.execPath);
     assert.equal(options.cwd, "consumer");
+    assert.equal(options.timeout, 60_000);
+    assert.equal(options.killSignal, "SIGKILL");
     calls.push(args);
     return { status: 0, stdout: args[1] === "config" ? "false\n" : JSON.stringify({
       auditReportVersion: 2, metadata: { dependencies: { prod: 45 }, vulnerabilities: { moderate: 1, high: 0, critical: 0 } },
@@ -38,6 +53,10 @@ test("consumer audit rejects offline mode, missing coverage and failed or unsafe
     ["false", 0, "{}", /incomplete/],
     ["false", 0, report(0, 0, 0), /incomplete/],
     ["false", 0, report("0", 0), /incomplete/],
+    ["false", 0, report(-1, 0), /incomplete/],
+    ["false", 0, report(0, -1), /incomplete/],
+    ["false", 0, JSON.stringify({ ...JSON.parse(report(0, 0)), error: "private diagnostic" }), /incomplete/],
+    ["false", null, report(0, 0), /did not complete/],
     ["false", 1, report(0, 0), /audit failed/],
     ["false", 0, report(1, 0), /1 high/],
     ["false", 0, report(0, 2), /2 critical/],
@@ -47,6 +66,14 @@ test("consumer audit rejects offline mode, missing coverage and failed or unsafe
     assert.throws(() => auditConsumer("npm-cli.js", "consumer", spawn),
       (err) => error.test(err.message) && !err.message.includes("private diagnostic"));
   }
+});
+
+test("consumer audit stops if the offline check fails or the registry times out", () => {
+  const failed = () => ({ status: 1, stdout: "false", stderr: "private diagnostic" });
+  assert.throws(() => auditConsumer("npm", "consumer", failed), /online npm registry/);
+  const timeout = (_, args) => args[1] === "config" ? { status: 0, stdout: "false" } :
+    { status: null, error: { code: "ETIMEDOUT" }, stderr: "private diagnostic" };
+  assert.throws(() => auditConsumer("npm", "consumer", timeout), { message: "Consumer audit timed out." });
 });
 
 test("release inputs retain LF bytes when Git converts other text to CRLF", async (t) => {

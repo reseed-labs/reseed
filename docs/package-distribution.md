@@ -14,7 +14,9 @@ npm run release:pack -- --output /path/to/new-directory
 
 The manual [prepare workflow](../.github/workflows/prepare-release.yml) audits dependencies and runs `npm run release:check` before it packs the candidate. It verifies the SBOM and archive digests before upload. It has read-only repository access and no publication step. Use the source revision and checksums from the same build.
 
-The output directory must not exist. The release manifest records archive names and SHA-256 checksums. Verification installs the archives into a temporary consumer with lifecycle scripts disabled. It audits the resulting production lockfile before exercising the CLI and typechecking imports. The manual Prepare release archives workflow produces review artifacts.
+The output directory must not exist. The release manifest records archive names and SHA-256 checksums. Verification installs the archives into a temporary consumer with lifecycle scripts disabled. It audits the resulting production lockfile before exercising the CLI and typechecking imports. Each preparation job on Node 22.12, 24 and 26 repeats the audit on its own clean install of the downloaded archives before running the CLI.
+
+Local verification limits each npm configuration and audit subprocess to one minute and each other subprocess to five minutes. The hosted install, audit and CLI step has an eight-minute limit per runtime. Failures identify the operation without printing child process output. Investigate registry errors privately in a fresh directory.
 
 ### If the consumer audit fails
 

@@ -58,15 +58,31 @@ jobs:
         with:
           name: reseed-release-candidates
           path: candidate
-      - name: Install the actual artifacts in a new consumer
+      - name: Install and audit the actual archives before running the CLI
+        timeout-minutes: 8
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
           packages="$GITHUB_WORKSPACE/candidate/packages"
           version=$(jq -er '.version' "$packages/release-manifest.json")
-          cd "$(mktemp -d)"
+          consumer=$(mktemp -d)
+          trap 'rm -rf -- "$consumer"' EXIT
+          cd "$consumer"
           echo '{"name":"review-consumer","private":true}' > package.json
-          npm install --ignore-scripts --no-audit --no-fund "$packages"/*.tgz
+          if ! npm install --ignore-scripts --package-lock --no-audit --no-fund "$packages"/*.tgz >/dev/null 2>&1; then
+            echo "Consumer install failed." >&2
+            exit 1
+          fi
+          # This job has no source checkout. Match auditConsumer in scripts/release-lib.mjs.
+          offline=$(npm config get offline 2>/dev/null) || exit 1
+          [[ "$offline" == false ]] || { echo "Consumer audit requires an online registry." >&2; exit 1; }
+          npm audit --omit=dev --audit-level=high --json 2>/dev/null | jq -se '
+            length == 1 and (.[0] |
+              .auditReportVersion == 2 and (.error | not)
+              and (.metadata.dependencies.prod | type == "number" and . >= 3 and . == floor and . <= 9007199254740991)
+              and .metadata.vulnerabilities.high == 0 and .metadata.vulnerabilities.critical == 0)
+          ' >/dev/null 2>&1 || { echo "Consumer audit failed." >&2; exit 1; }
           test "$(node_modules/.bin/reseed --version)" = "$version"
           node_modules/.bin/reseed --help
           echo '{"version":1,"network":"quickstart","seed":{"mode":"env","envVar":"RESEED_TEST_SEED","testOnly":true},"accounts":[{"alias":"alice","source":"derived"}]}' > fixture.json
