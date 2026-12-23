@@ -21,7 +21,9 @@ Ordinary `npm run check` verifies strict TypeScript and ESLint boundaries across
 
 After the E2E suite, the same hosted job runs a [separate walkthrough](../test/readme-quickstart.sh) of the [Quick Start](../README.md#quick-start). The job supplies the initial installation and build. An [offline test](../test/adoption-examples.test.ts) compares the documented Bash blocks with the reviewed commands in the job and script. The script never executes Markdown.
 
-To repeat the check, use a disposable environment with Bash, Docker, jq, port 8000 available and no container named `reseed-quickstart`. Run `npm ci`, `npm run build` and `bash test/readme-quickstart.sh` from the repository root. The script uses a fresh test-only seed with the pinned loopback network. It verifies the first apply, checks that the repeat needs no signing, submission or funding, and inspects the same evidence. It discards its temporary evidence on exit. No journal is uploaded.
+To repeat the check, use a disposable environment with Bash, Docker, jq, port 8000 available and no container named `reseed-quickstart`. Run `npm ci`, `npm run build` and `bash test/readme-quickstart.sh` from the repository root. The script uses a fresh test-only seed with the pinned loopback network. It discards its temporary evidence on exit. No journal is uploaded.
+
+The walkthrough runs the README commands verbatim. It checks that the journal is byte-for-byte unchanged after the second apply and that `inspect --json` reports verified funding for two distinct accounts. The [tutorial E2E test](../test/e2e/quickstart-tutorial.e2e.ts) separately checks the repeat's JSON result for `signed: false`, `submitted: false` and an empty `friendbotExecutions` array. Neither check parses human-readable output.
 
 An unsuccessful command fails the walkthrough. It never retries a live apply automatically. For diagnosis on a fresh disposable network, use the [manual tutorial](./tutorial-local-fixture.md) so you can retain evidence locally. This CI check cannot establish external developer feedback.
 

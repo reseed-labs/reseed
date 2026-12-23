@@ -44,22 +44,34 @@ echo "Running README validation, planning, dry run, initial apply and verificati
 } >/dev/null 2>&1
 
 echo "Checking repeat apply, status and evidence inspection"
+# The README uses human output. Compare the journal without printing it.
+cp "$fixture_dir/evidence.json" "$scratch/before-repeat.json"
 {
   node apps/cli/dist/bin.js apply examples/tutorials/local-fixture.json --rpc-url http://127.0.0.1:8000/rpc --friendbot-url http://127.0.0.1:8000/friendbot --evidence-store "$fixture_dir/evidence.json"
-} > "$scratch/repeat" 2>&1
-grep -Fq 'signed=false, submitted=false, network=quickstart' "$scratch/repeat"
-if grep -Fq 'Friendbot ' "$scratch/repeat"; then exit 1; fi
+} >/dev/null 2>&1
+cmp -s "$scratch/before-repeat.json" "$fixture_dir/evidence.json" || {
+  echo "Repeat apply changed the evidence journal." >&2
+  exit 1
+}
 {
   node apps/cli/dist/bin.js status examples/tutorials/local-fixture.json --rpc-url http://127.0.0.1:8000/rpc --evidence-store "$fixture_dir/evidence.json" --json
 } > "$scratch/status" 2>/dev/null
-jq -e '.command == "status" and .exitCode == 0 and .signed == false and .submitted == false' "$scratch/status" >/dev/null 2>&1
+jq -se 'length == 1 and (.[0] | .command == "status" and .exitCode == 0 and .signed == false and .submitted == false)' "$scratch/status" >/dev/null 2>&1
 {
   node apps/cli/dist/bin.js inspect --network quickstart --evidence-store "$fixture_dir/evidence.json" --json
 } > "$scratch/inspect" 2>/dev/null
-jq -e '.command == "inspect" and .exitCode == 0 and .format.attemptCount > 0' "$scratch/inspect" >/dev/null 2>&1
+jq -se '
+  length == 1 and (.[0] |
+    .command == "inspect" and .exitCode == 0
+    and (.format.attemptCount | type == "number" and . > 0)
+    and (.funding | type == "array" and length == 2
+      and all(.[]; .stage == "verified" and (.accountId | type == "string" and length > 0))
+      and (map(.accountId) | unique | length == 2))
+  )
+' "$scratch/inspect" >/dev/null 2>&1
 
 [[ $(docker inspect --format '{{.Id}}' reseed-quickstart) == "$container_id" ]] || exit 1
 docker stop reseed-quickstart
 unset RESEED_TEST_SEED
 container_id=
-echo "README Quick Start passed with no repeat signing, submission or funding."
+echo "README Quick Start passed with unchanged repeat evidence and two verified accounts."
