@@ -38,7 +38,9 @@ it("keeps the reviewed Quick Start commands in sync without executing Markdown",
   const read = async (path: string) => (await readFile(path, "utf8")).replaceAll("\r\n", "\n");
   const readme = await read("README.md");
   const section = readme.split("## Quick Start\n")[1]?.split("\n## ")[0] ?? "";
-  const commands = (text: string) => text.replace(/\\\n\s*/g, "").split("\n").map((line) => line.trim());
+  // Shell line continuation removes only the backslash and newline. Preserve
+  // indentation so a missing separator cannot silently join two arguments.
+  const commands = (text: string) => text.replace(/\\\n/g, "").split("\n").map((line) => line.trim());
   const documented = [...section.matchAll(/^```bash\n([\s\S]*?)\n```$/gm)]
     .flatMap((block) => commands(block[1] ?? ""));
   const job = await read(".github/workflows/e2e-quickstart.yml");
@@ -47,9 +49,11 @@ it("keeps the reviewed Quick Start commands in sync without executing Markdown",
   expect(steps.filter((step) => ["npm ci", "npm run build", walkthrough].includes(step ?? "")))
     .toEqual(["npm ci", "npm run build", walkthrough]);
   const script = commands(await read("test/readme-quickstart.sh"));
-  const start = script.findIndex((line) => line.startsWith("docker run "));
+  const start = script.findIndex((line) => line.startsWith('container_id="$(docker run '));
+  expect(start).toBeGreaterThan(-1);
   const replay = script.slice(start).filter((line) =>
-    /^(?:docker (?:run|stop) |node |export RESEED_TEST_SEED=|fixture_dir=|unset RESEED_TEST_SEED$)/.test(line));
+    /^(?:container_id=|docker (?:run|stop) |node |export RESEED_TEST_SEED=|fixture_dir=|unset RESEED_TEST_SEED$)/.test(line));
   expect(documented).toHaveLength(16);
+  expect(documented.at(-2)).toBe('docker stop "$container_id"');
   expect(["npm ci", "npm run build", ...replay]).toEqual(documented);
 });

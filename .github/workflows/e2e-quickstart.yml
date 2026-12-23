@@ -20,7 +20,7 @@ jobs:
   e2e-quickstart:
     name: Disposable Quickstart E2E
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 36
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,6 +29,9 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
+      - name: Exercise README failure paths with local stubs
+        timeout-minutes: 1
+        run: bash test/readme-quickstart.test.sh
       - run: npm ci
       - run: npm audit --audit-level=high
       - run: npm run build
