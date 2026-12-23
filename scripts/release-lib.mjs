@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { chmod, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -25,7 +26,37 @@ export function archiveName(workspace, version) {
 
 export function consumerInstallArgs(archives) {
   // A locked workspace install can succeed while cached registry metadata omits a pinned version.
-  return ["install", "--no-prefer-offline", "--prefer-online", "--ignore-scripts", "--no-audit", "--no-fund", ...archives];
+  return ["install", "--package-lock", "--no-prefer-offline", "--prefer-online", "--ignore-scripts", "--no-audit", "--no-fund", ...archives];
+}
+
+// Root overrides do not travel with tarballs. Audit the actual consumer graph
+// before executing any of its code. Never echo npm output or registry URLs.
+export function auditConsumer(npm, cwd, spawn = spawnSync) {
+  const run = (...args) => spawn(process.execPath, [npm, ...args], {
+    cwd, encoding: "utf8", maxBuffer: 10 * 1024 * 1024,
+  });
+  // npm can report zero advisories with exit code 0 in offline mode.
+  const offline = run("config", "get", "offline");
+  if (offline.status !== 0 || offline.stdout.trim() !== "false") {
+    throw new Error("Consumer audit requires an online npm registry.");
+  }
+  const result = run("audit", "--omit=dev", "--audit-level=high", "--json");
+  let report;
+  try {
+    report = JSON.parse(result.stdout);
+  } catch {
+    throw new Error("Consumer audit returned no readable report.");
+  }
+  const counts = report?.metadata?.vulnerabilities;
+  const production = report?.metadata?.dependencies?.prod;
+  if (report?.auditReportVersion !== 2 || report.error || !Number.isSafeInteger(production) ||
+      production < WORKSPACES.length || !Number.isSafeInteger(counts?.high) || counts.high < 0 ||
+      !Number.isSafeInteger(counts.critical) || counts.critical < 0) {
+    throw new Error("Consumer audit report is incomplete.");
+  }
+  if (result.status !== 0 || counts.high || counts.critical) {
+    throw new Error(`Consumer audit failed (${counts.high} high, ${counts.critical} critical). Review the isolated install before release.`);
+  }
 }
 
 function assertDependency(name, dependency, version) {

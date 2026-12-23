@@ -7,7 +7,47 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { archiveName, assertReleaseVersions, changelogEntries, consumerInstallArgs, normalizeArchiveModes, WORKSPACES } from "./release-lib.mjs";
+import { archiveName, assertReleaseVersions, auditConsumer, changelogEntries, consumerInstallArgs, normalizeArchiveModes, WORKSPACES } from "./release-lib.mjs";
+
+test("consumer audit checks the isolated production graph before accepting the install", () => {
+  const calls = [];
+  const spawn = (command, args, options) => {
+    assert.equal(command, process.execPath);
+    assert.equal(options.cwd, "consumer");
+    calls.push(args);
+    return { status: 0, stdout: args[1] === "config" ? "false\n" : JSON.stringify({
+      auditReportVersion: 2, metadata: { dependencies: { prod: 45 }, vulnerabilities: { moderate: 1, high: 0, critical: 0 } },
+    }) };
+  };
+  auditConsumer("npm-cli.js", "consumer", spawn);
+  assert.deepEqual(calls, [
+    ["npm-cli.js", "config", "get", "offline"],
+    ["npm-cli.js", "audit", "--omit=dev", "--audit-level=high", "--json"],
+  ]);
+  const args = consumerInstallArgs(["example.tgz"]);
+  assert.ok(args.includes("--ignore-scripts") && args.includes("--package-lock"));
+});
+
+test("consumer audit rejects offline mode, missing coverage and failed or unsafe reports without leaking output", () => {
+  const report = (high, critical, prod = 45) => JSON.stringify({
+    auditReportVersion: 2, metadata: { vulnerabilities: { high, critical }, dependencies: { prod } },
+  });
+  for (const [offline, status, stdout, error] of [
+    ["true", 0, report(0, 0), /online npm registry/],
+    ["false", 0, "not JSON", /no readable report/],
+    ["false", 0, "{}", /incomplete/],
+    ["false", 0, report(0, 0, 0), /incomplete/],
+    ["false", 0, report("0", 0), /incomplete/],
+    ["false", 1, report(0, 0), /audit failed/],
+    ["false", 0, report(1, 0), /1 high/],
+    ["false", 0, report(0, 2), /2 critical/],
+  ]) {
+    const spawn = (_, args) => args[1] === "config" ? { status: 0, stdout: offline } :
+      { status, stdout, stderr: "private diagnostic" };
+    assert.throws(() => auditConsumer("npm-cli.js", "consumer", spawn),
+      (err) => error.test(err.message) && !err.message.includes("private diagnostic"));
+  }
+});
 
 test("release inputs retain LF bytes when Git converts other text to CRLF", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "reseed-checkout-"));

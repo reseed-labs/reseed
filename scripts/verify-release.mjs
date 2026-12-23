@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { consumerInstallArgs } from "./release-lib.mjs";
+import { auditConsumer, consumerInstallArgs } from "./release-lib.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const npm = process.env.npm_execpath;
@@ -28,7 +28,9 @@ try {
     if (hash !== item.sha256) throw new Error("Archive checksum mismatch.");
   }
   const archives = manifest.artifacts.map((item) => join(output, item.filename));
+  await writeFile(join(scratch, "package.json"), JSON.stringify({ name: "reseed-consumer", private: true }));
   run([npm, ...consumerInstallArgs(archives)], scratch);
+  auditConsumer(npm, scratch);
   const license = await readFile(join(root, "LICENSE"), "utf8");
   if (!/^ +Copyright 2026 Reseed Labs\s*$/m.test(license)) throw new Error("Unconfirmed license attribution.");
   for (const item of manifest.artifacts) {
