@@ -6,7 +6,7 @@ umask 077
 root="$(mktemp -d)"
 trap 'rm -rf -- "$root"' EXIT
 mkdir "$root/bin" "$root/tmp"
-export TMPDIR="$root/tmp" PATH="$root/bin:$PATH" trace="$root/stops"
+export TMPDIR="$root/tmp" PATH="$root/bin:$PATH" trace="$root/operations"
 export original_id="$(printf '%064d' 1)"
 
 cat > "$root/bin/docker" <<'STUB'
@@ -14,6 +14,8 @@ cat > "$root/bin/docker" <<'STUB'
 set -eu
 case "$1" in
   run)
+    if [[ $scenario == empty-id ]]; then exit 0; fi
+    if [[ $scenario == malformed-id ]]; then printf '%063dx\n' 1; exit 0; fi
     printf '%s\n' "$original_id"
     if [[ $scenario == occupied ]]; then exit 125; fi ;;
   inspect)
@@ -30,7 +32,10 @@ cat > "$root/bin/node" <<'STUB'
 set -eu
 # Test-only placeholder. No actual key material is needed.
 if [[ $1 == -p ]]; then printf '%064d\n' 3; exit; fi
-if [[ $1 == scripts/wait-quickstart.mjs ]]; then exit 0; fi
+if [[ $1 == scripts/wait-quickstart.mjs ]]; then
+  echo readiness >> "$trace"
+  exit 0
+fi
 [[ $1 == apps/cli/dist/bin.js ]] || exit 2
 echo private-diagnostic >&2
 if [[ $2 == "$scenario" ]]; then exit 13; fi
@@ -70,16 +75,18 @@ check() {
   if [[ $code != 0 ]]; then
     grep -Fq "failed at $3 (exit $code)" "$root/output" || { echo "Missing label for $scenario" >&2; exit 1; }
   fi
-  if [[ $scenario == occupied ]]; then
+  if [[ $scenario == occupied || $scenario == empty-id || $scenario == malformed-id ]]; then
     [[ ! -s "$trace" ]] || exit 1
   else
-    [[ $(cat "$trace") == "$original_id" ]] || exit 1
+    [[ $(cat "$trace") == $'readiness\n'"$original_id" ]] || exit 1
   fi
   [[ -z $(ls -A "$TMPDIR") ]] || exit 1
   echo "Passed $scenario"
 }
 check success 0
 check occupied 125 "start container"
+check empty-id 1 "start container"
+check malformed-id 1 "start container"
 check replaced 1 "container identity"
 check verify 13 verify
 check repeat 13 "repeat apply"
