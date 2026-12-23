@@ -50,7 +50,14 @@ it("applies the documented tutorial fixture and verifies repeat execution", asyn
     const repeat = await run([...apply, "--report", reportPath]);
     const report = JSON.parse(await readFile(reportPath, "utf8")) as Record<string, unknown>;
     expect(report).toMatchObject({ version: 1, exitCode: 0, network: "quickstart" });
-    expect(repeat["exitCode"]).toBe(0);
+    expect(repeat).toMatchObject({
+      command: "apply",
+      network: "quickstart",
+      exitCode: 0,
+      signed: false,
+      submitted: false,
+      friendbotExecutions: [],
+    });
     const status = await run(["status", ...common]);
     expect(status).toMatchObject({ command: "status", signed: false, submitted: false });
   } finally {
