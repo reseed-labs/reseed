@@ -21,7 +21,7 @@ The [historical release assessment](roadmap/audits/phase-1-20/12-release-readine
 
 - [ ] `npm run check` and `npm run build` pass locally from a clean `npm ci`.
 - [ ] CI green: Linux **and** Windows jobs (`ci.yml`), Disposable Quickstart E2E (`e2e-quickstart.yml`), Dependency Review, and CodeQL.
-- [ ] `npm audit` shows no unaddressed vulnerabilities; any accepted exception is recorded on the release issue/PR.
+- [ ] Check the workspace with `npm audit` and the [isolated archive install](package-distribution.md#if-the-consumer-audit-fails) with `npm run release:verify`. Resolve high or critical findings in both graphs. Record the disposition of remaining findings on the release issue or PR.
 - [ ] `package-lock.json` committed and in sync with the manifests.
 
 ### Security and scope guardrails

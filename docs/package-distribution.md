@@ -14,7 +14,15 @@ npm run release:pack -- --output /path/to/new-directory
 
 The manual [prepare workflow](../.github/workflows/prepare-release.yml) audits dependencies and runs `npm run release:check` before it packs the candidate. It verifies the SBOM and archive digests before upload. It has read-only repository access and no publication step. Use the source revision and checksums from the same build.
 
-The output directory must not exist. The release manifest records archive names and SHA-256 checksums. Verification installs the archives into a temporary consumer with lifecycle scripts disabled, exercises the CLI and typechecks imports. The manual Prepare release archives workflow produces review artifacts.
+The output directory must not exist. The release manifest records archive names and SHA-256 checksums. Verification installs the archives into a temporary consumer with lifecycle scripts disabled. It audits the resulting production lockfile before exercising the CLI and typechecking imports. Each preparation job on Node 22.12, 24 and 26 repeats the audit on its own clean install of the downloaded archives before running the CLI.
+
+Local verification limits each npm configuration and audit subprocess to one minute and each other subprocess to five minutes. The hosted install, audit and CLI step has an eight-minute limit per runtime. Failures identify the operation without printing child process output. If the job reports `Consumer npm configuration check failed.`, npm could not read its offline setting. Check `npm config get offline` privately in the same environment. A successful online check returns `false`.
+
+### If the consumer audit fails
+
+Use an approved online npm registry that supports [npm audit](https://docs.npmjs.com/cli/v11/commands/npm-audit/). The registry receives dependency names and versions. Offline verification, incomplete reports and high or critical findings block release verification. The separate workspace audit still applies. A root [override](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#overrides) can change the workspace install without changing what users receive.
+
+To investigate, create a new empty directory outside the checkout. Run `npm init -y`, then `npm install --ignore-scripts --package-lock --no-fund /absolute/path/to/packages/*.tgz` with the three verified local archives. Run `npm audit --omit=dev --audit-level=high` and `npm ls --omit=dev` there. Compare the dependency paths with the workspace and resolve the affected dependency at its source. Rerun both audits and the full release checks on the corrected commit. Keep registry details and raw logs private.
 
 ### If the consumer install reports ETARGET
 
