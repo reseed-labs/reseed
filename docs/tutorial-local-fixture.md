@@ -36,7 +36,7 @@ node apps/cli/dist/bin.js status examples/tutorials/local-fixture.json \
   --rpc-url http://127.0.0.1:8000/rpc --evidence-store local-evidence.json --json
 ```
 
-The first command uses Friendbot for missing accounts and submits supported classic operations. Status reads the ledger. A successful repeat should find the resources present. Use a new report filename on every run and retain the evidence store.
+The first command uses Friendbot for missing accounts and submits supported classic operations. Status reads the ledger. A successful repeat reports no signing or submission. The Quickstart tutorial test also changes the trustline limit and checks that one new confirmed transaction corrects the drift. Use a new report filename on every run and retain the evidence store.
 
 If an outcome is ambiguous, inspect and resolve it before resuming.
 
