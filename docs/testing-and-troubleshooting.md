@@ -47,6 +47,8 @@ Notes:
 - Tests that exercise env-seeded manifests set the seed through injected
   dependencies; for manual CLI runs, export a **test-only** value first:
   `export RESEED_TEST_SEED="local-test-only-seed-for-quickstart"`.
+- A time bound is part of a transaction's hash. Tests that rebuild an
+  envelope for hash comparison need deterministic time bounds.
 
 ## 3. Interpreting failures
 

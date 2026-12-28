@@ -1127,7 +1127,8 @@ describe("executor transaction port adapter", () => {
 
   it("returns metadata matching an independently rebuilt and signed transaction", async () => {
     const plan = buildDerivedPlan();
-    const adapter = makeAdapter(plan);
+    // Test the envelope comparison independently of when the wall-clock second changes.
+    const adapter = makeAdapter(plan, { timeoutSeconds: 0 });
     const prepared = await adapter.prepare({
       step: getStep(plan, "account:bob"),
       allowPayments: false,
