@@ -1,6 +1,6 @@
 # Reseed Backlog Index
 
-These are historical contributor proposals. Check the [implementation matrix](../roadmap/audits/phase-1-20/03-phase-by-phase-audit.md) and open issues before selecting work. Completed phases may still have useful coverage opportunities.
+These are historical contributor proposals. Use the [current disposition](DISPOSITION.md) and GitHub issue state when selecting work. The tables below preserve the original 2026-12-12 snapshot.
 
 **Baseline Verified Commit (`main`):** `9e9686af423a73490c1bb6f5266e6bcdc4f8d3e2` (2026-12-12).
 **Verification Evidence:** `npm run check` — 23 test files / 425 tests; `npm run build`; `npm audit --audit-level=high` — 0 vulnerabilities; Linux and Windows CI; Quickstart E2E; CodeQL and Dependency Review on PR #65.
