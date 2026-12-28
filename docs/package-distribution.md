@@ -14,7 +14,7 @@ npm run release:pack -- --output /path/to/new-directory
 
 The manual [prepare workflow](../.github/workflows/prepare-release.yml) audits dependencies and runs `npm run release:check` before it packs the candidate. It verifies the SBOM and archive digests before upload. It has read-only repository access and no publication step. Use the source revision and checksums from the same build.
 
-The output directory must not exist. The release manifest records archive names and SHA-256 checksums. Verification installs the archives into a temporary consumer with lifecycle scripts disabled, exercises the CLI and typechecks imports. The manual Prepare release archives workflow produces review artifacts.
+The output directory must not exist. The release manifest records archive names and SHA-256 checksums. Verification installs the archives into a temporary consumer with lifecycle scripts disabled, generates and plans a trustline fixture with the installed CLI, and typechecks the public account inspection API from a consumer project. The manual Prepare release archives workflow produces review artifacts.
 
 ### If the consumer install reports ETARGET
 

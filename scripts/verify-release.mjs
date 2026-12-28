@@ -45,11 +45,18 @@ try {
     seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
     accounts: [{ alias: "alice", source: "derived" }] }));
   run([cli, "validate", join(scratch, "manifest.json"), "--json"], scratch);
+  run([cli, "init", "fixture", "--network", "quickstart", "--template", "trustline", "--json"], scratch);
+  const generatedPlan = JSON.parse(run([cli, "plan", "fixture/reseed.json", "--profile", "default", "--json"], scratch));
+  if (!generatedPlan.steps.some((step) => step.kind === "trustline")) {
+    throw new Error("Installed CLI did not plan the generated trustline fixture.");
+  }
   await writeFile(join(scratch, "consumer.mts"), `import { CLI_EXIT_CODES } from "@reseed-labs/cli";
 import { validateAndBuildExecutionPlan } from "@reseed-labs/core";
-import { getExpectedPassphrase } from "@reseed-labs/stellar";
+import { getExpectedPassphrase, StellarRpcClient, type RpcAccountInspection } from "@reseed-labs/stellar";
+const rpc = new StellarRpcClient("quickstart");
+const inspect: (account: string) => Promise<RpcAccountInspection> = rpc.inspectAccount.bind(rpc);
 if (typeof CLI_EXIT_CODES !== "object" || typeof validateAndBuildExecutionPlan !== "function" ||
-    typeof getExpectedPassphrase !== "function") throw new Error("Unexpected package exports.");
+    typeof getExpectedPassphrase !== "function" || typeof inspect !== "function") throw new Error("Unexpected package exports.");
 `);
   // Keep ambient types from the workspace or a parent directory out of the consumer.
   await writeFile(join(scratch, "tsconfig.json"), JSON.stringify({
