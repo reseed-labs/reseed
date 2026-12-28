@@ -51,6 +51,7 @@ it("starts from main and keeps the recovery exercise ahead of cleanup", () => {
   expect(guide).toContain("npm ci --ignore-scripts");
   const inspect = guide.indexOf("inspect --network quickstart");
   expect(inspect).toBeGreaterThan(0);
-  expect(guide.indexOf("docker stop reseed-quickstart")).toBeGreaterThan(inspect);
+  expect(guide.indexOf('docker stop "$container_id"')).toBeGreaterThan(inspect);
+  expect(guide).not.toContain("docker stop reseed-quickstart");
   expect(guide).toContain("https://github.com/reseed-labs/reseed/issues/new?template=feedback.md");
 });

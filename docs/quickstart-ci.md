@@ -17,6 +17,18 @@ Ordinary `npm run check` verifies strict TypeScript and ESLint boundaries across
 
 ---
 
+### README Quick Start check
+
+After the E2E suite, the same hosted job runs a [separate walkthrough](../test/readme-quickstart.sh) of the [Quick Start](../README.md#quick-start). The job supplies the initial installation and build. An [offline test](../test/adoption-examples.test.ts) compares the documented Bash blocks with the reviewed commands in the job and script. The script never executes Markdown.
+
+To repeat the check, use a disposable environment with Bash, Docker, jq, port 8000 available and no container named `reseed-quickstart`. Run `npm ci`, `npm run build` and `bash test/readme-quickstart.sh` from the repository root. The script uses a fresh test-only seed with the pinned loopback network. It discards its temporary evidence on exit. No journal is uploaded.
+
+The walkthrough runs the README commands verbatim. It checks that the journal is byte-for-byte unchanged after the second apply and that `inspect --json` reports verified funding for two distinct accounts. The [tutorial E2E test](../test/e2e/quickstart-tutorial.e2e.ts) separately checks the repeat's JSON result for `signed: false`, `submitted: false` and an empty `friendbotExecutions` array. Neither check parses human-readable output.
+
+The shell requires Docker to return a 64-character lowercase hexadecimal container ID. If the ID is missing or malformed, the script exits before checking readiness or attempting to stop a container. Normal and failure cleanup both target that ID, even if another container has taken its name. The journal checks reject leftover lock files, hidden temporary files and account IDs with an unexpected format. A failed CLI command reports its step and exit code while keeping the command output private. It never retries a live apply automatically.
+
+Run `bash test/readme-quickstart.test.sh` with Bash and jq to check failure handling using local stubs. The [test](../test/readme-quickstart.test.sh) uses no Docker daemon, Stellar network or installed packages. For diagnosis on a fresh disposable network, use the [manual tutorial](./tutorial-local-fixture.md) so you can retain evidence locally. Neither check establishes external developer feedback.
+
 ## 2. Pinned Quickstart Container Image
 
 The E2E harness and CI workflow pin an immutable SHA-256 container digest (no unpinned `:latest` tag):
@@ -102,8 +114,9 @@ An eighth issuer exercises `INVALID_RESULTING_ACCOUNT_FLAGS`. The CLI refuses to
 ## 6. CI Workflows
 
 - **[.github/workflows/ci.yml](../.github/workflows/ci.yml):** Runs on every `push` to `main` and every `pull_request` (`Typecheck, Lint, Build, and Test` -> `npm run check`, Docker-free).
-- **[.github/workflows/e2e-quickstart.yml](../.github/workflows/e2e-quickstart.yml):** Dedicated `Disposable Quickstart E2E` job (`timeout-minutes: 30`) running on `ubuntu-latest`:
-  1. Checks out repo, sets up Node `22`, runs `npm ci` and `npm run build`.
+- **[.github/workflows/e2e-quickstart.yml](../.github/workflows/e2e-quickstart.yml):** Dedicated `Disposable Quickstart E2E` job (`timeout-minutes: 36`) running on `ubuntu-latest`. The stub checks, E2E suite and live walkthrough have limits of 1, 20 and 6 minutes, leaving nine minutes for setup, image pull and cleanup.
+  1. Checks out the repository, sets up Node `22`, runs the offline shell tests, then runs `npm ci`, `npm audit --audit-level=high` and `npm run build`.
   2. Pulls pinned `$RESEED_E2E_QUICKSTART_IMAGE`.
   3. Executes `npm run test:e2e` (`timeout-minutes: 20`).
-  4. Runs `if: always()` cleanup removing any lingering `reseed-qs-*` Docker containers.
+  4. Runs the [README walkthrough](#readme-quick-start-check) on a fresh disposable network with a six-minute timeout.
+  5. Runs `if: always()` cleanup removing any lingering `reseed-qs-*` Docker containers.

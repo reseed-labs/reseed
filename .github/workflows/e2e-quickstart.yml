@@ -20,13 +20,18 @@ jobs:
   e2e-quickstart:
     name: Disposable Quickstart E2E
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 36
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: "npm"
+      - name: Exercise README failure paths with local stubs
+        timeout-minutes: 1
+        run: bash test/readme-quickstart.test.sh
       - run: npm ci
       - run: npm audit --audit-level=high
       - run: npm run build
@@ -35,6 +40,9 @@ jobs:
       - name: Run disposable Quickstart E2E suite
         timeout-minutes: 20
         run: npm run test:e2e
+      - name: Verify README Quick Start on disposable Quickstart
+        timeout-minutes: 6
+        run: bash test/readme-quickstart.sh
       - name: Clean up any lingering disposable Quickstart containers
         if: always()
         run: |

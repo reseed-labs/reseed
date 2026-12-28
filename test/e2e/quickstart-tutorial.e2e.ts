@@ -67,7 +67,14 @@ it("applies the tutorial, corrects trustline drift and repeats without submittin
     const repeat = await run([...apply(fixture), "--report", reportPath]);
     const report = JSON.parse(await readFile(reportPath, "utf8")) as Record<string, unknown>;
     expect(report).toMatchObject({ version: 1, exitCode: 0, network: "quickstart" });
-    expect(repeat).toMatchObject({ exitCode: 0, signed: false, submitted: false });
+    expect(repeat).toMatchObject({
+      command: "apply",
+      network: "quickstart",
+      exitCode: 0,
+      signed: false,
+      submitted: false,
+      friendbotExecutions: [],
+    });
     expect(await readFile(evidence, "utf8")).toBe(before);
     const status = await run(["status", ...common]);
     expect(status).toMatchObject({ command: "status", signed: false, submitted: false });
