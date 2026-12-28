@@ -42,9 +42,16 @@ Invalid keys, network mismatches and RPC errors raise typed Stellar errors.
 | Inspect interrupted execution | Load a validated store with `createFilesystemExecutorEvidenceStore` and pass its history to `buildEvidenceRecoveryReport`. |
 
 For an interrupted run, read the [recovery guide](cli-usage.md#recovery-and-evidence).
-The SDK report and the CLI's `recover --dry-run` both let you review the
-attempt before taking action. An unknown outcome stays unresolved until
-matching terminal evidence is available.
+The [SDK recovery example](../examples/integrations/inspect-recovery.mjs)
+loads the same journal format as the CLI. It can run offline and reports
+attempt states and recovery decisions without changing the journal.
+
+```sh
+node examples/integrations/inspect-recovery.mjs quickstart local-evidence.json
+```
+
+Review the recorded transaction hash before resuming. An unknown outcome
+stays unresolved until matching terminal evidence is available.
 
 ## Run in CI
 
