@@ -2528,6 +2528,7 @@ export interface ExecutorSubmissionOutcome {
   readonly sendStatus?: ExecutorSendStatus;
   readonly getStatus?: ExecutorGetStatus;
   readonly resultCode?: string;
+  readonly failureHint?: "changeTrustLowReserve";
   readonly ledger?: number;
   readonly latestLedger?: number;
   readonly pollAttempts: number;

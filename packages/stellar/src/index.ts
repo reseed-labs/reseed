@@ -198,6 +198,7 @@ export {
   MAX_TX_POLL_INTERVAL_MS,
   MAX_TX_POLL_TIMEOUT_MS,
   signTransactionInMemory,
+  isChangeTrustLowReserveResult,
   type DerivedTransactionSignerInput,
   type ExternalTransactionSignerInput,
   type RpcGetTransactionStatus,

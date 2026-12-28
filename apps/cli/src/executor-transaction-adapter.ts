@@ -84,6 +84,7 @@ import {
   parseStellarAmountString,
   sanitizeErrorMessage,
   signTransactionInMemory,
+  isChangeTrustLowReserveResult,
   type DecodedAccountEntry,
   type RpcSourceAccountProvider,
   type SupportedNetwork,
@@ -1175,10 +1176,16 @@ export function createExecutorTransactionPortAdapter(
       ...(result.sendStatus !== undefined ? { sendStatus: result.sendStatus } : {}),
       ...(result.getStatus !== undefined ? { getStatus: result.getStatus } : {}),
       ...(result.resultCode !== undefined ? { resultCode: result.resultCode } : {}),
+      ...(hasChangeTrustReserveFailure(result) ? { failureHint: "changeTrustLowReserve" as const } : {}),
       ...(result.ledger !== undefined ? { ledger: result.ledger } : {}),
       ...(result.latestLedger !== undefined ? { latestLedger: result.latestLedger } : {}),
       pollAttempts: result.pollAttempts,
     });
+  }
+
+  function hasChangeTrustReserveFailure(result: TransactionExecutionResult | TransactionObservationResult): boolean {
+    return result.outcome === "failed" && !result.ambiguous && result.resultCode === "txFailed" &&
+      result.resultXdr !== undefined && isChangeTrustLowReserveResult(result.resultXdr);
   }
 
   function outcomeFromAttempt(attempt: TransactionAttemptEvidence): ExecutorSubmissionOutcome {
@@ -2015,6 +2022,7 @@ export function createExecutorTransactionPortAdapter(
       // network) RPC. Sequence refresh is still retried below, so a
       // previously failed refresh can recover on a later observe().
       let attempt: TransactionAttemptEvidence | undefined;
+      let changeTrustReserveFailure = false;
       if (located.stage === "success" || located.stage === "terminal_failure") {
         type RereadDecision =
           | { readonly kind: "missing" }
@@ -2172,13 +2180,14 @@ export function createExecutorTransactionPortAdapter(
           adapterFail("ATTEMPT_NOT_FOUND", "No recorded attempt matches this transaction hash.");
         }
         attempt = decision.attempt;
+        changeTrustReserveFailure = decision.kind === "transitioned" && hasChangeTrustReserveFailure(observation);
       }
 
       const outcome = outcomeFromAttempt(attempt);
       if (attempt.stage === "success" || attempt.stage === "terminal_failure") {
         await refreshSequenceAfterTerminal(attempt);
       }
-      return outcome;
+      return changeTrustReserveFailure ? Object.freeze({ ...outcome, failureHint: "changeTrustLowReserve" }) : outcome;
     },
   };
 

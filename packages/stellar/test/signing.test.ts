@@ -21,6 +21,7 @@ import {
   buildPaymentTransaction,
   buildSetOptionsTransaction,
   deriveAccountPublicKey,
+  isChangeTrustLowReserveResult,
   signTransactionInMemory,
   type SupportedNetwork,
   type TransactionSignerInput,
@@ -88,6 +89,23 @@ function makeTxResultXdr(
 }
 
 describe("packages/stellar in-memory signing and bounded RPC submission (P2-2)", () => {
+  it("identifies a ChangeTrust reserve failure from exact failed-transaction XDR", () => {
+    const resultFor = (operation: xdr.OperationResultTr): string =>
+      new xdr.TransactionResult({
+        feeCharged: 100n,
+        result: xdr.TransactionResultResult.txFailed([xdr.OperationResult.opInner(operation)]),
+        ext: xdr.TransactionResultExt.v0(),
+      }).toXdr("base64");
+    expect(isChangeTrustLowReserveResult(resultFor(
+      xdr.OperationResultTr.changeTrust(xdr.ChangeTrustResult.changeTrustLowReserve()),
+    ))).toBe(true);
+    expect(isChangeTrustLowReserveResult(resultFor(
+      xdr.OperationResultTr.setOptions(xdr.SetOptionsResult.setOptionsLowReserve()),
+    ))).toBe(false);
+    expect(isChangeTrustLowReserveResult(makeTxResultXdr("txSuccess").toXdr("base64"))).toBe(false);
+    expect(isChangeTrustLowReserveResult("malformed")).toBe(false);
+  });
+
   it("signs unsigned single-op and multi-op transactions in memory via reseed-kdf-v1 without exposing secrets or claiming threshold authorization", async () => {
     const deployer = deriveAccountPublicKey({
       rootSeed: TEST_ONLY_ROOT_SEED,

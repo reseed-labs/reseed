@@ -188,6 +188,7 @@
     "deriveSacId",
     "getExpectedPassphrase",
     "hasExistingSponsoredSigner",
+    "isChangeTrustLowReserveResult",
     "isSupportedNetworkName",
     "parseStellarAmountString",
     "redactUrl",
