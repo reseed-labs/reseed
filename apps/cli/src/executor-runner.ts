@@ -494,7 +494,9 @@ export async function executeScheduledPlan(
         if (submitOutcome.outcome === "failed") {
           const message = sanitizeErrorMessage(
             `Step "${stepId}" submission reached terminal failure` +
-              `${submitOutcome.resultCode !== undefined ? ` (${submitOutcome.resultCode})` : ""}; halting the run without retry.`,
+              `${submitOutcome.resultCode !== undefined ? ` (${submitOutcome.resultCode})` : ""}; halting the run without retry.` +
+              (submitOutcome.failureHint === "changeTrustLowReserve"
+                ? " The trustor needs enough available test XLM for the new trustline reserve and existing liabilities." : ""),
           );
           markFailed(stepId, {
             txHash: submitOutcome.txHash,
@@ -574,7 +576,9 @@ export async function executeScheduledPlan(
 
         if (observation.outcome !== "success") {
           const message = sanitizeErrorMessage(
-            `Step "${stepId}" did not achieve terminal-success evidence (submit: "${submitOutcome.outcome}", observe: "${observation.outcome}"); halting the run.`,
+            `Step "${stepId}" did not achieve terminal-success evidence (submit: "${submitOutcome.outcome}", observe: "${observation.outcome}"); halting the run.` +
+            (observation.outcome === "failed" && observation.failureHint === "changeTrustLowReserve"
+              ? " The trustor needs enough available test XLM for the new trustline reserve and existing liabilities." : ""),
           );
           markFailed(stepId, {
             txHash: observation.txHash,

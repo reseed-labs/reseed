@@ -471,6 +471,20 @@ describe("executeScheduledPlan", () => {
     expect(fake.calls.filter((c) => c.method === "observe")).toEqual([]);
   });
 
+  it.each(["submit", "observe"] as const)("explains an exact trustline reserve failure during %s without retry", async (phase) => {
+    const failure = (hash: string): ExecutorSubmissionOutcome =>
+      outcomeFor(hash, { outcome: "failed", resultCode: "txFailed", failureHint: "changeTrustLowReserve" });
+    const fake = makeFakePort({
+      submit: (prepared) => Promise.resolve(phase === "submit" ? failure(prepared.txHash)
+        : outcomeFor(prepared.txHash, { outcome: "pending", sendStatus: "PENDING" })),
+      observe: (hash) => Promise.resolve(failure(hash)),
+    });
+    const result = await executeScheduledPlan(makeInput({ transactionPort: fake.port }));
+    expect(result.halt?.phase).toBe(phase);
+    expect(result.halt?.message).toContain("trustor needs enough available test XLM");
+    expect(fake.calls.filter((call) => call.method === "submit")).toHaveLength(1);
+  });
+
   it("halts on the second step's failure with no later prepare/submit", async () => {
     let submitCount = 0;
     const fake = makeFakePort({

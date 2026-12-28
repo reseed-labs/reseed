@@ -1,4 +1,4 @@
-import { Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
+import { Transaction, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import { requiresValueMovementOptIn } from "./transactions.js";
 import { withDerivedEd25519KeypairInternal } from "./derivation.js";
 import {
@@ -439,6 +439,21 @@ export function extractTransactionResultEvidenceInternal(
     return { resultXdr, resultCode };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Identifies Stellar's exact ChangeTrust reserve failure in a classic result.
+ * @see https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#change-trust
+ */
+export function isChangeTrustLowReserveResult(resultXdr: string): boolean {
+  try {
+    const result = xdr.TransactionResult.fromXdr(resultXdr, "base64").result;
+    return result.type === "txFailed" && result.results.some((operation) =>
+      operation.type === "opInner" && operation.value.type === "changeTrust" &&
+      operation.value.value.type === "changeTrustLowReserve");
+  } catch {
+    return false;
   }
 }
 

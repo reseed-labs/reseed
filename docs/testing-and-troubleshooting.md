@@ -18,6 +18,12 @@ Quickstart harness and CI workflows in depth see the
 Individual pieces of `check` are also available: `npm run typecheck`,
 `npm run lint`, `npm test`.
 
+Run the generated fixtures and expected failure scenarios on disposable
+Quickstart with
+`npm run test:e2e -- test/e2e/quickstart-generated-fixtures.e2e.ts`.
+This includes a trustline reserve failure and a payment above the holder's
+trust limit.
+
 Keep generated release and review files under the root `artifacts/` directory.
 Git and ESLint both exclude that directory, so generated scripts stay outside
 the source checks.
@@ -75,6 +81,7 @@ Notes:
 | `validate:examples` reports the built CLI is not found | `npm run validate:examples` was run before building | Run `npm run build` first, then re-run. |
 | E2E containers fail to start or readiness times out | Docker daemon not running, first-run image pull in progress, or stale containers from an interrupted run | Start Docker and confirm with `docker info`. Inspect leftovers with `docker ps -a --filter name=reseed-qs` and remove stale `reseed-qs-*` containers. The harness allocates a free loopback port automatically and polls RPC readiness (120s default); see the [Quickstart & CI Guide](quickstart-ci.md). |
 | Node version/engine errors | Node older than the supported floor | Use Node `>=22.13.0` for development (`node --version`); see `engines` in `package.json`. |
+| Trustline transaction reports insufficient reserve | The trustor lacks available test XLM for the additional subentry and any existing liabilities | Check the trustor's native balance and liabilities before planning a correction. A terminal failure remains in the evidence journal. See [Change Trust result codes](https://developers.stellar.org/docs/learn/fundamentals/transactions/list-of-operations#change-trust). |
 | Windows path failures, especially paths with spaces | Unquoted paths or mixed separators in PowerShell/CMD | Quote paths with spaces (for example `--manifest "C:\my fixtures\manifest.json"`) and pass files, not directories. See the path notes in the [CLI Usage Guide](cli-usage.md). |
 | ESLint: file “was not found by the project service” | New file sits outside every tsconfig include (and outside the `scripts/**` ignore) | Place sources/tests where existing projects already include them (`packages/*/src`, `test/**`, `packages/*/test/**`, `apps/*/test/**`) or extend the relevant tsconfig deliberately. |
 | Governance test fails on a secret-shaped string | A literal `S...`-shaped value (or the refused mainnet passphrase) was embedded in source/tests/docs | Generate test keys at runtime with `deriveAccountPublicKey` and a clearly labeled test-only seed, as existing suites do. Never commit secret-shaped literals. |
