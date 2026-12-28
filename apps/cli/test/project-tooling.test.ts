@@ -1,9 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getExpectedPassphrase } from "@reseed-labs/stellar";
-import { runCli, type CliRpcClient } from "../src/cli.js";
+import { runCli, type CliRpcClient, type CliRuntimeDeps } from "../src/cli.js";
 import { checkRuntime } from "../src/project-tooling.js";
 
 const directories: string[] = [];
@@ -40,6 +40,62 @@ describe("project tooling", () => {
     expect(exported.payload["manifest"]).toMatchObject({ network: "quickstart", seed: { mode: "env" } });
     expect(JSON.stringify(exported)).not.toContain("reseed-tooling-test-only-seed");
     expect((await invoke(["init", join(dir, "bad"), "--network", "mainnet"])).exit).toBe(2);
+  });
+
+  it.each([
+    ["account", "account"],
+    ["trustline", "trustline"],
+    ["payment", "payment"],
+    ["authorized-asset", "trustlineFlags"],
+    ["insufficient-limit", "payment"],
+    ["missing-account", "account"],
+    ["signer-change", "accountOptions"],
+    ["path-payment", "pathPayment"],
+    ["reset-recovery", "dataEntry"],
+  ])("generates a deterministic %s fixture that can be exported and planned", async (template, kind) => {
+    const dir = await project();
+    const result = await invoke(["init", dir, "--network", "quickstart", "--template", template]);
+    expect(result).toMatchObject({ exit: 0, payload: { command: "init", network: "quickstart" } });
+    const projectPath = join(dir, "reseed.json");
+    const plan = await invoke(["plan", projectPath, "--profile", "default"]);
+    expect(plan.exit).toBe(0);
+    const steps = plan.payload["steps"] as { kind: string }[];
+    expect(steps.map(({ kind }) => kind)).toContain(kind);
+    const exported = await invoke(["export", projectPath, "--profile", "default"]);
+    expect(exported.exit).toBe(0);
+    expect(exported.payload["manifest"]).toMatchObject({
+      seed: { mode: "env", envVar: "RESEED_TEST_SEED", testOnly: true },
+    });
+    const roundTrip = join(dir, "exported.json");
+    await writeFile(roundTrip, JSON.stringify(exported.payload["manifest"]));
+    expect((await invoke(["plan", roundTrip])).payload["steps"]).toEqual(steps);
+  });
+
+  it("uses the selected template in terminal mode and leaves cancellation and invalid modes without files", async () => {
+    const io = { stdout: vi.fn(), stderr: vi.fn() };
+    const selectFixtureTemplate = vi.fn(() => Promise.resolve("trustline"));
+    const dir = await project();
+    const unattended = await project();
+    const args = (path: string, ...options: string[]) => ["init", path, "--network", "testnet", ...options];
+    expect(await runCli(args(dir, "--interactive"), io, { selectFixtureTemplate })).toBe(0);
+    expect(selectFixtureTemplate).toHaveBeenCalledTimes(1);
+    const equivalent = await project();
+    expect((await invoke(args(equivalent, "--template", "trustline"))).exit).toBe(0);
+    expect(await readFile(join(dir, "manifest.json"), "utf8"))
+      .toBe(await readFile(join(equivalent, "manifest.json"), "utf8"));
+    const invalidModes: { options: string[]; deps?: CliRuntimeDeps }[] = [
+      { options: ["--interactive"] },
+      { options: ["--interactive"], deps: { selectFixtureTemplate: () => Promise.resolve(null) } },
+      { options: ["--interactive", "--json"], deps: { selectFixtureTemplate } },
+      { options: ["--interactive", "--template", "account"], deps: { selectFixtureTemplate } },
+      { options: ["--template", "../unknown"] },
+    ];
+    for (const { options, deps } of invalidModes) {
+      expect(await runCli(args(unattended, ...options), io, deps)).toBe(2);
+    }
+    expect(selectFixtureTemplate).toHaveBeenCalledTimes(1);
+    await expect(mkdir(unattended)).resolves.toBeUndefined();
+    expect((await invoke(["validate", join(dir, "manifest.json"), "--template", "trustline"])).exit).toBe(2);
   });
 
   it("compares profiles and rejects incompatible comparison modes", async () => {

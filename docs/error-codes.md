@@ -296,6 +296,7 @@ All are `error` severity.
 | `CONFLICTING_MANIFEST_ARG` | `@reseed-labs/cli` | error | `2` | `--manifest` and positional manifest paths conflict. | [cli.test.ts](../apps/cli/test/cli.test.ts) |
 | `MISSING_MANIFEST_PATH` | `@reseed-labs/cli` | error | `2` | Command has no manifest path. | [cli.test.ts](../apps/cli/test/cli.test.ts) |
 | `UNSUPPORTED_FLAG_FOR_COMMAND` | `@reseed-labs/cli` | error | `2` | Flag is not valid for the selected command. | [cli.test.ts](../apps/cli/test/cli.test.ts) |
+| `INVALID_TOOLING_COMMAND` | `@reseed-labs/cli` | error | `2` | Invalid init or doctor arguments, or no valid interactive fixture selection. | [project-tooling.test.ts](../apps/cli/test/project-tooling.test.ts) |
 | `MANIFEST_READ_FAILED` | `@reseed-labs/cli` | error | `4` | Manifest file could not be read. | [cli.test.ts](../apps/cli/test/cli.test.ts) |
 | `MANIFEST_INVALID_JSON` | `@reseed-labs/cli` | error | `3` | Manifest file is not valid JSON. | [cli.test.ts](../apps/cli/test/cli.test.ts) |
 | `CHECKPOINT_READ_FAILED` | `@reseed-labs/cli` | error | `4` | Checkpoint file could not be read. | [checkpoint-io-edge-cases.test.ts](../apps/cli/test/checkpoint-io-edge-cases.test.ts) |

@@ -44,6 +44,8 @@ Pass `--help` (`-h`) for usage help or `--version` (`-v`) to print the installed
 | `--compare-profile <name>` | `diff` | Compare a second profile in the same project. Choose exactly one comparison target for `diff`. |
 | `--report <path>` | `apply`, `seed` | Write a new structured report. |
 | `--network <name>` | `init`, `doctor`, `inspect`, `recover` | Select an approved development network. |
+| `--template <name>` | `init` | Select a [fixture template](#guided-fixtures) without prompting. |
+| `--interactive` | `init` | Choose a fixture template in a terminal. Use `--template` for automated or JSON output. |
 | `--export` | `inspect` | Include public evidence with `--json`. |
 | `--migrate`, `--resolve` | `recover` | Upgrade local evidence or look up its transactions over RPC. Choose exactly one of these modes or `--dry-run`. |
 | `--rpc-url <url>` | `plan` and `diff` with `--checkpoint`, `apply`, `seed`, `verify`, `status`, network `doctor`, `recover --resolve` | Overrides the default Stellar RPC URL (`http://localhost:8000/rpc`, `https://soroban-testnet.stellar.org`, `https://rpc-futurenet.stellar.org`). Redacted in output. |
@@ -277,6 +279,33 @@ reseed doctor --network quickstart --rpc-url "$RPC_URL" --json
 | `doctor` | Checks the Node runtime. With `--network` and `--rpc-url`, also checks RPC network identity. | 0 when checks pass, 2 for invalid arguments, 4 when a check fails. |
 
 Project files require explicit profile selection. Comparisons never submit transactions. `status` is read-only and cannot write a checkpoint. For evidence export, use `inspect --export --json` as described in the recovery section. A failed initialization can leave a partially created directory for inspection.
+
+### Guided fixtures
+
+Run `reseed init demo --network quickstart --interactive` to choose a
+template in a terminal. For automation, use
+`reseed init demo --network quickstart --template trustline --json`.
+The original invocation without either option still generates one account.
+The files contain public fixture settings and a test-only environment
+variable reference. Edit the manifest for custom limits, amounts and asset
+codes, then validate and plan the `default` profile before applying.
+
+| Template | Scenario |
+|---|---|
+| `account` | Fund one derived test account. |
+| `trustline` | Set up an issued asset and a holder trustline. |
+| `payment` | Transfer one native unit between two disposable accounts. |
+| `authorized-asset` | Require issuer authorization and then authorize the holder. |
+| `insufficient-limit` | Demonstrate a deliberate issued payment failure at the holder's trust limit. Use preview first and expect a failed payment if run on a disposable network. |
+| `missing-account` | Inspect a deliberately unfunded derived account. Verification should report missing state. |
+| `signer-change` | Add a secondary signer while keeping the master signer. |
+| `path-payment` | Transfer one native unit using an explicitly declared direct path payment. |
+| `reset-recovery` | Use a trustline and data entry to exercise explicit recovery on disposable Quickstart. |
+
+Live payment-family operations still require explicit `--allow-payments`.
+Follow the [local tutorial](tutorial-local-fixture.md) for Docker, RPC
+and Friendbot readiness, or follow the [Testnet evidence walkthrough](testnet-trustline-evidence.md)
+for a reviewed disposable run.
 
 ## Execution reports
 

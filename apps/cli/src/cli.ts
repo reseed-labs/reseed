@@ -68,6 +68,7 @@ import { loadClawbackEvidence, type ClawbackExecutionEvidence } from "./clawback
 import { loadOfferExecutionEvidence, loadVerifiedOfferResults } from "./offer-evidence.js";
 import { createProjectDocumentReader } from "./project-files.js";
 import { checkRuntime, initializeProject } from "./project-tooling.js";
+import { isFixtureTemplate } from "./fixture-templates.js";
 import { recoverClaimableBalanceIds } from "./claimable-evidence.js";
 import { recordRecoveryObservations } from "./recovery-resolution.js";
 import { formatExecutionPlanPreview } from "./plan-preview.js";
@@ -132,6 +133,7 @@ export interface CliIoStreams {
 
 export interface CliRuntimeDeps {
   readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly selectFixtureTemplate?: () => Promise<string | null>;
   readonly createRpcClient?: (network: SupportedNetwork, rpcUrl?: string) => CliRpcClient;
   readonly createFriendbotClient?: (
     network: SupportedNetwork,
@@ -485,7 +487,20 @@ async function runCliInternal(
     jsonRequested = parsed.json;
     if (parsed.kind === "init") {
       activeCommand = "init";
-      const files = await initializeProject(parsed.directory, parsed.network);
+      let template = parsed.template;
+      if (parsed.interactive) {
+        if (deps.selectFixtureTemplate === undefined) {
+          throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "INVALID_TOOLING_COMMAND",
+            "Interactive setup requires a terminal. Use --template when running unattended.");
+        }
+        const selected = await deps.selectFixtureTemplate();
+        if (!isFixtureTemplate(selected)) {
+          throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "INVALID_TOOLING_COMMAND",
+            "No valid template selected. Run init --interactive again or use --template.");
+        }
+        template = selected;
+      }
+      const files = await initializeProject(parsed.directory, parsed.network, template);
       emitOutput(io, parsed.json, { ok: true, command: "init", exitCode: 0, network: parsed.network, files },
         files.map((file) => `Created ${file}`), false);
       return CLI_EXIT_CODES.SUCCESS;

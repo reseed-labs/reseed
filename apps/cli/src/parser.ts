@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import { isSupportedNetworkName, type SupportedNetwork } from "@reseed-labs/stellar";
 import { CLI_EXIT_CODES } from "./exit-codes.js";
+import { FIXTURE_TEMPLATE_DESCRIPTIONS, isFixtureTemplate, type FixtureTemplate } from "./fixture-templates.js";
 import { CliOperationError } from "./io.js";
 
 export const CLI_VERSION = "1.0.0-rc.1" as const;
@@ -11,7 +12,14 @@ export type CliCommandName = (typeof SUPPORTED_CLI_COMMANDS)[number];
 export type ParsedCliAction =
   | { readonly kind: "help" }
   | { readonly kind: "version" }
-  | { readonly kind: "init"; readonly directory: string; readonly network: SupportedNetwork; readonly json: boolean }
+  | {
+      readonly kind: "init";
+      readonly directory: string;
+      readonly network: SupportedNetwork;
+      readonly json: boolean;
+      readonly template?: FixtureTemplate;
+      readonly interactive?: true;
+    }
   | { readonly kind: "doctor"; readonly network?: SupportedNetwork; readonly rpcUrl?: string; readonly json: boolean }
   | {
       readonly kind: "evidence";
@@ -48,13 +56,13 @@ export const CLI_USAGE_TEXT = `Reseed CLI (${CLI_VERSION}) — Deterministic, RP
 Usage:
   reseed <command> [options] <manifest.json>
   reseed <command> --manifest <manifest.json> [options]
-  reseed init <new-directory> --network <name> [--json]
+  reseed init <new-directory> --network <name> [--template <name> | --interactive] [--json]
   reseed doctor [--network <name> --rpc-url <url>] [--json]
   reseed inspect --network <name> --evidence-store <path> [--json]
   reseed recover --network <name> --evidence-store <path> (--dry-run | --migrate | --resolve --rpc-url <url>) [--json]
 
 Commands:
-  init        Create a new project directory with --network
+  init        Create a new project directory from a fixture template
   diff        Compare plans using exactly one of --compare or --compare-profile
   status      Read live ledger status without changing it
   export      Export the resolved manifest to stdout
@@ -84,6 +92,8 @@ Options:
       --accept-reset             Accept a detected network reset and recover against live RPC (apply/seed live only; requires --checkpoint; ADR-0007 D5.2)
       --evidence-store <path>    Required for live apply/seed and inspect/recover, optional for status/verify
       --network <name>           Select a network for init, doctor, inspect or recover
+      --template <name>          Select an init template (default: account)
+      --interactive              Choose an init template in a terminal (human output only)
       --migrate                  Atomically migrate evidence format (recover only)
       --resolve                  Record proven RPC outcomes without submitting (recover only)
       --export                   Include validated public evidence in JSON (inspect only)
@@ -99,6 +109,8 @@ Exit Codes:
   5  Reconciliation mismatch (missing, drifted, or unverifiable unknown state)
   6  Network reset conflict or suspected reset detected
   7  A scheduled step requires an unsupported execution operation (e.g. SAC deployment or multi-request steps)
+
+Init templates: ${Object.keys(FIXTURE_TEMPLATE_DESCRIPTIONS).join(", ")}
 `;
 
 function isCliCommandName(value: string): value is CliCommandName {
@@ -128,6 +140,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
         "accept-reset": { type: "boolean", default: false },
         "evidence-store": { type: "string" },
         network: { type: "string" },
+        template: { type: "string" },
+        interactive: { type: "boolean", default: false },
         migrate: { type: "boolean", default: false },
         resolve: { type: "boolean", default: false },
         export: { type: "boolean", default: false },
@@ -166,6 +180,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
       `Unknown command "${rawCommand}". Expected one of: ${SUPPORTED_CLI_COMMANDS.join(", ")}.`,
     );
   }
+  if (rawCommand !== "init" && (parsed.values["template"] !== undefined || parsed.values["interactive"] === true)) {
+    throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "UNSUPPORTED_FLAG_FOR_COMMAND",
+      "--template and --interactive are supported by init only.");
+  }
   if (parsed.values["report"] !== undefined &&
     ((rawCommand !== "apply" && rawCommand !== "seed") ||
       typeof parsed.values["report"] !== "string" || !parsed.values["report"].trim())) {
@@ -180,8 +198,11 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
   if (rawCommand === "init" || rawCommand === "doctor") {
     const network = parsed.values["network"];
     const rpcUrl = parsed.values["rpc-url"];
+    const template = parsed.values["template"];
+    const interactive = parsed.values["interactive"] === true;
+    const json = parsed.values["json"] === true;
     const allowed = rawCommand === "init"
-      ? ["network", "json"] : ["network", "rpc-url", "json"];
+      ? ["network", "json", "template", "interactive"] : ["network", "rpc-url", "json"];
     const supplied = Object.keys(parsed.values).filter((key) => {
       const value = parsed.values[key];
       return value !== undefined && value !== false;
@@ -194,7 +215,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliAction {
         "Use init <new-directory> --network <supported-network> or doctor [--network <name> --rpc-url <url>].");
     }
     if (rawCommand === "init" && typeof network === "string" && isSupportedNetworkName(network) && restPositionals[0] !== undefined) {
-      return { kind: "init", directory: restPositionals[0], network, json: parsed.values["json"] === true };
+      if ((template !== undefined && !isFixtureTemplate(template)) || (interactive && (json || template !== undefined))) {
+        throw new CliOperationError(CLI_EXIT_CODES.USAGE_ERROR, "INVALID_TOOLING_COMMAND",
+          "Choose a listed template or use --interactive by itself. Use --template for JSON automation.");
+      }
+      return { kind: "init", directory: restPositionals[0], network, json,
+        ...(isFixtureTemplate(template) ? { template } : {}), ...(interactive ? { interactive: true } : {}) };
     }
     return { kind: "doctor", json: parsed.values["json"] === true,
       ...(typeof network === "string" && isSupportedNetworkName(network) ? { network } : {}),
