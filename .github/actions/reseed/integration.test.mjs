@@ -159,10 +159,16 @@ set -eu
 echo "private diagnostic" >&2
 case "$1" in
   install)
-    [[ "$*" == "install --ignore-scripts --package-lock --no-audit --no-fund "* ]] || exit 2
+    [[ "$*" == "install --ignore-scripts --package-lock-only --omit=dev --no-audit --no-fund "* ]] || exit 2
     [[ "$CASE" != install-failure ]] || exit 1
+    echo resolve >> "$TRACE"
+    if [[ "$CASE" == axios ]]; then extension=',"node_modules/axios":{"version":"1.20.0"}'; else extension=''; fi
+    printf '%s\\n' '{"lockfileVersion":3,"packages":{"":{},"node_modules/@reseed-labs/stellar/node_modules/@stellar/stellar-sdk":{"version":"17.5.0-reseed-fetch.1","inBundle":true}'"$extension"'}}' > package-lock.json ;;
+  ci)
+    [[ "$*" == "ci --omit=dev --ignore-scripts --no-audit --no-fund" && -f package-lock.json ]] || exit 2
+    echo install >> "$TRACE"
+    [[ "$CASE" != ci-failure ]] || exit 1
     mkdir -p node_modules/.bin
-    touch package-lock.json
     printf '%s\\n' '#!/bin/bash' 'echo "CLI $1" >> "$TRACE"' 'echo test' > node_modules/.bin/reseed
     chmod +x node_modules/.bin/reseed ;;
   config)
@@ -176,11 +182,12 @@ case "$1" in
     [[ "$CASE" != audit-failure ]] ;;
   *) exit 2 ;;
 esac`, { mode: 0o700 });
-  const report = (high = 0, critical = 0, prod = 4) => JSON.stringify({ auditReportVersion: 2,
-    metadata: { dependencies: { prod }, vulnerabilities: { high, critical } } });
+  const report = (high = 0, critical = 0, prod = 17, total = high + critical) => JSON.stringify({ auditReportVersion: 2,
+    metadata: { dependencies: { prod }, vulnerabilities: { high, critical, total } } });
   for (const [name, data] of [
     ["clean", report()], ["offline", report()], ["install-failure", report()], ["audit-failure", report()],
-    ["high", report(1)], ["critical", report(0, 1)], ["short", report(0, 0, 2)], ["malformed", "private diagnostic"],
+    ["high", report(1)], ["critical", report(0, 1)], ["moderate", report(0, 0, 17, 1)],
+    ["axios", report()], ["ci-failure", report()], ["short", report(0, 0, 2)], ["malformed", "private diagnostic"],
     ["empty", ""], ["multiple", report() + "\n" + report()], ["incomplete", "{}"],
     ["config-failure", report()], ["invalid-count", report(0, 0, 3.5)],
     ["error", JSON.stringify({ ...JSON.parse(report()), error: "private diagnostic" })],
@@ -196,8 +203,9 @@ esac`, { mode: 0o700 });
       assert.equal(result.stderr.trim(), "Consumer npm configuration check failed.");
     }
     assert.equal(result.status === 0, name === "clean", name);
-    const expected = name === "clean" ? "audit\nCLI --version\nCLI --help\nCLI validate\nCLI plan\n" :
-      ["offline", "install-failure", "config-failure"].includes(name) ? "" : "audit\n";
+    const expected = name === "clean" ? "resolve\naudit\ninstall\nCLI --version\nCLI --help\nCLI validate\nCLI plan\n" :
+      name === "ci-failure" ? "resolve\naudit\ninstall\n" : name === "install-failure" ? "" :
+        ["offline", "config-failure", "axios"].includes(name) ? "resolve\n" : "resolve\naudit\n";
     assert.equal(readFileSync(trace, "utf8"), expected, name);
   }
 });
