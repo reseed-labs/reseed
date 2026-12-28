@@ -156,6 +156,7 @@ npm run test:e2e
 
 Join the public Reseed community on [Discord](https://discord.gg/PJSZEvZmmr).
 Use the [developer feedback form](https://github.com/reseed-labs/reseed/issues/new?template=feedback.md)
+or continue the [published feedback discussion](https://github.com/reseed-labs/reseed/discussions/278)
 for integration or documentation feedback. Keep suspected vulnerabilities on the
 [private security reporting channel](SECURITY.md#reporting-a-vulnerability).
 
