@@ -20,12 +20,14 @@ See the [Phase 1–20 engineering audit](roadmap/audits/phase-1-20/README.md) fo
 
 ## Contribute
 
+- [Developer onboarding](developer-onboarding.md)
 - [Developer trial and feedback](external-developer-trial.md)
 - [Architecture](architecture.md)
 - [Contributing](../CONTRIBUTING.md)
 - [Security reporting](../SECURITY.md)
 - [Fetch-only Stellar SDK maintenance](fetch-sdk-distribution.md)
 - [Roadmap assessment](roadmap/audits/updated-roadmap-assessment-2026-12-18.md)
+- [Phase 21-25 contributor backlog](roadmap/PHASE-21-25-CONTRIBUTOR-BACKLOG.md)
 
 - [Maintainer guide](maintainer-guide.md)
 - [Release readiness](release-readiness.md)
