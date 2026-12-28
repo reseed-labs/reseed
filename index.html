@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#08111f">
+    <meta name="description" content="Reseed is a release-candidate CLI for deterministic Stellar test-environment fixtures on quickstart, testnet, and futurenet.">
+    <title>Reseed — Deterministic Stellar fixtures</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2308111f'/%3E%3Cpath d='M16 5l11 11-11 11L5 16z' fill='none' stroke='%2372ecc2' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%2372ecc2'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="./styles.css">
+    <script src="./script.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="shell nav-wrap">
+        <a class="brand" href="#home" aria-label="Reseed home">
+          <span class="brand-mark" aria-hidden="true"><span></span></span>
+          <span>Reseed</span>
+        </a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-nav">
+          <span class="sr-only">Toggle navigation</span>
+          <span aria-hidden="true"></span>
+          <span aria-hidden="true"></span>
+        </button>
+        <nav id="primary-nav" class="primary-nav" aria-label="Primary navigation">
+          <a href="#features">Features</a>
+          <a href="#documentation">Docs</a>
+          <a href="#roadmap">Roadmap</a>
+          <a href="#community">Community</a>
+          <a class="nav-github" href="https://github.com/reseed-labs/reseed" rel="noopener">View on GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section id="home" class="hero">
+        <div class="hero-grid" aria-hidden="true"></div>
+        <div class="shell hero-inner">
+          <div class="hero-copy">
+            <div class="status-pill"><span></span> Release candidate · 1.0.0-rc.1</div>
+            <h1>Build. Test.<br><span>Reset. Repeat.</span></h1>
+            <p class="hero-lede">A deterministic Stellar fixture toolkit for disposable test environments. Declare state, reconcile against live RPC, execute supported operations safely, and recover explicitly.</p>
+            <div class="hero-actions">
+              <a class="button button-primary" href="docs/tutorial-local-fixture.md">Start the tutorial</a>
+              <a class="button button-secondary" href="docs/cli-usage.md">Read CLI docs</a>
+            </div>
+            <p class="release-note">Stable approval and package publication are pending. Reseed is not production-ready.</p>
+          </div>
+
+          <div class="terminal" aria-label="Reseed CLI example">
+            <div class="terminal-bar">
+              <div class="terminal-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+              <span>terminal</span>
+              <span class="terminal-status">quickstart</span>
+            </div>
+            <div class="terminal-body">
+              <p><span class="prompt">$</span> reseed validate fixture.json</p>
+              <p class="terminal-muted">manifest v2 · 4 resources · valid</p>
+              <p><span class="prompt">$</span> reseed plan fixture.json</p>
+              <div class="terminal-step"><span>01</span> create account · alice</div>
+              <div class="terminal-step"><span>02</span> change trust · USDC</div>
+              <div class="terminal-step"><span>03</span> set data · environment</div>
+              <p><span class="prompt">$</span> reseed apply fixture.json <span class="terminal-muted">--dry-run</span></p>
+              <p class="terminal-success">✓ unsigned preview ready</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="network-strip" aria-label="Supported environments">
+        <div class="shell network-inner">
+          <span>Supported networks</span>
+          <div><span class="network-dot"></span>quickstart</div>
+          <div><span class="network-dot"></span>testnet</div>
+          <div><span class="network-dot"></span>futurenet</div>
+          <div class="network-refused"><span aria-hidden="true">×</span> mainnet refused</div>
+        </div>
+      </section>
+
+      <section id="features" class="section">
+        <div class="shell">
+          <div class="section-heading">
+            <p class="eyebrow">Deterministic by design</p>
+            <h2>Fixture infrastructure for the lifecycle</h2>
+            <p>CLI-first tooling that keeps ledger state central and local assumptions out of the execution path.</p>
+          </div>
+
+          <div class="feature-grid">
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">01</div>
+              <h3>Manifest reconciliation</h3>
+              <p>Declare desired resources in v1 or v2 manifests, then compare deterministic plans against live Stellar RPC ledger entries.</p>
+              <a href="docs/manifest-specification.md">Manifest specification <span aria-hidden="true">→</span></a>
+            </article>
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">02</div>
+              <h3>Safe execution</h3>
+              <p>Preview with dry runs, require explicit payment opt-in, persist evidence before submission, and verify before checkpoints promote.</p>
+              <a href="docs/security-model.md">Security model <span aria-hidden="true">→</span></a>
+            </article>
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">03</div>
+              <h3>Reset recovery</h3>
+              <p>Detect network resets safely. Recovery is deliberate, evidence-backed, and never an automatic retry of an ambiguous submission.</p>
+              <a href="docs/adr/0007-ledger-as-source-of-truth.md">Ledger source-of-truth ADR <span aria-hidden="true">→</span></a>
+            </article>
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">04</div>
+              <h3>Developer CI</h3>
+              <p>Validate fixtures and integrate reusable workflows into Linux, Windows, Quickstart, and testnet-oriented automation.</p>
+              <a href="docs/github-actions-integration-design.md">GitHub Actions guide <span aria-hidden="true">→</span></a>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="documentation" class="section section-alt">
+        <div class="shell">
+          <div class="section-heading">
+            <p class="eyebrow">Documentation</p>
+            <h2>Move from fixture to evidence</h2>
+          </div>
+          <div class="docs-grid">
+            <a class="doc-card" href="docs/tutorial-local-fixture.md">
+              <span class="doc-kicker">Tutorial</span>
+              <h3>Run a local fixture</h3>
+              <p>Start pinned Quickstart, plan a disposable environment, apply it, verify it, and repeat safely.</p>
+              <span class="doc-link">Open tutorial <b aria-hidden="true">→</b></span>
+            </a>
+            <a class="doc-card" href="docs/integration-guide.md">
+              <span class="doc-kicker">Integration</span>
+              <h3>Integrate Reseed</h3>
+              <p>Use the CLI and typed package APIs in scripts, CI, and verification workflows.</p>
+              <span class="doc-link">Open guide <b aria-hidden="true">→</b></span>
+            </a>
+            <a class="doc-card" href="docs/cli-usage.md">
+              <span class="doc-kicker">Reference</span>
+              <h3>CLI usage</h3>
+              <p>Commands, flags, JSON output, checkpoint behavior, evidence, reset recovery, and exit codes.</p>
+              <span class="doc-link">Open reference <b aria-hidden="true">→</b></span>
+            </a>
+            <a class="doc-card" href="docs/index.md">
+              <span class="doc-kicker">Map</span>
+              <h3>Documentation index</h3>
+              <p>Architecture, manifests, testing, security, releases, maintenance, and design records.</p>
+              <span class="doc-link">Browse docs <b aria-hidden="true">→</b></span>
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="shell status-layout">
+          <div>
+            <p class="eyebrow">Current scope</p>
+            <h2>Release candidate, with honest boundaries</h2>
+            <p class="section-lede">Reseed 1.0 is in review. The workspace is <strong>1.0.0-rc.1</strong>; stable publication and signed provenance remain gated.</p>
+          </div>
+          <div class="limitation-list">
+            <div><span class="limit-symbol">↯</span><p><strong>Payments are opt-in</strong> and remain unknown in ordinary reconciliation when balances cannot prove individual completion.</p></div>
+            <div><span class="limit-symbol">□</span><p><strong>Live SAC deployment is unsupported.</strong> Custom contract deployment and invocation are out of scope.</p></div>
+            <div><span class="limit-symbol">◆</span><p><strong>RPC only.</strong> There is no Horizon integration, chain indexer, dashboard, or contract upgrade history.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="roadmap" class="section section-alt">
+        <div class="shell">
+          <div class="section-heading">
+            <p class="eyebrow">Roadmap</p>
+            <h2>Phased work, explicitly verified</h2>
+            <p>Phases are complete only after implementation and completion evidence. Current phase: stable 1.0 release candidate.</p>
+          </div>
+          <div class="roadmap-grid">
+            <div class="roadmap-card roadmap-done">
+              <span class="roadmap-status">Established</span>
+              <h3>Phases 1–19</h3>
+              <p>Architecture, execution, manifests, recovery, tooling, CI, packages, security, reports, adoption, and governance.</p>
+            </div>
+            <div class="roadmap-card roadmap-current">
+              <span class="roadmap-status">Release candidate</span>
+              <h3>Phase 20 · Reseed 1.0</h3>
+              <p>Candidate verification is in progress; stable approval, publication, and signed provenance are pending.</p>
+              <a href="docs/stable-release-candidate.md">Candidate gates <span aria-hidden="true">→</span></a>
+            </div>
+            <div class="roadmap-card roadmap-next">
+              <span class="roadmap-status">Planned / exploratory</span>
+              <h3>Phases 21–25</h3>
+              <p>Wallet ecosystem, Soroban exploration, smart accounts, asset and payment tooling, and SDK ecosystem work.</p>
+              <a href="docs/roadmap/MASTER_ROADMAP.md">Read master roadmap <span aria-hidden="true">→</span></a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="contributing" class="section">
+        <div class="shell split-panel">
+          <div>
+            <p class="eyebrow">Contributing</p>
+            <h2>One concern.<br>One reviewed change.</h2>
+            <p>Start from the developer trial, keep changes small, and include tests and documentation. Conventional Commits are required.</p>
+          </div>
+          <div class="contribute-actions">
+            <a href="CONTRIBUTING.md"><span>01</span><div><strong>Contribution guide</strong><small>Setup, checks, PR and test expectations</small></div><b aria-hidden="true">→</b></a>
+            <a href="docs/external-developer-trial.md"><span>02</span><div><strong>Developer trial</strong><small>A credential-free first-run exercise</small></div><b aria-hidden="true">→</b></a>
+            <a href="https://github.com/reseed-labs/reseed/issues/new?template=feedback.md" rel="noopener"><span>03</span><div><strong>Share feedback</strong><small>Use the repository feedback form</small></div><b aria-hidden="true">→</b></a>
+          </div>
+        </div>
+      </section>
+
+      <section id="security" class="section security-section">
+        <div class="shell security-inner">
+          <div>
+            <p class="eyebrow">Security</p>
+            <h2>Test keys. Ledger truth. Mainnet refusal.</h2>
+          </div>
+          <div class="security-actions">
+            <a class="button button-secondary" href="SECURITY.md">Security policy</a>
+            <a class="button button-primary" href="https://github.com/reseed-labs/reseed/security/advisories/new" rel="noopener">Report privately</a>
+          </div>
+        </div>
+      </section>
+
+      <section id="changelog" class="section section-alt">
+        <div class="shell split-panel">
+          <div>
+            <p class="eyebrow">Changelog</p>
+            <h2>Unreleased</h2>
+            <p class="section-lede">Review the latest candidate changes before migrating or adopting package archives.</p>
+            <a class="text-link" href="CHANGELOG.md">Read full changelog <span aria-hidden="true">→</span></a>
+          </div>
+          <ul class="changelog-list">
+            <li><span>Migration</span> Archive consumers move from <code>@reseed</code> to <code>@reseed-labs</code>.</li>
+            <li><span>Safety</span> Payment authorization and bounded evidence recovery remain explicit.</li>
+            <li><span>Coverage</span> Classic v2 profiles, pool reserves, sponsorship, and clawback handling are documented.</li>
+            <li><span>Release</span> No registry release has been published by this repository workflow.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="community" class="section">
+        <div class="shell">
+          <div class="section-heading community-heading">
+            <p class="eyebrow">Community</p>
+            <h2>Build in the open</h2>
+            <p>Follow the work, review the implementation, and share focused feedback without exposing secrets or production credentials.</p>
+          </div>
+          <div class="community-grid">
+            <a href="https://github.com/reseed-labs/reseed" rel="noopener"><strong>Repository</strong><span>Source, releases, actions, and governance</span><b aria-hidden="true">↗</b></a>
+            <a href="https://github.com/reseed-labs/reseed/issues" rel="noopener"><strong>Issues</strong><span>Bugs, tasks, features, and tracking</span><b aria-hidden="true">↗</b></a>
+            <a href="https://github.com/reseed-labs/reseed/pulls" rel="noopener"><strong>Pull requests</strong><span>Review in-progress and candidate changes</span><b aria-hidden="true">↗</b></a>
+            <a href="https://github.com/reseed-labs/reseed/issues/new?template=feedback.md" rel="noopener"><strong>Developer feedback</strong><span>Share an integration or documentation result</span><b aria-hidden="true">↗</b></a>
+            <a href="https://discord.gg/PJSZEvZmmr" rel="noopener"><strong>Public Discord</strong><span>Join the Reseed community</span><b aria-hidden="true">↗</b></a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="shell footer-inner">
+        <div>
+          <a class="brand" href="#home" aria-label="Reseed home">
+            <span class="brand-mark" aria-hidden="true"><span></span></span>
+            <span>Reseed</span>
+          </a>
+          <p>Independent Stellar developer infrastructure.<br>Not affiliated with the Stellar Development Foundation.</p>
+        </div>
+        <div class="footer-links">
+          <a href="docs/index.md">Documentation</a>
+          <a href="CONTRIBUTING.md">Contributing</a>
+          <a href="SECURITY.md">Security</a>
+          <a href="CHANGELOG.md">Changelog</a>
+        </div>
+      </div>
+      <div class="shell footer-bottom">
+        <span>1.0.0-rc.1 · Apache-2.0</span>
+        <span>Build. Test. Reset. Repeat.</span>
+      </div>
+    </footer>
+  </body>
+</html>
