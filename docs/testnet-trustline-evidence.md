@@ -40,9 +40,13 @@ node apps/cli/dist/bin.js apply "$fixture" --evidence-store "$work/evidence.json
 Check that the repeat reports `signed: false` and `submitted: false`.
 Copy the fixture, change only `trustlines[0].limit` from `"1000"` to
 `"2000"`, and run verify against the copy. The trustline should report
-drift. Preview and apply the approved copy with the **same** evidence store,
-then verify again. Expect one confirmed `changeTrust` and a live limit of
-2,000. The unchanged rerun of the copy should submit zero transactions.
+drift. The original journal protects the prior intent and blocks the changed
+payload. Preserve that journal and confirm every recorded attempt has reached
+a terminal outcome. For this disposable, payment-free fixture, the separately
+approved limit change is a new intent with its own journal. Preview and apply
+the approved copy with a new journal path, then verify against the same new
+journal. Expect one confirmed `changeTrust`, a live limit of 2,000, and zero
+submissions on the unchanged rerun.
 
 If an attempt is unresolved, use the [recovery procedure](cli-usage.md#recovery-and-evidence).
 Review the original transaction hash and preserve the evidence store before

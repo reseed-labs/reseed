@@ -3,9 +3,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { validateAttemptHistory } from "@reseed-labs/core";
 import { StellarRpcClient, deriveAccountPublicKey } from "@reseed-labs/stellar";
 import { expect, it } from "vitest";
+import { createFilesystemExecutorEvidenceStore } from "../../apps/cli/src/executor-evidence-store.js";
 import { startDisposableQuickstart } from "./quickstart-harness.js";
 
 const execute = promisify(execFile);
@@ -37,24 +37,21 @@ it("applies the tutorial, corrects trustline drift and repeats without submittin
         return JSON.parse(failure.stdout ?? "{}") as Record<string, unknown>;
       }
     };
-    const fixtureFlags = ["--rpc-url", instance.rpcUrl, "--evidence-store", evidence];
-    const common = [fixture, ...fixtureFlags];
-    const apply = (path: string): string[] =>
-      ["apply", path, ...fixtureFlags, "--friendbot-url", instance.friendbotUrl];
-    const applyAndRecover = async (path: string) => {
-      let result = await run(apply(path), true);
+    const flags = (journal: string) => ["--rpc-url", instance.rpcUrl, "--evidence-store", journal];
+    const common = [fixture, ...flags(evidence)];
+    const apply = (path: string, journal = evidence): string[] =>
+      ["apply", path, ...flags(journal), "--friendbot-url", instance.friendbotUrl];
+    const applyAndRecover = async (path: string, journal = evidence) => {
+      let result = await run(apply(path, journal), true);
       for (let attempt = 0; result["exitCode"] !== 0 && attempt < 5; attempt++) {
         await instance.waitForNextLedgers((await rpc.getLatestLedger()).sequence + 2);
-        await run(["recover", "--resolve", "--network", "quickstart", ...fixtureFlags]);
-        result = await run(apply(path), true);
+        await run(["recover", "--resolve", "--network", "quickstart", ...flags(journal)]);
+        result = await run(apply(path, journal), true);
       }
       expect(result["exitCode"], JSON.stringify(result)).toBe(0);
     };
-    const readAttempts = async () => {
-      const validated = validateAttemptHistory(JSON.parse(await readFile(evidence, "utf8")), "quickstart");
-      if (!validated.ok) throw new Error("Expected a valid fixture journal.");
-      return validated.history.attempts;
-    };
+    const readAttempts = async (path: string) =>
+      (await createFilesystemExecutorEvidenceStore({ path, network: "quickstart" }).snapshot()).history.attempts;
 
     await run(["apply", ...common, "--dry-run"]);
     await applyAndRecover(fixture);
@@ -75,16 +72,26 @@ it("applies the tutorial, corrects trustline drift and repeats without submittin
     const status = await run(["status", ...common]);
     expect(status).toMatchObject({ command: "status", signed: false, submitted: false });
 
-    const originalAttempts = await readAttempts();
+    const originalAttempts = await readAttempts(evidence);
+    expect(originalAttempts.every((attempt) => attempt.stage === "success")).toBe(true);
     const original = JSON.parse(await readFile(fixture, "utf8")) as Record<string, unknown>;
     const changedPath = join(dir, "fixture-with-new-limit.json");
     await writeFile(changedPath, JSON.stringify({
       ...original,
       trustlines: [{ account: "holder", asset: "usd", limit: "2000" }],
     }));
-    await applyAndRecover(changedPath);
-    const attempts = await readAttempts();
-    expect(attempts).toHaveLength(originalAttempts.length + 1);
+    // Changed terms must not replace an existing transaction lineage.
+    const blocked = await run(apply(changedPath), true);
+    expect(blocked).toMatchObject({ exitCode: 4, submitted: false });
+    const diagnostics = blocked["diagnostics"] as { code: string }[];
+    expect(diagnostics.map(({ code }) => code)).toContain("SUBMISSION_BLOCKED");
+    expect(await readFile(evidence, "utf8")).toBe(before);
+    expect(await rpc.getTrustlineEntry(holder, asset)).toMatchObject({ limitStroops: "10000000000" });
+
+    const correctionEvidence = join(dir, "correction-evidence.json");
+    await applyAndRecover(changedPath, correctionEvidence);
+    const attempts = await readAttempts(correctionEvidence);
+    expect(attempts).toHaveLength(1);
     const originalHashes = new Set(originalAttempts.map((attempt) => attempt.txHash));
     const changed = attempts.find((attempt) => !originalHashes.has(attempt.txHash));
     if (changed === undefined) throw new Error("Expected a recorded trustline correction.");
@@ -93,9 +100,12 @@ it("applies the tutorial, corrects trustline drift and repeats without submittin
     expect(await rpc.getTrustlineEntry(holder, asset)).toMatchObject({
       accountId: holder, asset, limitStroops: "20000000000",
     });
-    const settled = await readFile(evidence, "utf8");
-    expect(await run(apply(changedPath))).toMatchObject({ exitCode: 0, signed: false, submitted: false });
-    expect(await readFile(evidence, "utf8")).toBe(settled);
+    const settled = await readFile(correctionEvidence, "utf8");
+    expect(await run(apply(changedPath, correctionEvidence))).toMatchObject({
+      exitCode: 0, signed: false, submitted: false,
+    });
+    expect(await readFile(correctionEvidence, "utf8")).toBe(settled);
+    expect(await readFile(evidence, "utf8")).toBe(before);
   } finally {
     await instance.stop();
     await rm(dir, { recursive: true, force: true });
