@@ -12,7 +12,8 @@ export default defineConfig(
   {
     // Standalone tooling scripts (e.g. scripts/check-docs-drift.mjs) run
     // outside the TypeScript projects; they are covered by their own tests.
-    ignores: ["**/dist/**", "**/node_modules/**", "**/coverage/**", "scripts/**"],
+    // Release and review tools write generated files under the root artifacts directory.
+    ignores: ["**/dist/**", "**/node_modules/**", "**/coverage/**", "artifacts/**", "scripts/**"],
   },
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,

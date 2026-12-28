@@ -18,6 +18,10 @@ Quickstart harness and CI workflows in depth see the
 Individual pieces of `check` are also available: `npm run typecheck`,
 `npm run lint`, `npm test`.
 
+Keep generated release and review files under the root `artifacts/` directory.
+Git and ESLint both exclude that directory, so generated scripts stay outside
+the source checks.
+
 ## 2. Running less than everything
 
 ```bash

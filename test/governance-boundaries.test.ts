@@ -54,6 +54,12 @@ function collectFiles(dir: string, exts: readonly string[]): string[] {
 }
 
 describe("AGENTS.md governance boundaries", () => {
+  it("keeps generated review artifacts outside ESLint while linting workspace sources", async () => {
+    const eslint = new ESLint({ cwd: ROOT });
+    await expect(eslint.isPathIgnored("artifacts/review/generated.cjs")).resolves.toBe(true);
+    await expect(eslint.isPathIgnored("apps/cli/src/cli.ts")).resolves.toBe(false);
+  });
+
   it("establishes packages/stellar, packages/core, and apps/cli with pinned SDK", () => {
     const rootPkg = readPackageJson("package.json");
     const stellarPkg = readPackageJson("packages/stellar/package.json");
