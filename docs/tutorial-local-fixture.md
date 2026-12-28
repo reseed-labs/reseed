@@ -15,6 +15,21 @@ export RESEED_TEST_SEED="$(openssl rand -hex 32)"
 
 Keep the same test-only seed for the lifetime of this fixture. Changing it changes the derived account identities. Avoid shell tracing and never use production keys.
 
+For your own project, generate the [reset and recovery template](cli-usage.md#guided-fixtures)
+without editing a full manifest by hand:
+
+```bash
+node apps/cli/dist/bin.js init demo --network quickstart --template reset-recovery
+node apps/cli/dist/bin.js plan demo/reseed.json --profile default
+```
+
+Docker is only needed for the live local exercise. Run `docker version`
+before starting Quickstart. If the command is missing, install Docker. If
+the client reports that it cannot reach the server, start the Docker engine.
+Once Quickstart starts, use `doctor` to check the RPC network identity
+and `wait-quickstart.mjs` to verify that Friendbot funding shows up on
+the ledger.
+
 ## Validate and preview
 
 ```bash

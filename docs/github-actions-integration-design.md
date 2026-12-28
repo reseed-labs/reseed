@@ -27,6 +27,11 @@ jobs:
 
 The action accepts one workspace-relative file. Symlinks outside the workspace are rejected. Commands are limited to `validate` and `plan`. Project files require an explicit profile. The action builds the pinned source with Node 22 and runs offline. It exposes `exit-code` and `diagnostics-path` and writes a job summary. The diagnostics file contains the command, exit code and diagnostic codes only. A nonzero CLI result fails the step.
 
+To validate a generated fixture, commit the two files from
+`reseed init fixtures --network quickstart --template trustline` and use
+`manifest: fixtures/reseed.json` and `profile: default` in the action above.
+The validation job only reads fixture files and does not need a seed.
+
 The reusable workflow accepts `reseed-ref`, `manifest`, optional `profile` and optional `upload-diagnostics`. Its source revision must be a full SHA.
 
 ```yaml
