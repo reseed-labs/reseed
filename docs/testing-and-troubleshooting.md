@@ -18,6 +18,12 @@ Quickstart harness and CI workflows in depth see the
 Individual pieces of `check` are also available: `npm run typecheck`,
 `npm run lint`, `npm test`.
 
+Run the generated fixtures and expected failure scenarios on disposable
+Quickstart with
+`npm run test:e2e -- test/e2e/quickstart-generated-fixtures.e2e.ts`.
+This includes a trustline reserve failure and a payment above the holder's
+trust limit.
+
 Keep generated release and review files under the root `artifacts/` directory.
 Git and ESLint both exclude that directory, so generated scripts stay outside
 the source checks.
