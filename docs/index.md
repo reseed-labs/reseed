@@ -24,6 +24,7 @@ See the [Phase 1–20 engineering audit](roadmap/audits/phase-1-20/README.md) fo
 - [Architecture](architecture.md)
 - [Contributing](../CONTRIBUTING.md)
 - [Security reporting](../SECURITY.md)
+- [Fetch-only Stellar SDK maintenance](fetch-sdk-distribution.md)
 - [Roadmap assessment](roadmap/audits/updated-roadmap-assessment-2026-12-18.md)
 
 - [Maintainer guide](maintainer-guide.md)

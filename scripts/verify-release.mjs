@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { auditConsumer, consumerInstallArgs, runReleaseStep } from "./release-lib.mjs";
+import { verifySdkConsumer } from "./stellar-distribution.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const npm = process.env.npm_execpath;
@@ -22,9 +23,13 @@ try {
     if (hash !== item.sha256) throw new Error("Archive checksum mismatch.");
   }
   const archives = manifest.artifacts.map((item) => join(output, item.filename));
-  await writeFile(join(scratch, "package.json"), JSON.stringify({ name: "reseed-consumer", private: true }));
-  runReleaseStep("Consumer install", [npm, ...consumerInstallArgs(archives)], scratch);
-  auditConsumer(npm, scratch);
+  await writeFile(join(scratch, "package.json"), JSON.stringify({ name: "reseed-consumer", version: "0.0.0", private: true }));
+  const stage = JSON.parse(await readFile(join(root, "release/stellar-sdk-stage-lock.json"), "utf8"));
+  runReleaseStep("Consumer lock resolution", [npm, ...consumerInstallArgs(archives)], scratch);
+  const consumerLock = JSON.parse(await readFile(join(scratch, "package-lock.json"), "utf8"));
+  verifySdkConsumer(consumerLock, stage);
+  auditConsumer(npm, scratch, undefined, Object.keys(consumerLock.packages).length - 1);
+  runReleaseStep("Consumer install", [npm, "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], scratch);
   const license = await readFile(join(root, "LICENSE"), "utf8");
   if (!/^ +Copyright 2026 Reseed Labs\s*$/m.test(license)) throw new Error("Unconfirmed license attribution.");
   for (const item of manifest.artifacts) {

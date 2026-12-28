@@ -27,6 +27,7 @@ git status --porcelain
 Stop if a command fails, the final SHA differs from the agreed revision or the status output is nonempty. Inspect the source and build scripts before running code. Record the SHA, your platform, shell, tool versions and whether this is your first use. Start a timer and note the first instruction that requires help.
 
 ```bash
+npm run sdk:prepare && npm run sdk:verify
 npm ci --ignore-scripts
 npm run build
 ```

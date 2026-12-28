@@ -56,7 +56,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.13.0"
-      - run: npm ci
+      - run: npm run sdk:prepare && npm run sdk:verify
+      - run: npm ci --ignore-scripts
       - run: npm audit --audit-level=high
       - run: npm run release:check
       - run: npm run release:pack

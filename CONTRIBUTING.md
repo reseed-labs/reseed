@@ -33,7 +33,8 @@ Requirements: Node.js `>= 22.13.0` and npm. Docker is required only for the
 Quickstart E2E suite.
 
 ```bash
-npm ci
+npm run sdk:prepare && npm run sdk:verify
+npm ci --ignore-scripts
 ```
 
 ## First contribution walkthrough
@@ -44,7 +45,8 @@ npm ci
    git clone https://github.com/reseed-labs/reseed.git
    cd reseed
    node --version # must be >= 22.13.0 (see `engines` in package.json)
-   npm ci
+   npm run sdk:prepare && npm run sdk:verify
+   npm ci --ignore-scripts
    ```
 
 2. **Build and verify your checkout**

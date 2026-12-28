@@ -38,8 +38,9 @@ node apps/cli/dist/bin.js apply "$fixture" --evidence-store "$work/evidence.json
 ```
 
 Check that the repeat reports `signed: false` and `submitted: false`.
-Copy the fixture, change only `trustlines[0].limit` from `"1000"` to
-`"2000"`, and run verify against the copy. The trustline should report
+Use the [reviewed limit-update fixture](../examples/recipes/testnet-trustline-limit-update.manifest.json),
+which changes only `trustlines[0].limit` from `"1000"` to `"2000"`, and run verify
+against it. The trustline should report
 drift. The original journal protects the prior intent and blocks the changed
 payload. Preserve that journal and confirm every recorded attempt has reached
 a terminal outcome. For this disposable, payment-free fixture, the separately

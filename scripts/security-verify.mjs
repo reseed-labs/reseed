@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { auditLockfile, matchReleaseArtifacts, productionSbom } from "./security-lib.mjs";
 import { WORKSPACES } from "./release-lib.mjs";
+import { requireSdkArchive, sdk, verifySdkStage } from "./stellar-distribution.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2);
@@ -25,6 +26,8 @@ const lockBytes = await readFile(join(root, "package-lock.json"));
 const lock = JSON.parse(lockBytes);
 const issues = auditLockfile(lock);
 if (issues.length) throw new Error(issues.join("\n"));
+verifySdkStage(lock, JSON.parse(await readFile(join(root, "release/stellar-sdk-stage-lock.json"), "utf8")));
+await requireSdkArchive(root);
 const result = spawnSync(process.execPath, [npm, "sbom", "--sbom-format=cyclonedx", "--include=dev", "--package-lock-only"],
   { cwd: root, encoding: "utf8", maxBuffer: 20 * 1024 * 1024 });
 if (result.status !== 0) throw new Error("npm SBOM generation failed.");
@@ -35,6 +38,7 @@ const revision = git(["rev-parse", "HEAD"]);
 if (!/^[0-9a-f]{40}$/.test(revision)) throw new Error("Invalid source revision.");
 const report = { sourceRevision: revision, workingTreeClean: git(["status", "--porcelain"]) === "",
   lockfileSha256: digest(lockBytes), sbomSha256: digest(sbomBytes), signed: false,
+  stellarSdk: { version: sdk.version, integrity: sdk.integrity, upstreamCommit: sdk.upstreamCommit, upstreamIntegrity: sdk.upstreamIntegrity },
   componentCount: sbom.components.length, node: process.version,
   npm: execFileSync(process.execPath, [npm, "--version"], { encoding: "utf8" }).trim() };
 if (options.has("--release")) {

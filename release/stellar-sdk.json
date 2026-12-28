@@ -1,0 +1,9 @@
+{
+  "name": "@stellar/stellar-sdk",
+  "upstreamVersion": "17.5.0",
+  "upstreamCommit": "c5707a80284619de8553501dd5f9b4407fecbb8b",
+  "upstreamUrl": "https://registry.npmjs.org/@stellar/stellar-sdk/-/stellar-sdk-17.5.0.tgz",
+  "upstreamIntegrity": "sha512-jjxOLZOC/7EPK2ck8IRA5SpZzE4rqPeB7SwsPmzHwOw8rFDJY8v26ovMJTLcCXsbp9spvqqYkJrkGQSxTyhbWg==",
+  "version": "17.5.0-reseed-fetch.1",
+  "integrity": "sha512-8KhoOSH7kcACx72RC1hraIWmYL++taCOssJVsGkrrUQePzDnzxCPEw2Tg7JLfUoG3CqHYduD4geuZwwoE9hROw=="
+}

@@ -31,7 +31,9 @@
     "security:test": "node --test scripts/security-lib.test.mjs",
     "release:contract": "node scripts/check-release-contract.mjs",
     "release:contract:test": "node --test scripts/contract-snapshot-lib.test.mjs",
-    "release:check": "npm run check && npm run validate:examples && node scripts/check-docs-drift.mjs && npm run release:test && npm run release:api && npm run release:contract && npm run release:contract:test && npm run release:verify && npm run security:test"
+    "release:check": "npm run check && npm run validate:examples && node scripts/check-docs-drift.mjs && npm run release:test && npm run release:api && npm run release:contract && npm run release:contract:test && npm run release:verify && npm run security:test",
+    "sdk:prepare": "node scripts/prepare-stellar-sdk.mjs",
+    "sdk:verify": "node scripts/verify-stellar-sdk.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

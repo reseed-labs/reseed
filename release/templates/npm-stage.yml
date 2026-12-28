@@ -97,7 +97,8 @@ jobs:
           merge-multiple: true
           digest-mismatch: error
           path: artifacts/approved
-      - run: npm ci
+      - run: npm run sdk:prepare && npm run sdk:verify
+      - run: npm ci --ignore-scripts
       - name: Require the authorized stable manifest, six signed subjects and a matching rebuild
         shell: bash
         env:

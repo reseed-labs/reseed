@@ -40,8 +40,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: "22"
-      - run: npm ci
+          node-version: "24.13.0"
+      - run: npm run sdk:prepare && npm run sdk:verify
+      - run: npm ci --ignore-scripts
       - run: npm run build
       - name: Validate the exact fixture without credentials
         run: |

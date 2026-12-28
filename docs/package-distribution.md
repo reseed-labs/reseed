@@ -5,7 +5,8 @@ Reseed prepares three version-aligned archives for `@reseed-labs/stellar`, `@res
 ## Verify and prepare
 
 ```bash
-npm ci
+npm run sdk:prepare && npm run sdk:verify
+npm ci --ignore-scripts
 npm run release:test
 npm run release:api
 npm run release:verify
@@ -52,7 +53,7 @@ The [npm scope decision](adr/0018-npm-scope.md) changes the package identities f
 | `@reseed/core` | `@reseed-labs/core` | `reseed-labs-core-1.0.0-rc.1.tgz` |
 | `@reseed/cli` | `@reseed-labs/cli` | `reseed-labs-cli-1.0.0-rc.1.tgz` |
 
-1. Build from one reviewed checkout. Run `npm ci`, `npm run release:verify`, then `npm run release:pack` with an unused output directory. The default is `artifacts/packages`. Verify the new archives with `npm run security:verify -- --release artifacts/packages` before using them. Keep the previous evidence with its original commit.
+1. Build from one reviewed checkout. Follow the [Fetch SDK preparation and install steps](fetch-sdk-distribution.md#prepare-a-clean-checkout), run `npm run release:verify`, then `npm run release:pack` with an unused output directory. The default is `artifacts/packages`. Verify the new archives with `npm run security:verify -- --release artifacts/packages` before using them. Keep the previous evidence with its original commit.
 2. In your consuming project, replace the earlier dependency entries and import paths together. Avoid aliases or fallback downloads from the earlier scope. Install the three verified tarballs in one command. For example, set `archives` to the absolute path of the verified directory and run the following in a fresh consumer project.
 
    ```bash

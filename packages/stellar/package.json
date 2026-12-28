@@ -11,6 +11,6 @@
     }
   },
   "dependencies": {
-    "@stellar/stellar-sdk": "17.5.0"
+    "@stellar/stellar-sdk": "file:../../artifacts/stellar-sdk/stellar-stellar-sdk-17.5.0-reseed-fetch.1.tgz"
   }
 }

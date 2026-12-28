@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { archiveName, assertReleaseVersions, normalizeArchiveModes, WORKSPACES } from "./release-lib.mjs";
+import { requireSdkArchive, sdk, sdkStageFilename, verifySdkStage } from "./stellar-distribution.mjs";
+import { auditLockfile } from "./security-lib.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2);
@@ -17,6 +19,13 @@ const manifests = await Promise.all(WORKSPACES.map((item) => json(join(root, ite
 const cliSource = await readFile(join(root, "apps/cli/src/parser.ts"), "utf8");
 const cliVersion = /CLI_VERSION = "([^"]+)"/.exec(cliSource)?.[1];
 const version = assertReleaseVersions(await json(join(root, "package.json")), manifests, cliVersion);
+const workspaceLock = await json(join(root, "package-lock.json"));
+const issues = auditLockfile(workspaceLock);
+if (issues.length) throw new Error(issues.join("\n"));
+const sdkArchive = await requireSdkArchive(root);
+const sdkStageLockPath = join(root, "release", "stellar-sdk-stage-lock.json");
+const sdkStageLock = await json(sdkStageLockPath);
+verifySdkStage(workspaceLock, sdkStageLock);
 for (let i = 0; i < manifests.length; i++) {
   if (manifests[i].name !== WORKSPACES[i].name || manifests[i].private !== true) {
     throw new Error("Source packages must remain private and match the release allowlist.");
@@ -62,6 +71,18 @@ try {
     const publishManifest = { ...manifest, files: ["dist", "src", "LICENSE", "README.md"],
       engines: { node: ">=22.12.0" },
       repository: { type: "git", url: "https://github.com/reseed-labs/reseed.git", directory: item.path } };
+    if (item.name === "@reseed-labs/stellar") {
+      await copyFile(sdkArchive, join(stage, sdkStageFilename));
+      await copyFile(sdkStageLockPath, join(stage, "package-lock.json"));
+      await writeFile(join(stage, "package.json"), JSON.stringify(sdkStageLock.packages[""]));
+      const installed = spawnSync(process.execPath, [npm, "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+        { cwd: stage, stdio: "ignore", timeout: 120_000 });
+      if (installed.status !== 0) throw new Error("Verified Stellar SDK bundle staging failed.");
+      publishManifest.dependencies = { ...publishManifest.dependencies, [sdk.name]: sdk.version };
+      publishManifest.bundleDependencies = [sdk.name];
+      await rm(join(stage, sdkStageFilename));
+      await rm(join(stage, "package-lock.json"));
+    }
     await writeFile(join(stage, "package.json"), JSON.stringify(publishManifest, null, 2) + "\n");
     await copyFile(join(root, "LICENSE"), join(stage, "LICENSE"));
     await copyFile(join(root, "release/readmes", item.readme + ".md"), join(stage, "README.md"));

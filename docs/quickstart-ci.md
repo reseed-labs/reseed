@@ -21,7 +21,7 @@ Ordinary `npm run check` verifies strict TypeScript and ESLint boundaries across
 
 After the E2E suite, the same hosted job runs a [separate walkthrough](../test/readme-quickstart.sh) of the [Quick Start](../README.md#quick-start). The job supplies the initial installation and build. An [offline test](../test/adoption-examples.test.ts) compares the documented Bash blocks with the reviewed commands in the job and script. The script never executes Markdown.
 
-To repeat the check, use a disposable environment with Bash, Docker, jq, port 8000 available and no container named `reseed-quickstart`. Run `npm ci`, `npm run build` and `bash test/readme-quickstart.sh` from the repository root. The script uses a fresh test-only seed with the pinned loopback network. It discards its temporary evidence on exit. No journal is uploaded.
+To repeat the check, use a disposable environment with Bash, Docker, jq, port 8000 available and no container named `reseed-quickstart`. Follow the [Fetch SDK preparation and install steps](fetch-sdk-distribution.md#prepare-a-clean-checkout), then run `npm run build` and `bash test/readme-quickstart.sh` from the repository root. The script uses a fresh test-only seed with the pinned loopback network. It discards its temporary evidence on exit. No journal is uploaded.
 
 The walkthrough runs the README commands verbatim. It checks that the journal is byte-for-byte unchanged after the second apply and that `inspect --json` reports verified funding for two distinct accounts. The [tutorial E2E test](../test/e2e/quickstart-tutorial.e2e.ts) separately checks the repeat's JSON result for `signed: false`, `submitted: false` and an empty `friendbotExecutions` array. Neither check parses human-readable output.
 
@@ -52,7 +52,8 @@ docker.io/stellar/quickstart@sha256:d44068b0032099bb3722c95f5ded46b715393a1a977e
 ### Build & Execute
 
 ```bash
-npm ci
+npm run sdk:prepare && npm run sdk:verify
+npm ci --ignore-scripts
 npm run build
 npm run test:e2e
 ```
@@ -115,7 +116,7 @@ An eighth issuer exercises `INVALID_RESULTING_ACCOUNT_FLAGS`. The CLI refuses to
 
 - **[.github/workflows/ci.yml](../.github/workflows/ci.yml):** Runs on every `push` to `main` and every `pull_request` (`Typecheck, Lint, Build, and Test` -> `npm run check`, Docker-free).
 - **[.github/workflows/e2e-quickstart.yml](../.github/workflows/e2e-quickstart.yml):** Dedicated `Disposable Quickstart E2E` job (`timeout-minutes: 36`) running on `ubuntu-latest`. The stub checks, E2E suite and live walkthrough have limits of 1, 20 and 6 minutes, leaving nine minutes for setup, image pull and cleanup.
-  1. Checks out the repository, sets up Node `22`, runs the offline shell tests, then runs `npm ci`, `npm audit --audit-level=high` and `npm run build`.
+  1. Checks out the repository, sets up Node `24.13.0`, runs the offline shell tests, prepares and verifies the Fetch SDK, then runs `npm ci --ignore-scripts`, `npm audit --audit-level=high` and `npm run build`.
   2. Pulls pinned `$RESEED_E2E_QUICKSTART_IMAGE`.
   3. Executes `npm run test:e2e` (`timeout-minutes: 20`).
   4. Runs the [README walkthrough](#readme-quick-start-check) on a fresh disposable network with a six-minute timeout.

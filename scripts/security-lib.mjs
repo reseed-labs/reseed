@@ -1,3 +1,5 @@
+import { isGovernedSdk, registryOrigin, sdk, sdkArchive, sdkWorkspacePath, sdkWorkspaceSpec } from "./stellar-distribution.mjs";
+
 const APPROVED_PRODUCTION_LICENSES = new Set(["Apache-2.0", "MIT", "BSD-3-Clause"]);
 
 export function auditLockfile(lock) {
@@ -7,9 +9,7 @@ export function auditLockfile(lock) {
   }
   for (const [path, entry] of Object.entries(lock.packages)) {
     if (!path || entry.link || !/(^|\/)node_modules\//.test(path)) continue;
-    if (typeof entry.resolved !== "string" || !/^https:\/\/registry\.npmjs\.org\//.test(entry.resolved) ||
-      typeof entry.integrity !== "string" || !/^sha512-[A-Za-z0-9+/]+=*$/.test(entry.integrity) ||
-      Buffer.from(entry.integrity.slice(7), "base64").length !== 64) {
+    if (path === sdkWorkspacePath ? !isGovernedSdk(lock, path, entry) : !registryOrigin(entry)) {
       issues.push(`${path}: registry origin or SHA-512 integrity requires review.`);
     }
     if (!entry.dev && !APPROVED_PRODUCTION_LICENSES.has(entry.license)) {
@@ -18,7 +18,6 @@ export function auditLockfile(lock) {
   }
   return issues;
 }
-
 export function validateSbom(sbom) {
   return sbom?.bomFormat === "CycloneDX" && Array.isArray(sbom.components) &&
     sbom.components.some((item) => item.name === "@stellar/stellar-sdk" && typeof item.version === "string");
@@ -55,9 +54,10 @@ export function productionSbom(full, lock) {
         (item.name !== names.get(item["bom-ref"]) && item["bom-ref"] !== item.name + "@" + item.version))) {
     throw new Error("SBOM is missing or duplicating a production package.");
   }
-  const sdk = lock.packages["packages/stellar"]?.dependencies?.["@stellar/stellar-sdk"];
+  const pin = lock.packages["packages/stellar"]?.dependencies?.[sdk.name];
+  const sdkVersion = pin === sdkWorkspaceSpec ? sdk.version : pin;
   if (!components.some((item) => item.name === "@stellar/stellar-sdk" &&
-      item.version === sdk && item["bom-ref"] === "@stellar/stellar-sdk@" + sdk)) {
+      item.version === sdkVersion && item["bom-ref"] === "@stellar/stellar-sdk@" + sdkVersion)) {
     throw new Error("SBOM does not include the exact SDK pin.");
   }
   const dependencies = full.dependencies.filter(({ ref }) => ref === root || required.has(ref))
@@ -68,7 +68,17 @@ export function productionSbom(full, lock) {
   for (const ref of reachable) for (const child of graph.get(ref) ?? []) reachable.add(child);
   if (reachable.size !== required.size + 1) throw new Error("Disconnected production SBOM.");
   if (graph.size !== required.size + 1) throw new Error("Missing dependency graph entry.");
-  return { ...full, metadata, components, dependencies };
+  const portableComponents = components.map((item) => {
+    if (item.name !== sdk.name || pin !== sdkWorkspaceSpec) return item;
+    const refs = item.externalReferences;
+    const local = refs?.filter(({ url }) => typeof url === "string" && url.startsWith("file:"));
+    if (local?.length !== 1 || !local[0].url.replaceAll("\\", "/").endsWith(`/${sdkArchive}`)) {
+      throw new Error("Expected exactly one governed SDK archive location in the SBOM.");
+    }
+    return { ...item, externalReferences: refs.map((ref) => ref === local[0]
+      ? { ...ref, url: `file:${sdkArchive}` } : ref) };
+  });
+  return { ...full, metadata, components: portableComponents, dependencies };
 }
 
 export function matchReleaseArtifacts(manifest, rebuilt, version) {

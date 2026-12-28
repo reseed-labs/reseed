@@ -23,7 +23,8 @@ A `quickstart` fixture with:
 ### Validate, plan, and preview (offline / read-only)
 
 ```bash
-npm ci
+npm run sdk:prepare && npm run sdk:verify
+npm ci --ignore-scripts
 npm run build
 
 # Use any local test-only value; never a real secret.

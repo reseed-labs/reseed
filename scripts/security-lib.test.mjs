@@ -1,6 +1,57 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { auditLockfile, matchReleaseArtifacts, productionSbom, validateSbom } from "./security-lib.mjs";
+import { requireWorkspaceSdkLock, sdk, sdkWorkspacePath, verifySdkConsumer, verifySdkStage } from "./stellar-distribution.mjs";
+
+const json = async (relative) => JSON.parse(await readFile(new URL(relative, import.meta.url), "utf8"));
+
+test("the governed SDK origin requires the exact archive, version, location and integrity", async () => {
+  const lock = await json("../package-lock.json");
+  assert.deepEqual(auditLockfile(lock), []);
+  requireWorkspaceSdkLock(lock);
+  for (const change of [{ resolved: "file:other.tgz" }, { version: sdk.upstreamVersion }, { integrity: "sha512-wrong" }]) {
+    const wrong = structuredClone(lock);
+    Object.assign(wrong.packages[sdkWorkspacePath], change);
+    assert.equal(auditLockfile(wrong).length, 1);
+    assert.throws(() => requireWorkspaceSdkLock(wrong), /governed/);
+  }
+  const duplicate = structuredClone(lock);
+  duplicate.packages[`node_modules/${sdk.name}`] = duplicate.packages[sdkWorkspacePath];
+  assert.throws(() => requireWorkspaceSdkLock(duplicate), /governed/);
+  const dependency = structuredClone(lock);
+  dependency.packages[""].dependencies = { alias: "npm:axios@1.20.0" };
+  assert.throws(() => requireWorkspaceSdkLock(dependency), /Axios/);
+});
+
+test("SDK bundling rejects altered staging and consumer dependency closures", async () => {
+  const workspace = await json("../package-lock.json");
+  const stage = await json("../release/stellar-sdk-stage-lock.json");
+  verifySdkStage(workspace, stage);
+  const missing = structuredClone(stage);
+  delete missing.packages["node_modules/@stellar/js-xdr"];
+  assert.throws(() => verifySdkStage(workspace, missing), /Missing/);
+  const unverified = structuredClone(stage);
+  unverified.packages["node_modules/@stellar/js-xdr"].integrity = "sha512-wrong";
+  assert.throws(() => verifySdkStage(workspace, unverified), /reviewed workspace/);
+
+  const stellar = "node_modules/@reseed-labs/stellar";
+  const consumer = { lockfileVersion: 3, packages: {
+    "": {}, [stellar]: { dependencies: { [sdk.name]: sdk.version } },
+    ...Object.fromEntries(Object.entries(stage.packages).filter(([path]) => path).map(([path, entry]) =>
+      [`${stellar}/${path}`, { version: entry.version, inBundle: true }])),
+  } };
+  verifySdkConsumer(consumer, stage);
+  const affected = structuredClone(consumer);
+  affected.packages["node_modules/alias"] = { resolved: "https://registry.npmjs.org/axios/-/axios-1.20.0.tgz" };
+  assert.throws(() => verifySdkConsumer(affected, stage), /Axios/);
+  const replaced = structuredClone(consumer);
+  replaced.packages[`${stellar}/node_modules/${sdk.name}`].version = sdk.upstreamVersion;
+  assert.throws(() => verifySdkConsumer(replaced, stage), /Unexpected consumer/);
+  const external = structuredClone(consumer);
+  external.packages[`node_modules/${sdk.name}`] = { version: sdk.version };
+  assert.throws(() => verifySdkConsumer(external, stage), /Unexpected external/);
+});
 
 test("lock auditing rejects unexpected origins, integrity and production licenses", () => {
   const valid = { resolved: "https://registry.npmjs.org/example/-/example.tgz", integrity: "sha512-" + Buffer.alloc(64).toString("base64"), license: "MIT" };
@@ -126,7 +177,7 @@ test("attestation requires the exact trusted workflow and reviewed commit", asyn
   assert.equal(existsSync(new URL("../release/templates/attest-candidate.yml", import.meta.url)), false);
   // Review the entire policy (including action pins and triggers) before updating this snapshot.
   assert.equal(createHash("sha256").update(workflow).digest("hex"),
-    "5b169eab540d2852c39d0cb86af46274db0c92645b2a1904d7b63fc75fb1b7d0");
+    "266929f63267db77bf598a6aadda9b459e301d836a7be46085c8e46e9d88afbd");
   assert.match(workflow, /^on:\n  workflow_dispatch:\n    inputs:\n      expected-sha:/m);
   const [build, attest] = workflow.split("\n  attest:\n");
   assert.doesNotMatch(build, /id-token: write|attestations: write/);

@@ -15,7 +15,8 @@ The SDK pin is the tested version. Other SDK versions and every live protocol ve
 ## Dependency verification
 
 ```bash
-npm ci
+npm run sdk:prepare && npm run sdk:verify
+npm ci --ignore-scripts
 npm audit --audit-level=high
 npm run security:test
 npm run security:verify
@@ -36,7 +37,8 @@ Use an independent clean checkout of the approved commit with a fresh install. M
 ```bash
 test "$(git rev-parse HEAD)" = "$approved"
 test -z "$(git status --porcelain)"
-npm ci
+npm run sdk:prepare && npm run sdk:verify
+npm ci --ignore-scripts
 npm run build
 review_dir="$(mktemp -d)"
 gh run download "$run" -R reseed-labs/reseed -n reseed-release-candidates -D "$review_dir"

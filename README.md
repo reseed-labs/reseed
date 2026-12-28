@@ -14,13 +14,14 @@ The candidate packages now use `@reseed-labs`. The command remains `reseed`. If 
 
 ### Prerequisites
 
-- Node.js `>= 22.13.0` for development, `>= 22.12.0` for packaged runtime
+- Node.js `24.13.0` with npm `11.6.2` for canonical SDK preparation, Node.js `>= 22.13.0` for development and `>= 22.12.0` for packaged runtime
 - Docker (only for the local Quickstart container and the E2E suite)
 
 ### 1. Install and build
 
 ```bash
-npm ci
+npm run sdk:prepare && npm run sdk:verify
+npm ci --ignore-scripts
 npm run build
 ```
 

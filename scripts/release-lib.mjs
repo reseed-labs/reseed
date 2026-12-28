@@ -26,7 +26,7 @@ export function archiveName(workspace, version) {
 
 export function consumerInstallArgs(archives) {
   // A locked workspace install can succeed while cached registry metadata omits a pinned version.
-  return ["install", "--package-lock", "--no-prefer-offline", "--prefer-online", "--ignore-scripts", "--no-audit", "--no-fund", ...archives];
+  return ["install", "--package-lock-only", "--omit=dev", "--no-prefer-offline", "--prefer-online", "--ignore-scripts", "--no-audit", "--no-fund", ...archives];
 }
 
 // npm diagnostics can contain private registry URLs. Use a fixed operation
@@ -48,7 +48,7 @@ export function runReleaseStep(label, args, cwd, spawn = spawnSync) {
 
 // Root overrides do not travel with tarballs. Audit the actual consumer graph
 // before executing any of its code. Never echo npm output or registry URLs.
-export function auditConsumer(npm, cwd, spawn = spawnSync) {
+export function auditConsumer(npm, cwd, spawn = spawnSync, requiredProduction = WORKSPACES.length) {
   const run = (...args) => runPrivate("Consumer audit", [npm, ...args], cwd, 60_000, spawn);
   // npm can report zero advisories with exit code 0 in offline mode.
   const offline = run("config", "get", "offline");
@@ -65,12 +65,13 @@ export function auditConsumer(npm, cwd, spawn = spawnSync) {
   const counts = report?.metadata?.vulnerabilities;
   const production = report?.metadata?.dependencies?.prod;
   if (report?.auditReportVersion !== 2 || report.error || !Number.isSafeInteger(production) ||
-      production < WORKSPACES.length || !Number.isSafeInteger(counts?.high) || counts.high < 0 ||
-      !Number.isSafeInteger(counts.critical) || counts.critical < 0) {
+      production < requiredProduction || !Number.isSafeInteger(counts?.high) || counts.high < 0 ||
+      !Number.isSafeInteger(counts.critical) || counts.critical < 0 ||
+      !Number.isSafeInteger(counts.total) || counts.total < counts.high + counts.critical) {
     throw new Error("Consumer audit report is incomplete.");
   }
-  if (result.status !== 0 || counts.high || counts.critical) {
-    throw new Error(`Consumer audit failed (${counts.high} high, ${counts.critical} critical). Review the isolated install before release.`);
+  if (result.status !== 0 || counts.total !== 0) {
+    throw new Error(`Consumer audit failed (${counts.high} high, ${counts.critical} critical, ${counts.total} total). Review the isolated install before release.`);
   }
 }
 

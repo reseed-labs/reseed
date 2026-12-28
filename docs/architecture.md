@@ -24,7 +24,7 @@ packages/stellar (@reseed-labs/stellar) ◄─┘     scheduling/payment policy
 
 | Package | Depends on | Owns | Never does |
 |---|---|---|---|
-| `packages/stellar` (`@reseed-labs/stellar`) | `@stellar/stellar-sdk` (exact-pinned `17.5.0`) — the **only** package that may import it | Network registry + mainnet refusal, RPC client, Friendbot client, deterministic derivation (`reseed-kdf-v1`), base64 XDR codecs/builders, in-memory signing, bounded submission/polling | CLI parsing, manifest semantics, evidence persistence policy |
+| `packages/stellar` (`@reseed-labs/stellar`) | `@stellar/stellar-sdk` (exact-pinned Fetch derivative of `17.5.0`) — the **only** package that may import it | Network registry + mainnet refusal, RPC client, Friendbot client, deterministic derivation (`reseed-kdf-v1`), base64 XDR codecs/builders, in-memory signing, bounded submission/polling | CLI parsing, manifest semantics, evidence persistence policy |
 | `packages/core` (`@reseed-labs/core`) | `@reseed-labs/stellar` only | Manifest schema (`schema.ts`), reference resolver, DAG planner, reconciler, reset detector, executor policy/evidence contract (`executor.ts`: payment identity, attempt history, scheduling) | Never imports the SDK directly, never reads env/files in the schema layer, never signs or submits |
 | `apps/cli` (`@reseed-labs/cli`) | `@reseed-labs/core` + `@reseed-labs/stellar` | Argument parsing, manifest/checkpoint I/O, live-pipeline gates (Friendbot funding, evidence preflight), execution composition/mapping, transaction adapter + runner, filesystem evidence store, human/JSON output and exit codes | Never imports the SDK directly (governance-tested) |
 

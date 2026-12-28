@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "network": "testnet",
+  "seed": { "mode": "env", "envVar": "RESEED_TEST_SEED", "testOnly": true },
+  "accounts": [
+    { "alias": "issuer", "source": "derived", "funding": { "method": "friendbot" } },
+    { "alias": "holder", "source": "derived", "funding": { "method": "friendbot" } }
+  ],
+  "assets": [{ "alias": "fixture", "code": "RST", "issuer": "issuer" }],
+  "trustlines": [{ "account": "holder", "asset": "fixture", "limit": "2000" }]
+}

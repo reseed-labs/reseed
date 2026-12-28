@@ -46,14 +46,15 @@ it("keeps the reviewed Quick Start commands in sync without executing Markdown",
   const job = await read(".github/workflows/e2e-quickstart.yml");
   const steps = [...job.matchAll(/^ +(?:- )?run: (.+)$/gm)].map((step) => step[1]);
   const walkthrough = "bash test/readme-quickstart.sh";
-  expect(steps.filter((step) => ["npm ci", "npm run build", walkthrough].includes(step ?? "")))
-    .toEqual(["npm ci", "npm run build", walkthrough]);
+  const setup = ["npm run sdk:prepare && npm run sdk:verify", "npm ci --ignore-scripts", "npm run build"];
+  expect(steps.filter((step) => [...setup, walkthrough].includes(step ?? "")))
+    .toEqual([...setup, walkthrough]);
   const script = commands(await read("test/readme-quickstart.sh"));
   const start = script.findIndex((line) => line.startsWith('container_id="$(docker run '));
   expect(start).toBeGreaterThan(-1);
   const replay = script.slice(start).filter((line) =>
     /^(?:container_id=|docker (?:run|stop) |node |export RESEED_TEST_SEED=|fixture_dir=|unset RESEED_TEST_SEED$)/.test(line));
-  expect(documented).toHaveLength(16);
+  expect(documented).toHaveLength(17);
   expect(documented.at(-2)).toBe('docker stop "$container_id"');
-  expect(["npm ci", "npm run build", ...replay]).toEqual(documented);
+  expect([...setup, ...replay]).toEqual(documented);
 });

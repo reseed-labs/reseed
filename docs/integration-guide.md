@@ -5,7 +5,8 @@
 The core package validates and plans without signing or reading environment variables. Build the workspace and run the [planning example](../examples/integrations/plan.mjs).
 
 ```bash
-npm ci
+npm run sdk:prepare && npm run sdk:verify
+npm ci --ignore-scripts
 npm run build
 node examples/integrations/plan.mjs examples/tutorials/local-fixture.json
 ```

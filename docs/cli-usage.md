@@ -10,7 +10,8 @@ Reference for the `@reseed-labs/cli` (`reseed`) command-line tool implemented in
 - **Install & build:**
 
 ```bash
-npm ci
+npm run sdk:prepare && npm run sdk:verify
+npm ci --ignore-scripts
 npm run build
 ```
 

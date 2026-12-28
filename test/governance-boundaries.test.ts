@@ -71,9 +71,20 @@ describe("AGENTS.md governance boundaries", () => {
     expect(corePkg.dependencies?.["@stellar/stellar-sdk"]).toBeUndefined();
     expect(cliPkg.dependencies?.["@stellar/stellar-sdk"]).toBeUndefined();
 
-    const sdkVersion = stellarPkg.dependencies?.["@stellar/stellar-sdk"];
-    expect(sdkVersion).toBeDefined();
-    expect(sdkVersion).toMatch(/^\d+\.\d+\.\d+$/);
+    const policy = readJson("release/stellar-sdk.json") as { version: string; integrity: string };
+    expect(policy.version).toMatch(/^\d+\.\d+\.\d+-reseed-fetch\.\d+$/);
+    const archive = `artifacts/stellar-sdk/stellar-stellar-sdk-${policy.version}.tgz`;
+    expect(stellarPkg.dependencies?.["@stellar/stellar-sdk"]).toBe(`file:../../${archive}`);
+    const lock = readJson("package-lock.json") as { packages: Record<string, {
+      resolved?: string; version?: string; integrity?: string;
+    }> };
+    const sdkPaths = Object.keys(lock.packages).filter((path) => path.endsWith("node_modules/@stellar/stellar-sdk"));
+    expect(sdkPaths).toEqual(["packages/stellar/node_modules/@stellar/stellar-sdk"]);
+    expect(lock.packages["packages/stellar/node_modules/@stellar/stellar-sdk"]).toMatchObject({
+      resolved: `file:${archive}`, version: policy.version, integrity: policy.integrity,
+    });
+    expect(`sha512-${createHash("sha512").update(readFileSync(join(ROOT, archive))).digest("base64")}`)
+      .toBe(policy.integrity);
   });
 
   it("enforces strict TypeScript configuration across all workspaces", () => {
