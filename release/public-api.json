@@ -97,6 +97,7 @@
     "RESEED_KDF_ALIAS_PATTERN",
     "RESEED_KDF_MIN_SEED_BYTES",
     "RESEED_KDF_VERSION",
+    "RpcAccountInspection",
     "RpcAccountSummary",
     "RpcGetTransactionStatus",
     "RpcHealth",

@@ -22,12 +22,29 @@ address. Select the supported network that holds the fixture.
 node examples/integrations/read-trustline.mjs testnet "<holder-address>" RST "<issuer-address>"
 ```
 
-The example verifies RPC network identity and reads the account and exact
-trustline keys together. Its JSON reports the observed ledger, the native
-balance, and the requested trustline's balance and limit in stroops.
-A `null` value indicates the requested entry was absent from the RPC
-response. Connection errors fail the read. The example takes public inputs
-and uses the typed `@reseed-labs/stellar` exports directly.
+The example uses `StellarRpcClient.inspectAccount`, which verifies RPC network
+identity and reads the account and requested trustlines at the same observed
+ledger. It reports native and issued balances and limits in stroops. A
+`null` entry means the requested key was absent. The method accepts up to
+199 distinct issued assets and preserves their input order. Use only an
+address to read its native balance. Inputs are public and no seed is needed.
+Invalid keys, network mismatches and RPC errors raise typed Stellar errors.
+
+## Choose the integration boundary
+
+| Task | Public API |
+| --- | --- |
+| Validate and plan without a connection | `validateAndResolveManifest`, `validateAndBuildExecutionPlan` from `@reseed-labs/core` |
+| Read an account or specific trustlines | `StellarRpcClient.inspectAccount` from `@reseed-labs/stellar` |
+| Observe a known transaction | `StellarRpcClient.getTransactionStatus` returns a `TransactionObservationResult`. Handle `NOT_FOUND` as unresolved where appropriate. |
+| Reconcile a built fixture plan | `reconcileExecutionPlan` applies the core policy to a typed ledger reader. |
+| Apply a complete fixture with evidence and signing checks | `runCli` from `@reseed-labs/cli` exposes the same validated command path and exit codes as the binary. |
+| Inspect interrupted execution | Load a validated store with `createFilesystemExecutorEvidenceStore` and pass its history to `buildEvidenceRecoveryReport`. |
+
+For an interrupted run, read the [recovery guide](cli-usage.md#recovery-and-evidence).
+The SDK report and the CLI's `recover --dry-run` both let you review the
+attempt before taking action. An unknown outcome stays unresolved until
+matching terminal evidence is available.
 
 ## Run in CI
 

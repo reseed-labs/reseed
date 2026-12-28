@@ -456,6 +456,41 @@ describe("packages/stellar StellarRpcClient", () => {
     ).toBeNull();
     expect(await missingClient.getContractDataEntry(contractId, { kind: "instance" })).toBeNull();
 
+    const asset = { type: "issued", code: "USDC", issuer: issuerKp.publicKey() } as const;
+    // Matching codes from different issuers are separate trustlines.
+    const otherAsset = { ...asset, issuer: Keypair.random().publicKey() };
+    const keyForTrustline = new Asset(asset.code, asset.issuer).toTrustLineXdrObject().toXdr("base64");
+    const read = vi.fn((...keys: xdr.LedgerKey[]) => Promise.resolve({
+      latestLedger: 150,
+      entries: keys.flatMap<rpc.Api.LedgerEntryResult>((key) => {
+        if (key.type === "account") return [{ key, val: accountEntryData }];
+        if (key.type === "trustline" && key.value.asset.toXdr("base64") === keyForTrustline) {
+          return [{ key, val: trustlineEntryData }];
+        }
+        return [];
+      }).reverse(),
+    }));
+    const inspect = createRpcClientWithAdapter("testnet", createFakeAdapter({ getLedgerEntries: read }));
+    expect(await inspect.inspectAccount(accountKp.publicKey(), [otherAsset, asset, asset])).toEqual({
+      network: "testnet", latestLedger: 150, accountId: accountKp.publicKey(),
+      account: { accountId: accountKp.publicKey(), balanceStroops: "50000000", sequence: "7", numSubEntries: 1 },
+      trustlines: [{ asset: otherAsset, entry: null }, { asset, entry: decodedTrustline }],
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]).toHaveLength(3);
+    expect(await missingClient.inspectAccount(accountKp.publicKey(), [asset])).toMatchObject({
+      account: null, trustlines: [{ asset, entry: null }],
+    });
+
+    const inconsistent = createRpcClientWithAdapter("testnet", createFakeAdapter({
+      getLedgerEntries: (...keys) => Promise.resolve({
+        latestLedger: 150,
+        entries: keys.map((key) => ({ key, val: key.type === "account" ? accountEntryData : trustlineEntryData })),
+      }),
+    }));
+    await expect(inconsistent.inspectAccount(accountKp.publicKey(), [otherAsset]))
+      .rejects.toThrow("Ledger trustline does not match");
+
     const mismatchedClient = createRpcClientWithAdapter(
       "testnet",
       createFakeAdapter({
@@ -476,5 +511,21 @@ describe("packages/stellar StellarRpcClient", () => {
     await expect(
       mismatchedClient.getContractDataEntry(contractId, { kind: "instance" }),
     ).rejects.toThrow(RpcRequestError);
+  });
+
+  it("rejects invalid or oversized inspections before making RPC calls and checks network identity before reading", async () => {
+    // Test-only ephemeral addresses.
+    const account = Keypair.random().publicKey();
+    const issuer = Keypair.random().publicKey();
+    const getNetwork = vi.fn(() => Promise.resolve({ passphrase: Networks.FUTURENET, protocolVersion: "23" }));
+    const getLedgerEntries = vi.fn(() => Promise.resolve({ latestLedger: 150, entries: [] }));
+    const client = createRpcClientWithAdapter("testnet", createFakeAdapter({ getNetwork, getLedgerEntries }));
+    await expect(client.inspectAccount("invalid")).rejects.toBeInstanceOf(InvalidInputError);
+    await expect(client.inspectAccount(account, Array.from({ length: 200 }, (_, index) => ({
+      type: "issued" as const, code: `A${String(index)}`, issuer,
+    })))).rejects.toBeInstanceOf(InvalidInputError);
+    expect(getNetwork).not.toHaveBeenCalled();
+    await expect(client.inspectAccount(account)).rejects.toBeInstanceOf(NetworkMismatchError);
+    expect(getLedgerEntries).not.toHaveBeenCalled();
   });
 });

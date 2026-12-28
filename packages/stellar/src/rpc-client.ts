@@ -1,5 +1,5 @@
 import { rpc, xdr, type Transaction } from "@stellar/stellar-sdk";
-import { RpcRequestError, StellarBoundaryError, sanitizeErrorMessage } from "./errors.js";
+import { InvalidInputError, RpcRequestError, StellarBoundaryError, sanitizeErrorMessage } from "./errors.js";
 import {
   assertNetworkPassphraseMatches,
   assertNotMainnetPassphrase,
@@ -85,6 +85,17 @@ export interface RpcAccountSummary {
   readonly sequence: string;
   readonly balanceStroops: string;
   readonly numSubEntries: number;
+}
+
+export interface RpcAccountInspection {
+  readonly network: SupportedNetwork;
+  readonly latestLedger: number;
+  readonly accountId: string;
+  readonly account: RpcAccountSummary | null;
+  readonly trustlines: readonly {
+    readonly asset: IssuedAssetRef;
+    readonly entry: DecodedTrustlineEntry | null;
+  }[];
 }
 
 export interface RpcLedgerEntryBase64 {
@@ -291,6 +302,79 @@ export class StellarRpcClient {
       );
     }
     return decodeAccountEntryXdr(entry.val.value);
+  }
+
+  /**
+   * Inspects an account and explicitly requested issued assets in one ledger read.
+   * Missing entries are null. Invalid input and unverified RPC responses throw.
+   *
+   * @see https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries
+   */
+  async inspectAccount(accountId: string, assets: readonly IssuedAssetRef[] = []): Promise<RpcAccountInspection> {
+    const accountKey = buildAccountLedgerKeyXdr(accountId);
+    const encodedAccountKey = accountKey.toXdr("base64");
+    const byKey = new Map<string, { key: xdr.LedgerKey; asset: IssuedAssetRef }>();
+    for (const asset of assets) {
+      const supplied: unknown = asset;
+      if (typeof supplied !== "object" || supplied === null || !("type" in supplied) || supplied.type !== "issued") {
+        throw new InvalidInputError("Account inspection requires issued trustline assets.");
+      }
+      const key = buildTrustlineLedgerKeyXdr(accountId, asset);
+      const encodedKey = key.toXdr("base64");
+      if (byKey.has(encodedKey)) continue;
+      if (byKey.size >= MAX_LEDGER_ENTRIES_PER_REQUEST - 1) {
+        throw new InvalidInputError("Account inspection accepts at most 199 distinct issued assets.");
+      }
+      byKey.set(encodedKey, { key, asset: { type: "issued", code: asset.code, issuer: asset.issuer } });
+    }
+
+    await this.getNetwork();
+    let result: rpc.Api.GetLedgerEntriesResponse;
+    try {
+      result = await this.#server.getLedgerEntries(accountKey, ...[...byKey.values()].map(({ key }) => key));
+    } catch (error) {
+      throw wrapRpcError("inspectAccount", error);
+    }
+    if (!Number.isSafeInteger(result.latestLedger) || result.latestLedger < 1) {
+      throw new RpcRequestError("inspectAccount", "RPC did not provide a valid ledger sequence.");
+    }
+    const entries = new Map<string, xdr.LedgerEntryData>();
+    for (const { key, val } of result.entries) {
+      const encoded = key.toXdr("base64");
+      if ((encoded !== encodedAccountKey && !byKey.has(encoded)) || entries.has(encoded)) {
+        throw new RpcRequestError("inspectAccount", "Unexpected or duplicate ledger entry key.");
+      }
+      entries.set(encoded, val);
+    }
+
+    const account = entries.get(encodedAccountKey);
+    const decodedAccount = account?.type === "account" ? decodeAccountEntryXdr(account.value) : null;
+    if (account !== undefined && decodedAccount?.accountId !== accountId) {
+      throw new RpcRequestError("inspectAccount", "Ledger account does not match the requested address.");
+    }
+    const trustlines = [...byKey].map(([key, { asset }]) => {
+      const value = entries.get(key);
+      if (value === undefined) return { asset, entry: null };
+      if (decodedAccount === null || value.type !== "trustline") {
+        throw new RpcRequestError("inspectAccount", "Unexpected trustline entry for the requested account.");
+      }
+      const entry = decodeTrustlineEntryXdr(value.value);
+      if (entry.accountId !== accountId || entry.asset.type !== "issued" ||
+          entry.asset.code !== asset.code || entry.asset.issuer !== asset.issuer) {
+        throw new RpcRequestError("inspectAccount", "Ledger trustline does not match the requested account and asset.");
+      }
+      return { asset, entry };
+    });
+    return {
+      network: this.config.name,
+      latestLedger: result.latestLedger,
+      accountId,
+      account: decodedAccount === null ? null : {
+        accountId, sequence: decodedAccount.sequence, balanceStroops: decodedAccount.balanceStroops,
+        numSubEntries: decodedAccount.numSubEntries,
+      },
+      trustlines,
+    };
   }
 
   /**
