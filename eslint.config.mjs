@@ -96,6 +96,17 @@ export default defineConfig(
     },
   },
   {
+    files: ["script.js"],
+    languageOptions: {
+      parserOptions: {
+        projectService: false,
+        project: ["./tsconfig.site.json"],
+        tsconfigRootDir: import.meta.dirname,
+      },
+      globals: { document: "readonly", Element: "readonly" },
+    },
+  },
+  {
     files: [".github/actions/**/*.mjs", "examples/integrations/**/*.mjs"],
     ...tseslint.configs.disableTypeChecked,
     languageOptions: {

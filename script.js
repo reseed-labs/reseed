@@ -9,7 +9,7 @@ if (toggle && nav) {
   });
 
   nav.addEventListener("click", (event) => {
-    if (event.target.closest("a")) {
+    if (event.target instanceof Element && event.target.closest("a")) {
       toggle.setAttribute("aria-expanded", "false");
       nav.classList.remove("is-open");
     }
