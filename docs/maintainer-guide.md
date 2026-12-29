@@ -28,6 +28,8 @@ Propose changes to phase scope or ordering in a tracking issue with the motivati
 
 Before merging, compare the PR author's account with the intended merger. Stop if they match. A different authorized maintainer reviews the actual diff and merges only after the [required checks](release-readiness.md#pull-request-review) pass and discussions are resolved. Compare the SHA the reviewer examined with the current head. After a refresh, identify changes since review, rerun checks and ask the reviewer to confirm what they examined. A mergeable PR or a green check alone cannot establish independent judgment.
 
+For changes to [CODEOWNERS](../.github/CODEOWNERS), GitHub uses the ownership rules on the base branch. An existing eligible Code Owner reviews the change, and a non-author merges it after all protection checks pass. Confirm a nominee's consent, repository access and review scope before adding them. For a protected provenance run, the approver and dispatcher must be different authorized people.
+
 If a past change was merged by its author, keep the original finding and dates. Have an independent reviewer inspect the exact landed change. The following example uses the historical squash of [#246](https://github.com/reseed-labs/reseed/pull/246). Start on current main in a fresh, full clone of `reseed-labs/reseed`. Check the PR, its final head and its merge commit against the [release record](https://github.com/reseed-labs/reseed/issues/252) before using the values. Use Node and [Git with local object checks](https://git-scm.com/docs/git).
 
 ```bash

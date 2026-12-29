@@ -60,6 +60,27 @@ describe("AGENTS.md governance boundaries", () => {
     await expect(eslint.isPathIgnored("apps/cli/src/cli.ts")).resolves.toBe(false);
   });
 
+  it("preserves the base Code Owner and scopes shared SDK and release ownership", () => {
+    const rules = readFileSync(join(ROOT, ".github/CODEOWNERS"), "utf8")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"))
+      .map((line) => line.split(/\s+/));
+
+    expect(rules[0]).toEqual(["*", "@codedbytejas"]);
+    for (const [path, ...owners] of rules) {
+      expect(owners, path).toContain("@codedbytejas");
+    }
+
+    expect(rules).toContainEqual(["/packages/stellar/", "@codedbytejas", "@dikshachavan005-collab"]);
+    expect(rules).toContainEqual(["/release/", "@codedbytejas", "@dikshachavan005-collab"]);
+    expect(rules).toContainEqual([
+      "/.github/workflows/attest-candidate.yml", "@codedbytejas", "@dikshachavan005-collab",
+    ]);
+    expect(rules).toContainEqual(["/.github/CODEOWNERS", "@codedbytejas"]);
+    expect(rules.at(-1)).toEqual(["/packages/stellar/src/derivation.ts", "@codedbytejas"]);
+  });
+
   it("establishes packages/stellar, packages/core, and apps/cli with pinned SDK", () => {
     const rootPkg = readPackageJson("package.json");
     const stellarPkg = readPackageJson("packages/stellar/package.json");
