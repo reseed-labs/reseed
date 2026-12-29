@@ -1,6 +1,6 @@
 # Maintainer guide
 
-Reseed is solo-led. The repository owner makes release and governance decisions. This guide describes the workflow for that role and does not assign additional maintainers.
+The repository owner makes release and governance decisions. Scoped Code Owners can review the paths listed in [CODEOWNERS](../.github/CODEOWNERS). Release, registry and environment approvals follow their own gates.
 
 ## Triage
 
@@ -28,7 +28,9 @@ Propose changes to phase scope or ordering in a tracking issue with the motivati
 
 Before merging, compare the PR author's account with the intended merger. Stop if they match. A different authorized maintainer reviews the actual diff and merges only after the [required checks](release-readiness.md#pull-request-review) pass and discussions are resolved. Compare the SHA the reviewer examined with the current head. After a refresh, identify changes since review, rerun checks and ask the reviewer to confirm what they examined. A mergeable PR or a green check alone cannot establish independent judgment.
 
-For changes to [CODEOWNERS](../.github/CODEOWNERS), GitHub uses the ownership rules on the base branch. An existing eligible Code Owner reviews the change, and a non-author merges it after all protection checks pass. Confirm a nominee's consent, repository access and review scope before adding them. For a protected provenance run, the approver and dispatcher must be different authorized people.
+For a CODEOWNERS change, GitHub evaluates the base branch's rules. Confirm the nominee's consent, write access, experience and scope. An existing eligible Code Owner reviews the new PR and a non-author merges it after all protection checks pass. The last matching rule determines the owners. On a shared path, GitHub accepts approval from either owner. Keep shared entries limited to reviewed SDK codec, evidence, test and operational documentation paths. Signing, key derivation, RPC safety, dependency and release inputs, repository workflows, and policy documents including [supply-chain](supply-chain.md) and [security model](security-model.md) stay under the repository owner. Any future reviewer team requires its own scope and access review. [GitHub Code Owners](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners#codeowners-and-branch-protection)
+
+Before landing a change on protected main, require Code Owner review, approval covering the latest reviewable push by someone other than its pusher, current required checks and resolved threads. Dismiss stale approvals after reviewable changes. A required GitHub review controls who approves a PR. The maintainer still checks that the actual merger differs from the author and records the independent review and merge. A protected provenance run also requires a different authorized dispatcher and approver.
 
 If a past change was merged by its author, keep the original finding and dates. Have an independent reviewer inspect the exact landed change. The following example uses the historical squash of [#246](https://github.com/reseed-labs/reseed/pull/246). Start on current main in a fresh, full clone of `reseed-labs/reseed`. Check the PR, its final head and its merge commit against the [release record](https://github.com/reseed-labs/reseed/issues/252) before using the values. Use Node and [Git with local object checks](https://git-scm.com/docs/git).
 

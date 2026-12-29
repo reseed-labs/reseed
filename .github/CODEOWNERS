@@ -1,34 +1,27 @@
 # Default owner for all files.
 * @codedbytejas
 
-# Shared ownership for SDK integration and release controls.
-/.gitattributes @codedbytejas @dikshachavan005-collab
-/package.json @codedbytejas @dikshachavan005-collab
-/package-lock.json @codedbytejas @dikshachavan005-collab
-/apps/cli/package.json @codedbytejas @dikshachavan005-collab
-/packages/core/package.json @codedbytejas @dikshachavan005-collab
-/release/ @codedbytejas @dikshachavan005-collab
-/scripts/ @codedbytejas @dikshachavan005-collab
+# Each shared rule allows either Code Owner to satisfy the Code Owner review.
+# Share specific SDK codec, evidence, test and operational documentation paths.
+# New files use the default owner until their scope is reviewed.
+/packages/stellar/src/clawback-evidence.ts @codedbytejas @dikshachavan005-collab
+/packages/stellar/src/offer-evidence.ts @codedbytejas @dikshachavan005-collab
+/packages/stellar/src/path-payment-evidence.ts @codedbytejas @dikshachavan005-collab
+/packages/stellar/src/pool-evidence.ts @codedbytejas @dikshachavan005-collab
+/packages/stellar/src/sponsorship-evidence.ts @codedbytejas @dikshachavan005-collab
+/packages/stellar/src/xdr.ts @codedbytejas @dikshachavan005-collab
+/packages/stellar/test/xdr.test.ts @codedbytejas @dikshachavan005-collab
 /docs/fetch-sdk-distribution.md @codedbytejas @dikshachavan005-collab
-/docs/maintainer-guide.md @codedbytejas @dikshachavan005-collab
 /docs/package-distribution.md @codedbytejas @dikshachavan005-collab
-/docs/release-readiness.md @codedbytejas @dikshachavan005-collab
 
-# Security-sensitive areas.
-/packages/stellar/ @codedbytejas @dikshachavan005-collab
-/docs/adr/ @codedbytejas
-/docs/adr/0019-build-provenance.md @codedbytejas @dikshachavan005-collab
-/docs/adr/0020-npm-staging.md @codedbytejas @dikshachavan005-collab
-/docs/adr/0024-fetch-only-stellar-sdk.md @codedbytejas @dikshachavan005-collab
+# Keep key handling, RPC safety, dependency trust inputs and release gates owner-only.
+# Supply-chain and security-model docs define controls and follow that same scope.
 /.github/ @codedbytejas
-/.github/actions/reseed/ @codedbytejas @dikshachavan005-collab
-/.github/workflows/attest-candidate.yml @codedbytejas @dikshachavan005-collab
-/.github/workflows/ci-integration.yml @codedbytejas @dikshachavan005-collab
-/.github/workflows/ci.yml @codedbytejas @dikshachavan005-collab
-/.github/workflows/compatibility.yml @codedbytejas @dikshachavan005-collab
-/.github/workflows/dependency-review.yml @codedbytejas @dikshachavan005-collab
-/.github/workflows/e2e-quickstart.yml @codedbytejas @dikshachavan005-collab
-/.github/workflows/prepare-release.yml @codedbytejas @dikshachavan005-collab
 /.github/CODEOWNERS @codedbytejas
-/packages/stellar/src/signing.ts @codedbytejas @dikshachavan005-collab
+/docs/adr/ @codedbytejas
+/docs/supply-chain.md @codedbytejas
+/docs/security-model.md @codedbytejas
+/release/ @codedbytejas
+/scripts/ @codedbytejas
 /packages/stellar/src/derivation.ts @codedbytejas
+/packages/stellar/src/signing.ts @codedbytejas
