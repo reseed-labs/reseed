@@ -19,6 +19,12 @@ npm run security:verify -- --release artifacts/packages
 
 For an offline rebuild of the SDK itself, supply the exact verified upstream tarball with `npm run sdk:prepare -- --upstream-tarball path/to/stellar-sdk-17.5.0.tgz`. The same upstream digest is mandatory. A different generated digest or lock metadata is a review failure. Keep the archives and build reports local until the owner authorizes sharing.
 
+## Reproduce the executable modes
+
+Windows can pack the SDK executables as regular files even after a successful chmod. After npm pack, [the SDK archive normalizer](../scripts/sdk-archive.mjs) uses the verified manifest's bin targets, including aliases. It sets the two distinct executable headers to 0755, requires 0644 on other regular files and recalculates the affected tar checksums. It preserves the contents and order, then writes portable level-9 gzip bytes. Every platform must produce the single compressed SHA-512 in the [reviewed policy](../release/stellar-sdk.json). Preparation verifies this before copying and verifies the destination again.
+
+On each clean Windows, Linux and macOS checkout, run the preparation and verification commands above with the canonical toolchain. Run `node --test scripts/sdk-archive.test.mjs` after preparation with the same pinned Node and npm. The runtime matrix consumes the verified artifact because other compression libraries may emit different bytes. The tests replay both missing execute bits, a mixed pair and the original POSIX archive, compare every byte, and exercise rejection of header and payload changes. Compare SHA-256 and SHA-512 across runners before approval. Preserve the original pin on any mismatch and investigate the differing input or toolchain.
+
 ## Update the derivative
 
 1. Record the official tag, source commit, npm `dist.integrity` and license changes. Check the official release notes, the network protocols exercised by Reseed, and changes to XDR and RPC behavior. Use the official registry URL. Review upstream provenance independently where available. [Upstream release notes](https://github.com/stellar/js-stellar-sdk/releases)

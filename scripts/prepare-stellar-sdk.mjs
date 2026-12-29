@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { constants } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { normalizeSdkArchive } from "./sdk-archive.mjs";
 import { integrity, requireSdkArchive, sdk, sdkArchive, sdkFilename } from "./stellar-distribution.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -68,12 +69,11 @@ try {
     manifest.files.push("RESEED-MODIFICATIONS.txt");
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
   }
-  for (const bin of Object.values(manifest.bin ?? {})) await chmod(join(source, bin), 0o755);
   execFileSync(process.execPath, [npm, "pack", source, "--ignore-scripts", "--pack-destination", scratch],
     { timeout: 60_000, stdio: "ignore" });
   const packed = join(scratch, sdkFilename);
-  const derived = integrity(await readFile(packed));
-  if (derived !== sdk.integrity) throw new Error(`Generated SDK integrity differs from the reviewed pin (${derived}).`);
+  const canonical = normalizeSdkArchive(await readFile(packed), manifest.bin);
+  await writeFile(packed, canonical);
   await mkdir(dirname(join(root, sdkArchive)), { recursive: true });
   try {
     await copyFile(packed, join(root, sdkArchive), constants.COPYFILE_EXCL);
