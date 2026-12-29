@@ -8,12 +8,23 @@ the [Phase 1-20 audit](roadmap/audits/phase-1-20/README.md) before changing code
 
 ## Section 4: choose a task safely
 
-1. Use Node.js `>=22.13.0`, clone `main`, record the exact `HEAD` commit and
-   confirm a clean worktree. Treat roadmap and audit documents as evidence
+1. Use a reviewed checkout, record its exact `HEAD` commit and confirm a clean
+   worktree. Treat roadmap and audit documents as evidence
    snapshots, not proof of current-HEAD CI or release status; verify the exact
    revision's CI and evidence before relying on a recorded result (for example,
    `git rev-parse HEAD` plus the corresponding hosted CI and audit evidence).
-2. Run `npm ci`, `npm run build`, and `npm run check`.
+2. Use Node.js `24.13.0`, npm `11.6.2` and `tar` to prepare the pinned SDK.
+   Verify the SDK and lock before installing. Stop if any verification or
+   audit fails. See [Fetch-only SDK preparation](fetch-sdk-distribution.md#prepare-a-clean-checkout)
+   for the offline archive option.
+
+   ```bash
+   npm run sdk:prepare && npm run sdk:verify
+   npm audit --omit=dev --audit-level=info
+   npm ci --ignore-scripts
+   npm run build
+   npm run check
+   ```
 3. Read [architecture](architecture.md) and identify the package boundary:
    `apps/cli` parses and orchestrates, `packages/core` plans and reconciles,
    and `packages/stellar` is the only package allowed to import
@@ -43,11 +54,10 @@ and a signed provenance mechanism.
 Do not begin Phase 21-25 implementation until this gate is documented as
 approved.
 
-The separately alleged current upstream SDK dependency blocker is
-**unverified against repository evidence**. The repository pins
-`@stellar/stellar-sdk` 17.5.0, but it does not establish any unresolved SDK
-compatibility bug or incompatibility release. Maintainer clarification is
-required before describing an SDK blocker as current.
+The published Stellar SDK 17.5.0 declares Axios 1.20.0. The
+[Fetch-only candidate](adr/0024-fetch-only-stellar-sdk.md) removes Axios from
+the verified dependency graph. Check the exact revision’s audits before
+installing. Candidate verification does not confer stable-release approval.
 
 ## Guardrails for every contribution
 

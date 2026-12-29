@@ -19,10 +19,10 @@ published or explicitly authorized for further work.
   provenance/signing mechanism. These gates are distinct from any SDK
   dependency status and are not a reason to weaken Reseed's security or network
   boundaries.
-- **Separate SDK blocker status:** unverified against repository evidence.
-  The workspace pins `@stellar/stellar-sdk` 17.5.0, but the repository does not
-  establish a current unresolved SDK bug or incompatible release. Maintainer
-  clarification is required before labeling this as a current blocker.
+- **SDK dependency status:** the published Stellar SDK 17.5.0 depends on
+  Axios 1.20.0. The [Fetch-only candidate](../adr/0024-fetch-only-stellar-sdk.md)
+  addresses that dependency on its reviewed revision. Verify the production
+  audit for the exact checkout. Stable approval and publication remain pending.
 - **Historical ADR/XDR ledger check:** `docs/wave-backlog/020` and `022`
   described older ADR/XDR blockers. Those historical backlog entries are
   superseded by the implementation audits, because account data and claimable
