@@ -14,7 +14,7 @@
   },
   "scripts": {
     "build": "tsc -b tsconfig.json",
-    "typecheck": "tsc -b tsconfig.json && tsc -p tsconfig.test.json --noEmit",
+    "typecheck": "tsc -b tsconfig.json && tsc -p tsconfig.test.json --noEmit && tsc -p tsconfig.site.json",
     "lint": "eslint .",
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",

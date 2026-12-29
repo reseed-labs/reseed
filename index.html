@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#08111f">
+    <meta name="description" content="Reseed is a release-candidate CLI for deterministic Stellar test-environment fixtures on quickstart, testnet, and futurenet.">
+    <title>Reseed — Deterministic Stellar fixtures</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2308111f'/%3E%3Cpath d='M16 5l11 11-11 11L5 16z' fill='none' stroke='%2372ecc2' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%2372ecc2'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="./styles.css">
+    <script src="./script.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="shell nav-wrap">
+        <a class="brand" href="./index.html" aria-label="Reseed home"><span class="brand-mark" aria-hidden="true"><span></span></span><span>Reseed</span></a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-nav"><span class="sr-only">Toggle navigation</span><span aria-hidden="true"></span><span aria-hidden="true"></span></button>
+        <nav id="primary-nav" class="primary-nav" aria-label="Primary navigation">
+          <a aria-current="page" href="./index.html">Home</a>
+          <a href="./documentation.html">Documentation</a>
+          <a href="./features.html">Features</a>
+          <a href="./roadmap.html">Roadmap</a>
+          <a href="./contributing.html">Contributing</a>
+          <a href="./security.html">Security</a>
+          <a href="./changelog.html">Changelog</a>
+          <a href="./community.html">Community</a>
+          <a class="nav-github" href="https://github.com/reseed-labs/reseed">GitHub</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main">
+      <section class="hero">
+        <div class="hero-grid" aria-hidden="true"></div>
+        <div class="shell hero-inner">
+          <div class="hero-copy">
+            <div class="status-pill"><span></span> Release candidate · 1.0.0-rc.1</div>
+            <h1>Build. Test.<br><span>Reset. Repeat.</span></h1>
+            <p class="hero-lede">Deterministic Stellar fixtures for disposable test environments. Declare state, reconcile against live RPC, execute supported operations safely, and recover explicitly.</p>
+            <div class="hero-actions">
+              <a class="button button-primary" href="./documentation.html">Explore documentation</a>
+              <a class="button button-secondary" href="./features.html">See how it works</a>
+            </div>
+            <p class="release-note">Stable approval and publication are pending. Reseed is a release candidate, not production-ready.</p>
+          </div>
+          <div class="terminal" aria-label="Reseed CLI example">
+            <div class="terminal-bar"><div class="terminal-dots" aria-hidden="true"><span></span><span></span><span></span></div><span>terminal</span><span class="terminal-status">quickstart</span></div>
+            <div class="terminal-body">
+              <p><span class="prompt">$</span> reseed validate fixture.json</p>
+              <p class="terminal-muted">manifest v2 · valid</p>
+              <p><span class="prompt">$</span> reseed plan fixture.json</p>
+              <div class="terminal-step"><span>01</span> create account · alice</div>
+              <div class="terminal-step"><span>02</span> change trust · USDC</div>
+              <div class="terminal-step"><span>03</span> set data · environment</div>
+              <p><span class="prompt">$</span> reseed apply fixture.json <span class="terminal-muted">--dry-run</span></p>
+              <p class="terminal-success">✓ unsigned preview ready</p>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="network-strip" aria-label="Supported environments">
+        <div class="shell network-inner"><span>Supported networks</span><div><span class="network-dot"></span>quickstart</div><div><span class="network-dot"></span>testnet</div><div><span class="network-dot"></span>futurenet</div><div class="network-refused"><span aria-hidden="true">×</span> mainnet refused</div></div>
+      </section>
+      <section class="section">
+        <div class="shell">
+          <div class="section-heading"><p class="eyebrow">Developer infrastructure</p><h2>Repeatable state, grounded in the ledger</h2><p>Reseed is a CLI-first open-source project for building and verifying Stellar test fixtures. The ledger—not a local file—is the source of truth.</p></div>
+          <div class="home-grid">
+            <a class="home-card" href="./features.html"><span class="doc-kicker">Capabilities</span><h3>Features</h3><p>Manifests, deterministic planning, evidence-backed execution, and explicit recovery.</p><span class="doc-link">Explore features <b aria-hidden="true">→</b></span></a>
+            <a class="home-card" href="./documentation.html"><span class="doc-kicker">Get started</span><h3>Documentation</h3><p>Run the local fixture tutorial, explore CLI usage, or browse architecture and integration guides.</p><span class="doc-link">Browse documentation <b aria-hidden="true">→</b></span></a>
+            <a class="home-card" href="./roadmap.html"><span class="doc-kicker">Project status</span><h3>Roadmap</h3><p>Review verified phases, the 1.0 release-candidate gates, and exploratory future work.</p><span class="doc-link">View roadmap <b aria-hidden="true">→</b></span></a>
+          </div>
+        </div>
+      </section>
+      <section class="release-banner">
+        <div class="shell release-banner-inner"><div><p class="eyebrow">Release status</p><h2>Candidate review is not a stable release</h2><p>Workspace version is <strong>1.0.0-rc.1</strong>. Stable approval, registry publication, and signed provenance remain gated.</p></div><a class="button button-secondary" href="./roadmap.html">Review release gates</a></div>
+      </section>
+      <section class="section section-alt">
+        <div class="shell status-layout">
+          <div><p class="eyebrow">Boundaries matter</p><h2>Test networks only. Honest limitations.</h2><p class="section-lede">Use clearly labeled test-only values on supported environments. Never use Reseed with production credentials.</p></div>
+          <div class="limitation-list">
+            <div><span class="limit-symbol">01</span><p><strong>Mainnet is refused.</strong> Supported networks are quickstart, testnet, and futurenet.</p></div>
+            <div><span class="limit-symbol">02</span><p><strong>RPC only.</strong> Horizon and custom contract deployment or invocation are out of scope.</p></div>
+            <div><span class="limit-symbol">03</span><p><strong>Payments are opt-in.</strong> Ordinary reconciliation cannot infer individual payment completion from balances.</p></div>
+          </div>
+        </div>
+      </section>
+      <section class="section">
+        <div class="shell"><div class="section-heading"><p class="eyebrow">Explore Reseed</p><h2>Eight ways into the project</h2></div>
+          <div class="resource-grid">
+            <a href="./contributing.html"><strong>Contributing</strong><span>Setup, checks, and pull-request expectations</span><b aria-hidden="true">→</b></a>
+            <a href="./security.html"><strong>Security</strong><span>Test-key boundaries and private reporting</span><b aria-hidden="true">→</b></a>
+            <a href="./changelog.html"><strong>Changelog</strong><span>Unreleased candidate changes</span><b aria-hidden="true">→</b></a>
+            <a href="./community.html"><strong>Community</strong><span>Discord, feedback form, and discussion</span><b aria-hidden="true">→</b></a>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="site-footer">
+      <div class="shell footer-inner">
+        <div><a class="brand" href="./index.html"><span class="brand-mark" aria-hidden="true"><span></span></span><span>Reseed</span></a><p>Independent Stellar developer infrastructure.<br>Not affiliated with the Stellar Development Foundation.</p></div>
+        <nav class="footer-links" aria-label="Footer navigation"><a href="./documentation.html">Documentation</a><a href="./features.html">Features</a><a href="./roadmap.html">Roadmap</a><a href="./contributing.html">Contributing</a><a href="./security.html">Security</a><a href="./changelog.html">Changelog</a><a href="./community.html">Community</a></nav>
+      </div>
+      <div class="shell footer-bottom"><span>1.0.0-rc.1 · Apache-2.0</span><span>Build. Test. Reset. Repeat.</span></div>
+    </footer>
+  </body>
+</html>
