@@ -152,6 +152,14 @@ node scripts/check-docs-drift.mjs
 npm run test:e2e
 ```
 
+## Community
+
+Join the public Reseed community on [Discord](https://discord.gg/PJSZEvZmmr).
+Use the [developer feedback form](https://github.com/reseed-labs/reseed/issues/new?template=feedback.md)
+or continue the [published feedback discussion](https://github.com/reseed-labs/reseed/discussions/278)
+for integration or documentation feedback. Keep suspected vulnerabilities on the
+[private security reporting channel](SECURITY.md#reporting-a-vulnerability).
+
 ## Current limitations & non-goals
 
 - Live SAC deployment and multi-request steps are unsupported and halt with exit `7` after any preceding work. Custom `.wasm` deployment/invocation is out of scope.
