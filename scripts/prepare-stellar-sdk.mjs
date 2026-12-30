@@ -4,7 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { normalizeSdkArchive } from "./sdk-archive.mjs";
+import { normalizeSdkArchive, readSdkArchiveBody } from "./sdk-archive.mjs";
 import { integrity, requireSdkArchive, sdk, sdkArchive, sdkFilename } from "./stellar-distribution.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -27,7 +27,7 @@ try {
   if (!local) {
     const response = await fetch(sdk.upstreamUrl, { redirect: "error", signal: AbortSignal.timeout(60_000) });
     if (!response.ok) throw new Error("Official SDK registry request failed.");
-    fetched = new Uint8Array(await response.arrayBuffer());
+    fetched = await readSdkArchiveBody(response.body);
   }
   const input = local ? await readFile(local) : fetched;
   if (integrity(input) !== sdk.upstreamIntegrity) throw new Error("Official Stellar SDK integrity mismatch.");

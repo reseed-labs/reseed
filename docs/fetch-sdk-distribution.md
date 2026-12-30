@@ -17,6 +17,8 @@ npm run release:pack
 npm run security:verify -- --release artifacts/packages
 ```
 
+Online preparation refuses redirects and stops reading if the SDK response exceeds 16 MiB. The input must still match the reviewed SHA-512 digest before extraction.
+
 For an offline rebuild of the SDK itself, supply the exact verified upstream tarball with `npm run sdk:prepare -- --upstream-tarball path/to/stellar-sdk-17.5.0.tgz`. The same upstream digest is mandatory. A different generated digest or lock metadata is a review failure. Keep the archives and build reports local until the owner authorizes sharing.
 
 ## Reproduce the executable modes

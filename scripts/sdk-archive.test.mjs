@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { normalizeSdkArchive } from "./sdk-archive.mjs";
+import { normalizeSdkArchive, readSdkArchiveBody } from "./sdk-archive.mjs";
 import { integrity, sdk, sdkArchive } from "./stellar-distribution.mjs";
 
 const reviewed = await readFile(new URL("../" + sdkArchive, import.meta.url));
@@ -50,4 +50,31 @@ test("normalizing the executables never authorizes a changed payload", () => {
   changeMode(tar, "bin/stellar-js", "000644");
   tar[512] ^= 1;
   assert.throws(() => normalizeSdkArchive(gzipSync(tar), bins), /reviewed pin/);
+});
+
+test("SDK archive reads preserve bytes from multiple chunks", async () => {
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(Uint8Array.of(1, 2));
+      controller.enqueue(Uint8Array.of(3));
+      controller.close();
+    },
+  });
+  assert.deepEqual(await readSdkArchiveBody(body), Buffer.from([1, 2, 3]));
+  await assert.rejects(readSdkArchiveBody(null), /no archive body/);
+});
+
+test("SDK archive reads stop and cancel the stream when the byte limit is exceeded", async () => {
+  let cancelled = false;
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(16 * 1024 * 1024));
+      controller.enqueue(Uint8Array.of(1));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  await assert.rejects(readSdkArchiveBody(body), /exceeds the 16 MiB download limit/);
+  assert.equal(cancelled, true);
 });

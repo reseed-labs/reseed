@@ -2,6 +2,23 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { integrity, sdk } from "./stellar-distribution.mjs";
 
 const block = 512;
+const MAX_UPSTREAM_ARCHIVE_BYTES = 16 * 1024 * 1024;
+
+/** Reads a streaming fetch body up to 16 MiB before integrity checking. */
+export async function readSdkArchiveBody(body) {
+  if (!body) throw new Error("Official SDK registry response has no archive body.");
+
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of body) {
+    size += chunk.byteLength;
+    if (size > MAX_UPSTREAM_ARCHIVE_BYTES) {
+      throw new Error("Official SDK archive exceeds the 16 MiB download limit.");
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
 
 // Only the pinned SDK's npm USTAR regular files are supported. Never extract
 // paths here. Only return the exact archive approved for installation.
