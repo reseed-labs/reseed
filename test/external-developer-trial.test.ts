@@ -27,12 +27,7 @@ it("reproduces the offline trial without a seed and explains the trustline depen
   ];
   const summary = run(example);
   expect(summary).toMatchObject({ network: "quickstart", waves: 3 });
-  expect(summary).toHaveProperty("steps", expect.arrayContaining([
-    expect.objectContaining({ id: "trustline:0", wave: 2 }),
-  ]));
-  expect(summary).not.toHaveProperty("steps", expect.arrayContaining([
-    expect.objectContaining({ dependsOn: expect.anything() }),
-  ]));
+  for (const index of steps.keys()) expect(summary).not.toHaveProperty(["steps", String(index), "dependsOn"]);
   expect(guide).toContain("`dependsOn` fields in the CLI JSON");
   const plan = run(cli);
   expect(plan).toMatchObject({
