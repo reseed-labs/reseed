@@ -27,6 +27,13 @@ it("reproduces the offline trial without a seed and explains the trustline depen
   ];
   const summary = run(example);
   expect(summary).toMatchObject({ network: "quickstart", waves: 3 });
+  expect(summary).toHaveProperty("steps", expect.arrayContaining([
+    expect.objectContaining({ id: "trustline:0", wave: 2 }),
+  ]));
+  expect(summary).not.toHaveProperty("steps", expect.arrayContaining([
+    expect.objectContaining({ dependsOn: expect.anything() }),
+  ]));
+  expect(guide).toContain("`dependsOn` fields in the CLI JSON");
   const plan = run(cli);
   expect(plan).toMatchObject({
     ok: true, network: "quickstart", waveCount: 3, preview: { observation: "static" },
@@ -49,6 +56,7 @@ it("starts from main and keeps the recovery exercise ahead of cleanup", () => {
   expect(guide).toContain("git status --porcelain");
   expect(guide).not.toMatch(/pull\/\d+\/head/);
   expect(guide).toContain("npm ci --ignore-scripts");
+  expect(guide).toContain("Node.js `24.13.0` and npm `11.6.2`");
   const inspect = guide.indexOf("inspect --network quickstart");
   expect(inspect).toBeGreaterThan(0);
   expect(guide.indexOf('docker stop "$container_id"')).toBeGreaterThan(inspect);

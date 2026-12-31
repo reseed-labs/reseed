@@ -1,6 +1,6 @@
 # Independent developer trial
 
-Try planning a fixture and tell us what was clear or confusing. The first exercise needs Git, Bash or zsh, npm and Node.js 22.13 or newer. Docker is optional. You need no npm login, repository write access, wallet or public Stellar network.
+Try planning a fixture and tell us what was clear or confusing. For the first exercise, use Git, Bash or zsh, `tar`, Node.js `24.13.0` and npm `11.6.2`. This matches the [clean-checkout setup](developer-onboarding.md#section-4-choose-a-task-safely). Docker is optional. You need no npm login, repository write access, wallet or public Stellar network.
 
 ## Choose a revision
 
@@ -34,7 +34,7 @@ npm run build
 
 ## Plan offline
 
-After installation these commands need no network, seed or Docker. Imagine your integration needs to decide when it can create a trustline. Read [the fixture](../examples/tutorials/local-fixture.json) and compare the compact example with the CLI plan.
+After installation these commands need no network, seed or Docker. Imagine your integration needs to decide when it can create a trustline. Read [the fixture](../examples/tutorials/local-fixture.json) and compare the compact example with the CLI plan. The compact example shows wave order. Use the `dependsOn` fields in the CLI JSON to identify direct prerequisites.
 
 ```bash
 node examples/integrations/plan.mjs examples/tutorials/local-fixture.json
