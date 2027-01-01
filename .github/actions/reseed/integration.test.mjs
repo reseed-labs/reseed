@@ -34,12 +34,12 @@ test("hosted Testnet cannot target a missing or unprotected caller environment",
   assert.match(preflight, /set -euo pipefail/);
   assert.match(preflight, /gh api "repos\/\$CALLER\/environments\/reseed-testnet"/);
   assert.doesNotMatch(preflight.split("jobs:")[1], /checkout@|secrets\.|environment:/);
-  assert.match(apply, /^ {4}needs: preflight\s+if: inputs.execute/);
+  assert.match(apply, /^ {4}needs: preflight\s+if: inputs\.execute && github\.run_attempt == '1'$/m);
   assert.match(apply, /environment: reseed-testnet/);
   const predicate = /jq -e '([^']+)' > \/dev\/null/.exec(preflight)?.[1];
   assert.ok(predicate);
   const rule = { type: "required_reviewers", prevent_self_review: true, reviewers: [{ type: "User", reviewer: { id: 17 } }] };
-  const approved = { name: "reseed-testnet", protection_rules: [rule],
+  const approved = { name: "reseed-testnet", can_admins_bypass: false, protection_rules: [rule],
     deployment_branch_policy: { protected_branches: true, custom_branch_policies: false } };
   // Exercise the exact hosted predicate with synthetic API responses.
   const check = (value) => spawnSync("jq", ["-e", predicate], { input: JSON.stringify(value) }).status;
@@ -47,6 +47,7 @@ test("hosted Testnet cannot target a missing or unprotected caller environment",
   assert.equal(check({ ...approved, deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
     protection_rules: [{ ...rule, reviewers: [{ type: "Team", reviewer: { id: 9 } }] }] }), 0);
   for (const invalid of [null, {}, { message: "Not Found" }, { ...approved, name: "other" },
+    { ...approved, can_admins_bypass: true }, { ...approved, can_admins_bypass: undefined },
     { ...approved, deployment_branch_policy: null },
     { ...approved, deployment_branch_policy: { protected_branches: false, custom_branch_policies: false } },
     { ...approved, protection_rules: [{ ...rule, prevent_self_review: false }] },
@@ -64,7 +65,7 @@ test("Testnet evidence may come only from the same completed manual workflow", (
   assert.ok(body);
   const rule = { type: "required_reviewers", prevent_self_review: true,
     reviewers: [{ type: "User", reviewer: { id: 17 } }] };
-  const environment = { name: "reseed-testnet", protection_rules: [rule],
+  const environment = { name: "reseed-testnet", can_admins_bypass: false, protection_rules: [rule],
     deployment_branch_policy: { protected_branches: true, custom_branch_policies: false } };
   const repo = { full_name: "owner/example" };
   const prior = { workflow_id: 42, event: "workflow_dispatch", status: "completed",

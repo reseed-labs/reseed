@@ -64,7 +64,7 @@ jobs:
               ' > /dev/null
           fi
           gh api "repos/$CALLER/environments/reseed-testnet" | jq -e '
-            .name == "reseed-testnet" and
+            .name == "reseed-testnet" and .can_admins_bypass == false and
             (.deployment_branch_policy as $policy |
               ($policy.protected_branches == true and $policy.custom_branch_policies == false) or
               ($policy.custom_branch_policies == true and $policy.protected_branches == false)) and
@@ -76,7 +76,7 @@ jobs:
           ' > /dev/null
   apply:
     needs: preflight
-    if: inputs.execute
+    if: inputs.execute && github.run_attempt == '1'
     runs-on: ubuntu-latest
     environment: reseed-testnet
     concurrency:

@@ -1,6 +1,7 @@
 const SECRET_SEED_PATTERN = /(?<![A-Z2-7])S[A-Z2-7]{55}(?![A-Z2-7])/g;
 const BEARER_TOKEN_PATTERN = /(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi;
-const URL_CREDENTIALS_PATTERN = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@]+@)([^\s/?#]+)([^\s]*)/g;
+const BASIC_AUTHORIZATION_PATTERN = /(\b(?:proxy-)?authorization[\t ]*:[\t ]*basic[\t ]+)(?:"[A-Za-z0-9._~+/-]+=*"|'[A-Za-z0-9._~+/-]+=*'|[A-Za-z0-9._~+/-]+=*)/gi;
+const URL_CREDENTIALS_PATTERN = /([a-z][a-z0-9+.-]*:\/\/)[^/\s?#]*@/gi;
 const URL_QUERY_OR_HASH_PATTERN = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s?#]+)[?#][^\s]*/g;
 
 const MAX_CAUSE_DEPTH = 5;
@@ -14,7 +15,8 @@ export function sanitizeErrorMessage(message: string): string {
   return message
     .replace(SECRET_SEED_PATTERN, "[REDACTED_SECRET]")
     .replace(BEARER_TOKEN_PATTERN, "$1[REDACTED_TOKEN]")
-    .replace(URL_CREDENTIALS_PATTERN, "$1[REDACTED_USER]@$3$4")
+    .replace(BASIC_AUTHORIZATION_PATTERN, "$1[REDACTED_TOKEN]")
+    .replace(URL_CREDENTIALS_PATTERN, "$1[REDACTED_USER]@")
     .replace(URL_QUERY_OR_HASH_PATTERN, "$1");
 }
 

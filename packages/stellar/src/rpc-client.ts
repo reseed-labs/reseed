@@ -138,6 +138,7 @@ export interface RpcRuntimeHooks {
   readonly now?: () => number;
 }
 
+const MAX_RPC_TIMEOUT_MS = 2_147_483_647;
 const INTERNAL_ADAPTER_SYMBOL = Symbol("reseed.stellar.internalAdapter");
 const INTERNAL_RUNTIME_SYMBOL = Symbol("reseed.stellar.internalRuntime");
 
@@ -168,7 +169,9 @@ export function decodeClaimableBalanceResultIdHex(
   try {
     const txResult = xdr.TransactionResult.fromXdr(resultXdrBase64, "base64");
     const result = txResult.result;
-    if (result.type !== "txSuccess" && result.type !== "txFailed") {
+    // Stellar applies operations atomically. A failed transaction creates no balance.
+    // https://developers.stellar.org/docs/learn/fundamentals/transactions/operations-and-transactions
+    if (result.type !== "txSuccess") {
       return undefined;
     }
     for (const opResult of result.results) {
@@ -198,6 +201,10 @@ export class StellarRpcClient {
 
   constructor(network: SupportedNetwork, options: StellarRpcClientOptions = {}) {
     this.config = resolveNetworkConfig(network, options.rpcUrl);
+    const { timeoutMs } = options;
+    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_RPC_TIMEOUT_MS)) {
+      throw new InvalidInputError(`timeoutMs must be an integer between 1 and ${String(MAX_RPC_TIMEOUT_MS)}.`);
+    }
     const runtimeHooks = (options as InternalClientOptions)[INTERNAL_RUNTIME_SYMBOL];
     this.#sleepFn =
       runtimeHooks?.sleep ??
@@ -212,7 +219,7 @@ export class StellarRpcClient {
 
     const serverOpts: rpc.Server.Options = {
       allowHttp: this.config.allowHttp,
-      ...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+      ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
     };
     this.#server = new rpc.Server(this.config.rpcUrl, serverOpts);
   }

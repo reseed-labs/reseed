@@ -152,7 +152,7 @@ describe("StellarRpcClient.getClaimableBalanceEntry (ADR-0009 D5)", () => {
 });
 
 describe("decodeClaimableBalanceResultIdHex (ADR-0009 D5 double anchor)", () => {
-  function resultXdrWithCreate(balanceBytes: number): string {
+  function resultXdrWithCreate(balanceBytes: number, succeeded: boolean): string {
     const opResult = xdr.OperationResult.opInner(
       xdr.OperationResultTr.createClaimableBalance(
         xdr.CreateClaimableBalanceResult.createClaimableBalanceSuccess(
@@ -162,13 +162,19 @@ describe("decodeClaimableBalanceResultIdHex (ADR-0009 D5 double anchor)", () => 
     );
     return new xdr.TransactionResult({
       feeCharged: 100n,
-      result: xdr.TransactionResultResult.txSuccess([opResult]),
+      result: succeeded
+        ? xdr.TransactionResultResult.txSuccess([opResult])
+        : xdr.TransactionResultResult.txFailed([opResult, xdr.OperationResult.opBadAuth()]),
       ext: xdr.TransactionResultExt.v0(),
     }).toXdr("base64");
   }
 
   it("extracts the result-derived BalanceID from a successful create result", () => {
-    expect(decodeClaimableBalanceResultIdHex(resultXdrWithCreate(7))).toBe(BALANCE_ID_HEX);
+    expect(decodeClaimableBalanceResultIdHex(resultXdrWithCreate(7, true))).toBe(BALANCE_ID_HEX);
+  });
+
+  it("returns undefined for a creation rolled back by a failed transaction", () => {
+    expect(decodeClaimableBalanceResultIdHex(resultXdrWithCreate(7, false))).toBeUndefined();
   });
 
   it("returns undefined for malformed XDR or results without a successful create", () => {

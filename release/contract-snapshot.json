@@ -6,7 +6,7 @@
     "@reseed-labs/stellar/errors.ts": "590ee382d2f243d941bc601835af649337dc9a6a4e470ca6e8720ab22c241557",
     "@reseed-labs/stellar/friendbot.ts": "e2ed6bbead1c695f39350bc83e72a3505d1ab6d294a7cb1c7b6f736f321d438b",
     "@reseed-labs/stellar/index.ts": "6ddc217d6d362e57597e5884744b9bfe9cc661f250b568f07d2a40fc56e16af1",
-    "@reseed-labs/stellar/networks.ts": "38093955ce57d483dada9fb06c43e7e60126cd375f6be87ea5c573e5fde7e146",
+    "@reseed-labs/stellar/networks.ts": "e6dabd1b7a67e6b2a4e7a5a595603664a173c7d7f19e43f8e15a302ff6e1f0a3",
     "@reseed-labs/stellar/offer-evidence.ts": "e652cc50ac1519d1c7a2900fd544aa7a884ad522d43fa5c58c5ed8c25d386484",
     "@reseed-labs/stellar/path-payment-evidence.ts": "6b3d1974c67098f228d26c7ec000854eabd2530da482c4fe1f8d1207ae45fa62",
     "@reseed-labs/stellar/pool-evidence.ts": "b53d575829982ca2042873d321937795f2fca0e5b854bfdf3ae3b97086e39a31",

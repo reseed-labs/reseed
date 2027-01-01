@@ -114,9 +114,11 @@ function assertValidRootSeed(rootSeed: string): string {
       'Test root seed must not be a Stellar secret seed ("S..."); provide dedicated test-only root entropy.',
     );
   }
-  if (Buffer.byteLength(rootSeed, "utf8") < RESEED_KDF_MIN_SEED_BYTES) {
+  // Ignore surrounding whitespace for this minimum length check only.
+  // Preserve the original bytes for deterministic identities and recovery.
+  if (Buffer.byteLength(trimmed, "utf8") < RESEED_KDF_MIN_SEED_BYTES) {
     throw new InvalidInputError(
-      `Test root seed must be at least ${String(RESEED_KDF_MIN_SEED_BYTES)} UTF-8 bytes.`,
+      `Test root seed must be at least ${String(RESEED_KDF_MIN_SEED_BYTES)} UTF-8 bytes excluding surrounding whitespace.`,
     );
   }
   return rootSeed;

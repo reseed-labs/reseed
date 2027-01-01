@@ -6,6 +6,7 @@ import {
   MainnetRefusedError,
   NetworkMismatchError,
   RpcRequestError,
+  StellarRpcClient,
 } from "../src/index.js";
 import {
   createRpcClientWithAdapter,
@@ -89,6 +90,19 @@ function createFakeAdapter(overrides: Partial<RpcServerAdapter> = {}): RpcServer
 }
 
 describe("packages/stellar StellarRpcClient", () => {
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648])(
+    "rejects invalid request timeout %s during construction",
+    (timeoutMs) => {
+      expect(() => new StellarRpcClient("quickstart", { timeoutMs })).toThrow(InvalidInputError);
+    },
+  );
+
+  it("accepts both request timeout limits and an omitted timeout", () => {
+    expect(() => new StellarRpcClient("quickstart")).not.toThrow();
+    expect(() => new StellarRpcClient("quickstart", { timeoutMs: 1 })).not.toThrow();
+    expect(() => new StellarRpcClient("quickstart", { timeoutMs: 2_147_483_647 })).not.toThrow();
+  });
+
   it("verifies readiness, redacts friendbot query params, and validates passphrase", async () => {
     const client = createRpcClientWithAdapter("testnet", createFakeAdapter());
 

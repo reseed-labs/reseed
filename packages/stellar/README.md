@@ -16,6 +16,7 @@ Sole `@stellar/stellar-sdk` encapsulation package for **Reseed** (pinned to `@st
 
 - `SUPPORTED_NETWORKS`, `resolveNetworkConfig`, `assertSupportedNetworkName`, `assertNotMainnetPassphrase`, `assertNetworkPassphraseMatches`, `getExpectedPassphrase`, `redactUrl`
 - `StellarRpcClient` (`getHealth`, `getNetwork`, `getLatestLedger`, `getAccountSummary`, `getAccountEntry`, `getTrustlineEntry`, `getDataEntry`, `getClaimableBalanceEntry`, `getClaimableBalance`, `getContractDataEntry`, `getLedgerEntriesBase64`, `verifyReady`)
+- `StellarRpcClient` accepts an optional request timeout from 1 through 2,147,483,647 whole milliseconds. Invalid values fail during construction.
 - Typed errors: `StellarBoundaryError`, `MainnetRefusedError`, `UnsupportedNetworkError`, `NetworkMismatchError`, `InvalidRpcUrlError`, `InvalidInputError`, `UnsupportedLedgerEntryError`, `RpcRequestError`, `FriendbotRequestError`, `SourceAccountNotFoundError`, `ExternalSignerUnsupportedError`, `PaymentOptInRequiredError`
 
 ### Base64 XDR Builders & Decoders
@@ -23,7 +24,7 @@ Sole `@stellar/stellar-sdk` encapsulation package for **Reseed** (pinned to `@st
 - **LedgerKey builders (base64 XDR):** `buildAccountLedgerKeyBase64`, `buildTrustlineLedgerKeyBase64`, `buildDataLedgerKeyBase64`, `buildOfferLedgerKeyBase64`, `buildClaimableBalanceLedgerKeyBase64`, `buildContractDataLedgerKeyBase64`, `buildContractInstanceLedgerKeyBase64`
 - **LedgerKey decoder:** `decodeLedgerKeyBase64` -> `DecodedLedgerKey`
 - **LedgerEntryData decoders:** `decodeLedgerEntryDataBase64`, `decodeAccountEntryBase64`, `decodeTrustlineEntryBase64`, `decodeDataEntryBase64`, `decodeOfferEntryBase64`, `decodeClaimableBalanceEntryBase64`, `decodeContractDataEntryBase64`
-- **Result XDR decoder:** `decodeClaimableBalanceResultIdHex` (extracts v0 72-hex BalanceID from `TransactionResult` XDR)
+- **Result XDR decoder:** `decodeClaimableBalanceResultIdHex` (extracts a v0 72-hex BalanceID only from a successful `TransactionResult` XDR)
 - **Domain DTOs (zero `@stellar/stellar-sdk` type leakage):** `IssuedAssetRef`, `ClassicAssetRef`, `ContractDataDurability`, `ContractDataKeyInput`, `DecodedAccountEntry` (includes `inflationDest: string | null`), `DecodedTrustlineEntry`, `DecodedDataEntry`, `DecodedOfferEntry`, `DecodedOfferResult`, `DecodedClaimableBalanceEntry`, `DecodedClaimant`, `DecodedClaimPredicate`, `DecodedContractDataEntry`, `DecodedContractInstance`, `DecodedContractExecutable`, `DecodedLedgerEntryData`, `DecodedLedgerKey`
 - Unsupported entry variants (`liquidityPool`, `contractCode`, `configSetting`, `ttl`, `trustline:assetTypePoolShare`) throw `UnsupportedLedgerEntryError`; non-canonical/malformed base64, invalid XDR, and invalid durability values throw sanitized `InvalidInputError`.
 

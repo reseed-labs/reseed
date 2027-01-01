@@ -65,6 +65,8 @@ prompts, and multi-party external signer workflows are not implemented.
 Manifest accounts with `source: "external"` cannot be signed for by Reseed;
 operations that require their signature fail before submission.
 
+Surrounding whitespace does not count toward the minimum test-root length. Accepted seed bytes are still used exactly as supplied, so valid existing identities are preserved.
+
 ### Key zeroing is best-effort
 
 Intermediate `Buffer` and `Uint8Array` values used for derivation and signing
@@ -84,7 +86,7 @@ are intended to exclude:
 
 - Stellar `S...` secret seeds;
 - the in-memory root seed supplied for the current run;
-- Bearer tokens and JWT-shaped tokens;
+- Bearer tokens, JWT-shaped tokens and Basic authentication values in authorization headers surfaced by the Stellar boundary;
 - URL userinfo credentials;
 - URL query strings and fragments that may contain credentials;
 - raw HTTP request/response objects and response bodies.

@@ -54,6 +54,22 @@ describe("packages/stellar error & cause-chain sanitization", () => {
     expect(sanitized).toContain("https://[REDACTED_USER]@rpc.example.org/v1");
   });
 
+  it.each(["", '"', "'"])("removes Basic authorization values with delimiter %j", (delimiter) => {
+    const testOnlyHeaderValue = Buffer.from("test-only-user:placeholder-password").toString("base64");
+    const message = `Authorization: Basic ${delimiter}${testOnlyHeaderValue}${delimiter}`;
+    const cause = `Proxy-Authorization: basic ${delimiter}${testOnlyHeaderValue}${delimiter}`;
+    const error = new StellarBoundaryError("TEST", message, { cause });
+
+    expect(error.message).toBe("Authorization: Basic [REDACTED_TOKEN]");
+    expect(error.cause).toBe("Proxy-Authorization: basic [REDACTED_TOKEN]");
+  });
+
+  it("redacts the full URL userinfo while preserving the host and path", () => {
+    const url = "https://test-only-user:fake@password@rpc.example.org/rpc@v1?placeholder=value";
+    expect(sanitizeErrorMessage(url)).toBe("https://[REDACTED_USER]@rpc.example.org/rpc@v1");
+    expect(sanitizeErrorMessage("https://rpc.example.org/rpc@v1")).toBe("https://rpc.example.org/rpc@v1");
+  });
+
   it("preserves debugging metadata while scrubbing secrets across multi-level Error cause chains", () => {
     // Test-only ephemeral secrets (never funded or committed).
     const rootSecret = Keypair.random().secret();

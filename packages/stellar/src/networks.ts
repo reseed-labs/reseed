@@ -69,8 +69,8 @@ export function assertSupportedNetworkName(name: string): asserts name is Suppor
 }
 
 /**
- * Refuses the mainnet passphrase (via SDK `Networks.PUBLIC` and SHA-256 network ID)
- * and rejects empty passphrases.
+ * Refuses the mainnet passphrase (via SDK `Networks.PUBLIC` and SHA-256 network ID).
+ * Use {@link assertNetworkPassphraseMatches} to verify the expected network.
  */
 export function assertNotMainnetPassphrase(passphrase: string): void {
   const networkIdHex = createHash("sha256").update(passphrase, "utf8").digest("hex");

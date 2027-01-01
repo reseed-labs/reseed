@@ -19,6 +19,19 @@ import { deriveEd25519KeypairInternal } from "../src/derivation.js";
 const ADR_0001_TEST_VECTOR_SEED = "reseed-test-only-seed-vector-do-not-use-in-prod";
 
 describe("packages/stellar reseed-kdf-v1 deterministic derivation", () => {
+  it("does not count surrounding whitespace toward the minimum test-root length", () => {
+    const input = { network: "quickstart", alias: "alice" } as const;
+    const rootSeed = `  ${"x".repeat(15)}  `;
+    expect(() => deriveAccountPublicKey({ ...input, rootSeed })).toThrow(InvalidInputError);
+  });
+
+  it("keeps the original root bytes for valid test inputs", () => {
+    const input = { network: "quickstart", alias: "alice" } as const;
+    const plain = deriveAccountPublicKey({ ...input, rootSeed: ADR_0001_TEST_VECTOR_SEED });
+    const padded = deriveAccountPublicKey({ ...input, rootSeed: ` ${ADR_0001_TEST_VECTOR_SEED} ` });
+    expect(padded.publicKey).not.toBe(plain.publicKey);
+  });
+
   it("reproduces every ADR 0001 §3.2 test vector deterministically", () => {
     const vectors: readonly {
       network: SupportedNetwork;
