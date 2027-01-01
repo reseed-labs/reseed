@@ -30,6 +30,7 @@ jobs:
       - run: npm run sdk:prepare && npm run sdk:verify
       - run: npm ci --ignore-scripts
       - run: npm audit --audit-level=high
+      - run: npm audit --omit=dev --audit-level=info
       - run: npm run release:check
       - run: npm run release:pack
       - run: npm run security:verify -- --release artifacts/packages
@@ -55,6 +56,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ matrix.node }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: reviewed-source
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: reseed-release-candidates
@@ -71,29 +77,37 @@ jobs:
           trap 'rm -rf -- "$consumer"' EXIT
           cd "$consumer"
           echo '{"name":"review-consumer","version":"0.0.0","private":true}' > package.json
-          if ! npm install --ignore-scripts --package-lock-only --omit=dev --no-audit --no-fund "$packages"/*.tgz >/dev/null 2>&1; then
+          if ! npm install --ignore-scripts --package-lock-only --omit=dev --no-prefer-offline --prefer-online --no-audit --no-fund "$packages"/*.tgz >/dev/null 2>&1; then
             echo "Consumer lock resolution failed." >&2
             exit 1
           fi
-          jq -e '
-            .lockfileVersion == 3 and
-            (.packages | to_entries | all(
-              (.key | endswith("/axios") | not) and (.value.name != "axios") and
-              (.value.resolved // "" | startswith("https://registry.npmjs.org/axios/") | not))) and
-            ([.packages | to_entries[] | select(.key | endswith("/node_modules/@stellar/stellar-sdk"))] |
-              length == 1 and .[0].value.inBundle == true and
-              (.[0].value.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+-reseed-fetch\\.[0-9]+$")))
-          ' package-lock.json >/dev/null || { echo "Consumer lock verification failed." >&2; exit 1; }
-          # This job has no source checkout. Match auditConsumer in scripts/release-lib.mjs.
+          if ! node --input-type=module - "$GITHUB_WORKSPACE/reviewed-source" >/dev/null 2>&1 <<'NODE'
+          import { readFile } from "node:fs/promises";
+          import { join } from "node:path";
+          import { pathToFileURL } from "node:url";
+
+          const source = process.argv[2];
+          const { verifySdkConsumer } = await import(pathToFileURL(join(source, "scripts/stellar-distribution.mjs")));
+          const lock = JSON.parse(await readFile("package-lock.json", "utf8"));
+          const stage = JSON.parse(await readFile(join(source, "release/stellar-sdk-stage-lock.json"), "utf8"));
+          verifySdkConsumer(lock, stage);
+          NODE
+          then
+            echo "Consumer lock verification failed." >&2
+            exit 1
+          fi
+          expected_production=$(jq -er '.packages | length - 1' package-lock.json)
           if ! offline=$(npm config get offline 2>/dev/null); then
             echo "Consumer npm configuration check failed." >&2
             exit 1
           fi
           [[ "$offline" == false ]] || { echo "Consumer audit requires an online registry." >&2; exit 1; }
-          npm audit --omit=dev --audit-level=high --json 2>/dev/null | jq -se '
+          # npm reports dependency total without the root, but some versions include it in prod.
+          npm audit --omit=dev --audit-level=high --json 2>/dev/null | jq -se --argjson expected "$expected_production" '
             length == 1 and (.[0] |
               .auditReportVersion == 2 and (.error | not)
-              and (.metadata.dependencies.prod | type == "number" and . >= 3 and . == floor and . <= 9007199254740991)
+              and (.metadata.dependencies | .total == $expected and .dev == 0
+                and (.prod == $expected or .prod == ($expected + 1)))
               and .metadata.vulnerabilities.high == 0 and .metadata.vulnerabilities.critical == 0
               and .metadata.vulnerabilities.total == 0)
           ' >/dev/null 2>&1 || { echo "Consumer audit failed." >&2; exit 1; }

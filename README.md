@@ -4,7 +4,7 @@ Reseed is an open-source developer tool for deterministic Stellar test-environme
 
 Reseed is RPC-only (plus Friendbot funding on supported test networks), supports `quickstart`, `testnet`, and `futurenet` only, and refuses mainnet everywhere. It is an independent community project, not affiliated with the Stellar Development Foundation, and remains in the 1.0 release candidate stage.
 
-**Release candidate `1.0.0-rc.1`.** Stable approval and publication are pending. See the [progress ledger](docs/roadmap/PROGRESS.md), [candidate gates](docs/stable-release-candidate.md) and [contribution guide](CONTRIBUTING.md).
+**Release candidate `1.0.0-rc.1` is under review.** Use the source and local archives for development. See the [release decision](https://github.com/reseed-labs/reseed/issues/252), [candidate gates](docs/stable-release-candidate.md) and [contribution guide](CONTRIBUTING.md).
 
 The candidate packages now use `@reseed-labs`. The command remains `reseed`. If you installed local archives under the earlier scope, follow the [package migration steps](docs/package-distribution.md#migration).
 
@@ -154,7 +154,7 @@ npm run test:e2e
 
 ## Community
 
-Join the public Reseed community on [Discord](https://discord.gg/PJSZEvZmmr).
+Visit the [Reseed website](https://reseed-labs.pages.dev/) or join the public community on [Discord](https://discord.gg/PJSZEvZmmr).
 Use the [developer feedback form](https://github.com/reseed-labs/reseed/issues/new?template=feedback.md)
 or continue the [published feedback discussion](https://github.com/reseed-labs/reseed/discussions/278)
 for integration or documentation feedback. Keep suspected vulnerabilities on the

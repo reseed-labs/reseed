@@ -6,7 +6,8 @@
 |---|---|---|
 | Packaged runtime | Node 22.12 or newer | Package engine requirement and isolated consumer smoke test |
 | Repository development | Node 22.13 or newer | ESLint 10 requires 22.13 on the Node 22 line |
-| CI runtime matrix | Node 22.13 and Node 24 | Typecheck, lint, unit tests and archive consumer verification |
+| CI runtime matrix | Node 22.13.0, 24 and 26 | Typecheck, lint, unit tests and archive consumer verification |
+| Canonical SDK preparation | Node 24.13.0 and npm 11.6.2 | Verify the same archive pin before running the runtime matrix |
 | Stellar JavaScript SDK | Exact pin in `packages/stellar/package.json` | Boundary tests and disposable Quickstart integration |
 | Stellar protocol | Reported by the connected RPC ledger | Quickstart exercises the pinned image; live network versions can change |
 
@@ -18,6 +19,7 @@ The SDK pin is the tested version. Other SDK versions and every live protocol ve
 npm run sdk:prepare && npm run sdk:verify
 npm ci --ignore-scripts
 npm audit --audit-level=high
+npm audit --omit=dev --audit-level=info
 npm run security:test
 npm run security:verify
 ```

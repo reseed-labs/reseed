@@ -23,6 +23,7 @@ See the [Phase 1–20 engineering audit](roadmap/audits/phase-1-20/README.md) fo
 - [Developer onboarding](developer-onboarding.md)
 - [Developer trial and feedback](external-developer-trial.md)
 - [Architecture](architecture.md)
+- [Architecture decision records](adr/README.md)
 - [Contributing](../CONTRIBUTING.md)
 - [Security reporting](../SECURITY.md)
 - [Fetch-only Stellar SDK maintenance](fetch-sdk-distribution.md)

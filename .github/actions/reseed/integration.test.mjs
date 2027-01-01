@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import "./npm-stage.test.mjs";
 import { resolveWorkspaceManifest, runValidation } from "./run.mjs";
 import { assertSafeTestnetPlan } from "./testnet.mjs";
@@ -120,6 +121,11 @@ test("testnet execution permits only the declared fixture scope", () => {
     accounts: [{ funding: { method: "createAccount" } }] } }, plan));
 });
 
+test("main CI does not persist checkout credentials", () => {
+  const workflow = readFileSync(new URL("../../workflows/ci.yml", import.meta.url), "utf8");
+  assert.match(workflow, /uses: actions\/checkout@[^\n]+\n\s+with:\n\s+persist-credentials: false/);
+});
+
 test("candidate preparation verifies contracts before packaging and security evidence before upload", async () => {
   const { readFile } = await import("node:fs/promises");
   const workflow = await readFile(new URL("../../workflows/prepare-release.yml", import.meta.url), "utf8");
@@ -148,23 +154,37 @@ test("each preparation consumer audits its own install before CLI execution and 
   const workflow = readFileSync(new URL("../../workflows/prepare-release.yml", import.meta.url), "utf8");
   const step = workflow.split("      - name: Install and audit the actual archives before running the CLI")[1];
   assert.match(step, /timeout-minutes: 8/);
+  assert.match(workflow, /ref: \$\{\{ github\.sha \}\}\n\s+path: reviewed-source\n\s+persist-credentials: false/);
+  assert.match(workflow, /npm audit --omit=dev --audit-level=info\n\s+- run: npm run release:check/);
   const script = step.split("run: |\n")[1].replace(/^ {10}/gm, "");
   const root = await mkdtemp(join(tmpdir(), "reseed-consumer-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const packages = join(root, "candidate/packages");
   await mkdir(packages, { recursive: true });
   await writeFile(join(packages, "release-manifest.json"), '{"version":"test"}');
+  const source = fileURLToPath(new URL("../../../", import.meta.url));
+  await symlink(source, join(root, "reviewed-source"), "dir");
+  const stage = JSON.parse(readFileSync(join(source, "release/stellar-sdk-stage-lock.json"), "utf8"));
+  const sdk = JSON.parse(readFileSync(join(source, "release/stellar-sdk.json"), "utf8"));
+  const owner = "node_modules/@reseed-labs/stellar";
+  const cleanLock = { lockfileVersion: 3, packages: { "": {},
+    [owner]: { dependencies: { [sdk.name]: sdk.version } },
+    "node_modules/@reseed-labs/core": {}, "node_modules/@reseed-labs/cli": {},
+  } };
+  for (const [path, entry] of Object.entries(stage.packages)) {
+    if (path) cleanLock.packages[`${owner}/${path}`] = { version: entry.version, inBundle: true };
+  }
+  const productionCount = Object.keys(cleanLock.packages).length - 1;
   // Stub npm and the installed CLI. Only jq, Bash and local filesystem tools run.
   await writeFile(join(root, "npm"), `#!/bin/bash
 set -eu
 echo "private diagnostic" >&2
 case "$1" in
   install)
-    [[ "$*" == "install --ignore-scripts --package-lock-only --omit=dev --no-audit --no-fund "* ]] || exit 2
+    [[ "$*" == "install --ignore-scripts --package-lock-only --omit=dev --no-prefer-offline --prefer-online --no-audit --no-fund "* ]] || exit 2
     [[ "$CASE" != install-failure ]] || exit 1
     echo resolve >> "$TRACE"
-    if [[ "$CASE" == axios ]]; then extension=',"node_modules/axios":{"version":"1.20.0"}'; else extension=''; fi
-    printf '%s\\n' '{"lockfileVersion":3,"packages":{"":{},"node_modules/@reseed-labs/stellar/node_modules/@stellar/stellar-sdk":{"version":"17.5.0-reseed-fetch.1","inBundle":true}'"$extension"'}}' > package-lock.json ;;
+    printf '%s\\n' "$LOCK" > package-lock.json ;;
   ci)
     [[ "$*" == "ci --omit=dev --ignore-scripts --no-audit --no-fund" && -f package-lock.json ]] || exit 2
     echo install >> "$TRACE"
@@ -183,30 +203,38 @@ case "$1" in
     [[ "$CASE" != audit-failure ]] ;;
   *) exit 2 ;;
 esac`, { mode: 0o700 });
-  const report = (high = 0, critical = 0, prod = 17, total = high + critical) => JSON.stringify({ auditReportVersion: 2,
-    metadata: { dependencies: { prod }, vulnerabilities: { high, critical, total } } });
+  const report = (high = 0, critical = 0, prod = productionCount, total = high + critical) => JSON.stringify({ auditReportVersion: 2,
+    metadata: { dependencies: { prod, total: productionCount, dev: 0 }, vulnerabilities: { high, critical, total } } });
   for (const [name, data] of [
-    ["clean", report()], ["offline", report()], ["install-failure", report()], ["audit-failure", report()],
-    ["high", report(1)], ["critical", report(0, 1)], ["moderate", report(0, 0, 17, 1)],
-    ["axios", report()], ["ci-failure", report()], ["short", report(0, 0, 2)], ["malformed", "private diagnostic"],
+    ["clean", report()], ["root-counted", report(0, 0, productionCount + 1)], ["offline", report()], ["install-failure", report()], ["audit-failure", report()],
+    ["high", report(1)], ["critical", report(0, 1)], ["moderate", report(0, 0, productionCount, 1)],
+    ["axios", report()], ["wrong-sdk", report()], ["missing-bundle", report()], ["ci-failure", report()], ["short", report(0, 0, productionCount - 1)], ["extra", report(0, 0, productionCount + 2)], ["malformed", "private diagnostic"],
     ["empty", ""], ["multiple", report() + "\n" + report()], ["incomplete", "{}"],
     ["config-failure", report()], ["invalid-count", report(0, 0, 3.5)],
     ["error", JSON.stringify({ ...JSON.parse(report()), error: "private diagnostic" })],
   ]) {
+    const bundlePath = `${owner}/node_modules/${sdk.name}`;
+    const { [bundlePath]: sdkEntry, ...otherPackages } = cleanLock.packages;
+    const packages = name === "missing-bundle" ? otherPackages : {
+      ...otherPackages,
+      [bundlePath]: name === "wrong-sdk" ? { ...sdkEntry, version: "0.0.0-reseed-fetch.1" } : sdkEntry,
+    };
+    if (name === "axios") packages["node_modules/axios"] = {};
+    const lock = { ...cleanLock, packages };
     const trace = join(root, name);
     await writeFile(trace, "");
     const result = spawnSync("bash", ["-c", script], { cwd: root, encoding: "utf8", timeout: 10_000,
-      env: { PATH: root + ":" + process.env.PATH, TMPDIR: root, GITHUB_WORKSPACE: root, TRACE: trace, CASE: name, REPORT: data } });
+      env: { PATH: root + ":" + process.env.PATH, TMPDIR: root, GITHUB_WORKSPACE: root, TRACE: trace, CASE: name, REPORT: data, LOCK: JSON.stringify(lock) } });
     assert.ifError(result.error);
     assert.doesNotMatch(result.stdout + result.stderr, /private diagnostic/);
     if (name === "config-failure") {
       assert.equal(result.status, 1);
       assert.equal(result.stderr.trim(), "Consumer npm configuration check failed.");
     }
-    assert.equal(result.status === 0, name === "clean", name);
-    const expected = name === "clean" ? "resolve\naudit\ninstall\nCLI --version\nCLI --help\nCLI validate\nCLI plan\n" :
+    assert.equal(result.status === 0, ["clean", "root-counted"].includes(name), name);
+    const expected = ["clean", "root-counted"].includes(name) ? "resolve\naudit\ninstall\nCLI --version\nCLI --help\nCLI validate\nCLI plan\n" :
       name === "ci-failure" ? "resolve\naudit\ninstall\n" : name === "install-failure" ? "" :
-        ["offline", "config-failure", "axios"].includes(name) ? "resolve\n" : "resolve\naudit\n";
+        ["offline", "config-failure", "axios", "wrong-sdk", "missing-bundle"].includes(name) ? "resolve\n" : "resolve\naudit\n";
     assert.equal(readFileSync(trace, "utf8"), expected, name);
   }
 });
