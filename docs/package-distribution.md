@@ -15,7 +15,7 @@ npm run release:pack -- --output /path/to/new-directory
 
 The manual [prepare workflow](../.github/workflows/prepare-release.yml) audits dependencies and runs `npm run release:check` before it packs the candidate. It verifies the SBOM and archive digests before upload. It has read-only repository access and no publication step. Use the source revision and checksums from the same build.
 
-The output directory must not exist. The release manifest records archive names and SHA-256 checksums. Verification installs the archives into a temporary consumer with lifecycle scripts disabled, then audits the production lockfile. After the audit passes, verification generates and plans a trustline fixture with the installed CLI and typechecks the public account inspection API. Each preparation job on Node 22.12, 24 and 26 audits its own clean install of the downloaded archives before running the CLI.
+The output directory must not exist. The release manifest records archive names and SHA-256 checksums. Verification installs the archives into a temporary consumer with lifecycle scripts disabled, then audits the production lockfile. After the audit passes, verification generates and plans a trustline fixture with the installed CLI and typechecks the public account inspection API. Each preparation job on Node 22.12, 24 and 26 refreshes registry metadata while resolving the downloaded archives, verifies the exact bundled SDK closure against the reviewed source, and audits the resolved production lock before running the installed CLI.
 
 Local verification limits each npm configuration and audit subprocess to one minute and each other subprocess to five minutes. The hosted install, audit and CLI step has an eight-minute limit per runtime. Failures identify the operation without printing child process output. If the job reports `Consumer npm configuration check failed.`, npm could not read its offline setting. Check `npm config get offline` privately in the same environment. A successful online check returns `false`.
 
@@ -75,4 +75,4 @@ The [release contract guide](stable-release-candidate.md) describes the declarat
 
 ## Proposed npm staging
 
-The [inactive template](../release/templates/npm-stage.yml) is for existing packages only. It rejects this review candidate. The [staging decision](adr/0020-npm-staging.md) covers first-use risks, owner decisions, signed inputs, dependency order and recovery. No npm publishing workflow is active.
+The [manual staging workflow](../.github/workflows/npm-stage.yml) accepts `1.0.0-rc.1` with tag `rc`. The [staging decision](adr/0020-npm-staging.md) covers the public placeholder created on first use, owner decisions, signed inputs, dependency order and recovery. First-publication and final 2FA approvals are separate.

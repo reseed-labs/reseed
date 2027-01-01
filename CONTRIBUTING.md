@@ -29,12 +29,15 @@ labeled as test-only.
 
 ## Setup
 
-Requirements: Node.js `>= 22.13.0` and npm. Docker is required only for the
-Quickstart E2E suite.
+Use Node.js `24.13.0` with npm `11.6.2` for canonical SDK preparation.
+Repository development requires Node.js `>= 22.13.0` after SDK preparation.
+Docker is required only for the Quickstart E2E suite.
 
 ```bash
 npm run sdk:prepare && npm run sdk:verify
 npm ci --ignore-scripts
+npm audit --audit-level=high
+npm audit --omit=dev --audit-level=info
 ```
 
 ## First contribution walkthrough
@@ -44,9 +47,12 @@ npm ci --ignore-scripts
    ```bash
    git clone https://github.com/reseed-labs/reseed.git
    cd reseed
-   node --version # must be >= 22.13.0 (see `engines` in package.json)
+   node --version # 24.13.0 for SDK preparation
+   npm --version # 11.6.2 for SDK preparation
    npm run sdk:prepare && npm run sdk:verify
    npm ci --ignore-scripts
+   npm audit --audit-level=high
+   npm audit --omit=dev --audit-level=info
    ```
 
 2. **Build and verify your checkout**

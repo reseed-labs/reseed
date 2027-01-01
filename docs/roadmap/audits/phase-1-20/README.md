@@ -1,6 +1,6 @@
 # Reseed · Phase 1–20 engineering audit
 
-> Read the [verification update](FOLLOW-UP.md) for the later owner decisions, path recovery, package evidence and outstanding release gates. The assessment below preserves the earlier snapshot.
+> For the active release decision and exact `main` evidence, see [issue #252](https://github.com/reseed-labs/reseed/issues/252). See [the 19 December verification update](FOLLOW-UP.md) for the historical combined-candidate results. The assessment below preserves the earlier snapshot.
 
 **Decision on 19 December 2026** — Keep `1.0.0-rc.1` under review. Do not start the extended roadmap.
 

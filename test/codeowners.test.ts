@@ -31,7 +31,7 @@ const OWNER_ONLY_PATHS = [
   ".github/workflows/reseed-testnet.yml",
   ".github/workflows/reseed-validate.yml",
   ".github/workflows/testnet-smoke.yml",
-  ".github/workflows/npm-stage.yml", // The inactive template would land here.
+  ".github/workflows/npm-stage.yml",
   ".gitattributes",
   "AGENTS.md",
   "apps/cli/package.json",
@@ -54,7 +54,6 @@ const OWNER_ONLY_PATHS = [
   "packages/stellar/src/transactions.ts",
   "release/stellar-sdk-stage-lock.json",
   "release/stellar-sdk.json",
-  "release/templates/npm-stage.yml",
   "scripts/prepare-stellar-sdk.mjs",
   "scripts/retrospective-diff.mjs",
   "scripts/review-candidate.mjs",

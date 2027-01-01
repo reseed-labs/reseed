@@ -4,6 +4,8 @@ This guide covers the disposable local Stellar Quickstart end-to-end (E2E) integ
 
 ---
 
+The main CI checkout does not persist its GitHub token. The jobs use read-only repository permissions.
+
 ## 1. Docker-Free Checks vs. Docker-Required E2E Tests
 
 Reseed intentionally isolates fast unit/governance tests from live Docker container tests:

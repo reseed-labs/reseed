@@ -13,7 +13,7 @@ The [historical release assessment](roadmap/audits/phase-1-20/12-release-readine
 - [x] Apache-2.0 `LICENSE` present at the repository root. The root manifest, all three workspace manifests and their lockfile entries declare `Apache-2.0`.
 - [x] The maintainer confirmed `Copyright 2026 Reseed Labs` on 19 December 2026. Recheck the notice and licenses when preparing release archives.
 - [ ] Target version decided; root and workspace `version` fields in sync (workspace dependencies pin exact sibling versions).
-- [ ] `private: true` removed only from packages included in an approved publication set (all manifests are currently `private`).
+- [ ] Source manifests retain `private: true`. Inspect the three allowlisted archives and verify that only their generated package manifests omit `private`, with the intended names, versions, metadata and license.
 - [ ] Confirm the intended npm owner with `npm whoami` and `npm org ls reseed-labs "$(npm whoami)" --json` on the public registry. Verify the exact names `@reseed-labs/stellar`, `@reseed-labs/core` and `@reseed-labs/cli` and publishing rights for each. A missing package response alone cannot establish availability.
 - [ ] Get explicit approval for the first registry operation. [npm staging](https://docs.npmjs.com/staged-publishing/) creates a public `0.0.0-stage` placeholder for each new package. Use local archives for rehearsals. Before enabling [trusted publishing](https://docs.npmjs.com/trusted-publishers/), review the exact workflow and environment and verify each package's permissions. The existing archive preparation workflow has no publishing role.
 
